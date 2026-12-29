@@ -6,13 +6,17 @@ Visor de fotos y vídeos para Windows 10 y 11 de 64 bits. Con **Re Pág** y **Av
 recorrer una carpeta con imágenes y vídeos mezclados sin salir de la ventana.
 
 Esta edición independiente parte de [Pachiri 1.0.1 de DustHandler](https://github.com/dusthandler/Pachiri/releases/tag/v1.0.1)
-(`5671bf1`). La primera versión de Zenith View es la **0.1.0**, modificada el 29 de diciembre de 2026.
+(`5671bf1`). La primera versión de Zenith View fue la **0.1.0**, modificada el 29 de diciembre de 2026.
 Conserva el código de reproducción y decodificación de Pachiri. Cambian la identidad de Windows, la
 pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/` corresponde a Pachiri.
 
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
+Desde **0.1.1**, los botones de minimizar, maximizar, restaurar y cerrar actúan cuando sueltas
+el ratón sobre el mismo botón. Puedes cancelar soltando fuera de él o pulsando **Esc** mientras
+lo mantienes pulsado. Funciona en la bienvenida, las fotos y los vídeos.
+
 La instalación es opcional. **Instalar Zenith View** añade el programa al menú Inicio y a «Abrir con»
 de tu cuenta. Windows conserva la elección de las aplicaciones predeterminadas. La compilación local
 carece de firma digital.
@@ -90,6 +94,8 @@ $llvm = Join-Path $work 'llvm-mingw-20261215-ucrt-x86_64'
 
 La prueba requiere FFmpeg con libx264. Genera un JPEG y un MP4, verifica la identidad del ejecutable,
 el guardado de preferencias, la decodificación WIC y la reproducción hasta el final en mpv.
+En ventanas ocultas comprueba los botones de fotos y vídeos al 100, 125, 150 y 200 % de escala.
+Verifica la pulsación y la suelta, el cambio de botón, la pérdida de captura, Esc y la desactivación.
 Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.
 La prueba de registro deja fuera los accesos del menú Inicio y la elección del visor predeterminado.
 

@@ -28,7 +28,8 @@ try {
     $argsCpp = @('-std=c++20', '-O1', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-municode',
                  '-fms-extensions', '-static', '-I', (Join-Path $work 'deps\mpv\include'),
                  (Join-Path $PSScriptRoot 'windows_smoke.cpp'), '-lwindowscodecs', '-lole32',
-                 '-lshell32', '-lshlwapi', '-luuid', '-ladvapi32', '-o', $exe)
+                 '-lshell32', '-lshlwapi', '-luuid', '-ladvapi32', '-ld2d1', '-ldwrite', '-ldwmapi',
+                 '-lcomdlg32', '-loleaut32', '-luser32', '-lgdi32', '-lpropsys', '-lcomctl32', '-o', $exe)
     & $cxx @argsCpp
     if ($LASTEXITCODE) { throw 'Failed to build tests' }
     $source = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12')

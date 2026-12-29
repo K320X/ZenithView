@@ -1,20 +1,7 @@
 // Headless integration check. Use a disposable per-process home and registry hive.
-#ifndef UNICODE
-#define UNICODE
-#endif
-#define _UNICODE
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <atomic>
-#include <memory>
-#include <sstream>
-#include <unordered_map>
-#include <shellapi.h>
-#include <d2d1_1.h>
-#include "../src/installer.h"
-#include "../src/image_loader.h"
-#include "../src/video_mode.h"
+#define ZENITH_SMOKE_TESTS
+struct CaptionTests;
+#include "../src/main.cpp"
 #include <iostream>
 
 namespace setup = pachiri_setup;
@@ -24,6 +11,8 @@ namespace fs = std::filesystem;
 static void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
+
+#include "windows_caption.h"
 
 static std::wstring readText(const std::wstring& key, const wchar_t* name) {
     wchar_t result[1024] = {};
@@ -123,6 +112,7 @@ int wmain(int argc, wchar_t** argv) try {
         std::cout << "OK: JPEG decoded before loading video engine\n";
     }
     checkVideo(argv[3]);
+    CaptionTests::Run();
     CoUninitialize();
     return 0;
 } catch (const std::exception& e) {

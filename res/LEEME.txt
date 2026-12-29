@@ -1,9 +1,11 @@
-Zenith View 0.1.0 para Windows x64
+Zenith View 0.1.1 para Windows x64
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 29 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
 PROBAR
   Conserva la carpeta completa. Abre ZenithView.exe y pulsa «Abrir archivo» o arrastra una foto o un vídeo.
+  Minimizar, maximizar, restaurar y cerrar se activan al soltar sobre el mismo botón.
+  Para cancelar, suelta fuera del botón o pulsa Esc mientras mantienes pulsado el ratón.
   Re Pág y Av Pág recorren los archivos de la carpeta, aunque mezcles fotos y vídeos.
   Tus preferencias se guardan en %LOCALAPPDATA%\ZenithView\settings.ini.
 

@@ -37,6 +37,7 @@
 #include "settings.h"
 #include "installer.h"
 #include "ui_draw.h"
+#include "caption_press.h"
 #include "video_mode.h"
 #include "image_loader.h"
 #include "image_props.h"
@@ -218,6 +219,9 @@ constexpr float THUMB_STEP    = THUMB_W + THUMB_GAP;
 constexpr size_t MAX_THUMB_CACHE = 72;
 
 class PachiriApp {
+#ifdef ZENITH_SMOKE_TESTS
+    friend struct ::CaptionTests;
+#endif
 public:
     bool Init(HINSTANCE hInst, const std::wstring& initialFile, bool justInstalled = false) {
         hInst_ = hInst;
@@ -1012,7 +1016,7 @@ private:
         h.toggleMaximize = [this]() { ExecuteAction(ToolAction::WinMaximize); };
         h.isMaximized = [this]() { return IsZoomed(hwnd_) != FALSE; };
         h.close = [this]() { PostMessageW(hwnd_, WM_CLOSE, 0, 0); };
-        h.frameHitTest = [this](POINT pc) { return VideoFrameHitTest(pc); };
+        h.frameHitTest = [this](POINT pc) { return FrameHitTest(pc, true); };
         h.volumeChanged = [this](double v, bool muted) {
             settings_.videoVolume = (int)std::lround(std::clamp(v, 0.0, 100.0));
             settings_.videoMuted = muted;
@@ -1024,14 +1028,14 @@ private:
         return h;
     }
 
-    // Same frame behaviour as the photo view (WM_NCHITTEST), for clicks that land on the video controls
-    int VideoFrameHitTest(POINT pt) const {
+    // The video overlay handles its own buttons, but shares the main window's resize borders.
+    int FrameHitTest(POINT pt, bool videoOverlay = false) const {
         RECT rc{};
         GetClientRect(hwnd_, &rc);
         int w = rc.right - rc.left;
         int h = rc.bottom - rc.top;
-        if (fullscreen_) return HTCLIENT;
-        if (!IsZoomed(hwnd_)) {
+        if (fullscreen_ && videoOverlay) return HTCLIENT;
+        if (!fullscreen_ && !IsZoomed(hwnd_)) {
             int border = (int)(6.0f * dpi_ / 96.0f);
             bool left = pt.x < border, right = pt.x >= w - border;
             bool top = pt.y < border, bottom = pt.y >= h - border;
@@ -1048,6 +1052,9 @@ private:
         float dy = pt.y * 96.0f / dpi_;
         float clientW = w * 96.0f / dpi_;
         if (dy < TOPBAR_HEIGHT && dx < clientW - WINBTN_W * 3.0f) return HTCAPTION;
+        // Keep native Windows 11 Snap Layouts on hover.
+        if (!videoOverlay && !fullscreen_ && dy >= 0 && dy < WINBTN_H &&
+            dx >= clientW - WINBTN_W * 2.0f && dx < clientW - WINBTN_W) return HTMAXBUTTON;
         return HTCLIENT;
     }
 
@@ -1744,7 +1751,7 @@ private:
     int ComputeHoverKey() const {
         float x = mouseX_, y = mouseY_;
         for (size_t i = 0; i < winButtons_.size(); ++i)
-            if (PtInRectF(winButtons_[i].rect, x, y)) return 100 + (int)i;
+            if (InCaptionButton(winButtons_[i].rect, x, y)) return 100 + (int)i;
         if (settings_.showInfo && !cropMode_ && PtInRectF(infoPanelRect_, x, y)) {
             if (PtInRectF(infoCopyBtnRect_, x, y)) return 201;
             if (PtInRectF(infoCloseBtnRect_, x, y)) return 202;
@@ -1819,6 +1826,25 @@ private:
     }
 
     // ---- Layout UI Buttons ----
+    ToolAction WindowButtonAt(POINT pt) const {
+        const int hit = FrameHitTest(pt);
+        if (hit == HTMAXBUTTON) return ToolAction::WinMaximize;
+        if (hit != HTCLIENT) return ToolAction::None;
+        for (const auto& b : winButtons_) {
+            if (InCaptionButton(b.rect, pt.x * 96.0f / dpi_, pt.y * 96.0f / dpi_)) return b.action;
+        }
+        return ToolAction::None;
+    }
+
+    bool CancelCaptionPress() {
+        if (captionPress_.Active()) {
+            captionPress_.Cancel();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return true;
+        }
+        return video_ && video_->CancelCaptionPress();
+    }
+
     void BuildWindowButtons(D2D1_SIZE_F sz) {
         winButtons_.clear();
         float x = sz.width - WINBTN_W * 3.0f;
@@ -2254,7 +2280,7 @@ private:
         }
 
         for (const auto& b : winButtons_) {
-            bool hov = PtInRectF(b.rect, mouseX_, mouseY_);
+            bool hov = captionPress_.CanHighlight(b.action) && InCaptionButton(b.rect, mouseX_, mouseY_);
             if (hov) {
                 D2D1_COLOR_F fill = b.danger ? Palette::CloseHover() : Palette::Hover();
                 fill.a *= btnA;
@@ -2972,64 +2998,27 @@ private:
         case WM_NCHITTEST: {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             ScreenToClient(hwnd_, &pt);
-            RECT rc{};
-            GetClientRect(hwnd_, &rc);
-            int w = rc.right - rc.left;
-            int h = rc.bottom - rc.top;
-
-            // Native edge resizing when not maximized or fullscreen
-            if (!IsZoomed(hwnd_) && !fullscreen_) {
-                int border = (int)(6.0f * dpi_ / 96.0f);
-                bool left   = pt.x < border;
-                bool right  = pt.x >= w - border;
-                bool top    = pt.y < border;
-                bool bottom = pt.y >= h - border;
-                if (top && left)     return HTTOPLEFT;
-                if (top && right)    return HTTOPRIGHT;
-                if (bottom && left)  return HTBOTTOMLEFT;
-                if (bottom && right) return HTBOTTOMRIGHT;
-                if (left)            return HTLEFT;
-                if (right)           return HTRIGHT;
-                if (top)             return HTTOP;
-                if (bottom)          return HTBOTTOM;
-            }
-
-            float dx = pt.x * 96.0f / dpi_;
-            float dy = pt.y * 96.0f / dpi_;
-            float clientW = w * 96.0f / dpi_;
-
-            // Top overlay bar: left area is native drag/snap caption; right 3 buttons are client clicks
-            if (dy < TOPBAR_HEIGHT) {
-                if (dx >= clientW - WINBTN_W * 3.0f) {
-                    // Report the maximize button as such: Windows 11 then shows its Snap Layouts menu on hover
-                    if (!fullscreen_ && dy < WINBTN_H && dx >= clientW - WINBTN_W * 2.0f && dx < clientW - WINBTN_W) {
-                        return HTMAXBUTTON;
-                    }
-                    return HTCLIENT;
-                }
-                return HTCAPTION;
-            }
-            return HTCLIENT;
+            return FrameHitTest(pt);
         }
 
-        // Clicks on the maximize button arrive as non-client messages (because of HTMAXBUTTON):
-        // handle them ourselves so Windows doesn't draw its classic caption button.
+        // HTMAXBUTTON starts a non-client press. Capture normally routes its release to WM_LBUTTONUP.
         case WM_NCLBUTTONDOWN:
         case WM_NCLBUTTONDBLCLK:
             if (wp == HTMAXBUTTON) {
-                ncMaxPressed_ = true;
+                captionPress_.Begin(hwnd_, ToolAction::WinMaximize);
                 return 0;
             }
-            ncMaxPressed_ = false;
             break;
 
-        case WM_NCLBUTTONUP:
-            if (wp == HTMAXBUTTON) {
-                if (ncMaxPressed_) ExecuteAction(ToolAction::WinMaximize);
-                ncMaxPressed_ = false;
-                return 0;
-            }
-            ncMaxPressed_ = false;
+        case WM_CAPTURECHANGED:
+            captionPress_.CaptureChanged(hwnd_);
+            break;
+        case WM_CANCELMODE:
+        case WM_KILLFOCUS:
+            CancelCaptionPress();
+            break;
+        case WM_ACTIVATE:
+            if (LOWORD(wp) == WA_INACTIVE) CancelCaptionPress();
             break;
 
         case WM_DISPLAYCHANGE:
@@ -3080,6 +3069,7 @@ private:
         }
 
         case WM_SIZE: {
+            CancelCaptionPress();
             if (wp == SIZE_MINIMIZED) {
                 minimized_ = true;
                 KillTimer(hwnd_, TIMER_ANIM_GIF); // no GIF work while nobody can see it
@@ -3158,7 +3148,7 @@ private:
 
                 // Top-right Min/Max/Close buttons: visible whenever HUD is visible OR cursor approaches top-right zone
                 D2D1_SIZE_F sz = GetClientDips();
-                float targetWinBtns = (targetHud > 0.5f || IsNearWindowButtons(sz)) ? 1.0f : 0.0f;
+                float targetWinBtns = (targetHud > 0.5f || IsNearWindowButtons(sz) || captionPress_.Active()) ? 1.0f : 0.0f;
 
                 if (std::fabs(hudAlpha_ - targetHud) > 0.01f) {
                     float step = (targetHud > hudAlpha_) ? 0.25f : -0.25f;
@@ -3266,19 +3256,32 @@ private:
             return 0;
         }
 
+        case WM_LBUTTONDBLCLK:
         case WM_LBUTTONDOWN: {
             mouseX_ = GET_X_LPARAM(lp) * 96.0f / dpi_;
             mouseY_ = GET_Y_LPARAM(lp) * 96.0f / dpi_;
             mouseInsideWindow_ = true;
 
             // 1. Top-right window control buttons (Min/Max/Close) when visible (via HUD or proximity)
-            if ((std::max)(hudAlpha_, winBtnsAlpha_) > 0.25f || cropMode_ || image_.frames.empty()) {
-                for (const auto& b : winButtons_) {
-                    if (PtInRectF(b.rect, mouseX_, mouseY_)) {
-                        ExecuteAction(b.action);
-                        return 0;
-                    }
+            if (mouseY_ < WINBTN_H && ((std::max)(hudAlpha_, winBtnsAlpha_) > 0.25f || cropMode_ || image_.frames.empty())) {
+                const auto button = WindowButtonAt({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) });
+                if (button != ToolAction::None) {
+                    captionPress_.Begin(hwnd_, button);
+                    return 0;
                 }
+            }
+
+            if (msg == WM_LBUTTONDBLCLK) {
+                bool inInfo = settings_.showInfo && PtInRectF(infoPanelRect_, mouseX_, mouseY_);
+                if (!cropMode_ && !inInfo && mouseY_ >= TOPBAR_HEIGHT &&
+                    !PtInRectF(toolbarRect_, mouseX_, mouseY_) && mouseY_ < GetViewportRect().bottom) {
+                    // Restore persistent ShowHud preference from before the first click of this double-click
+                    settings_.showHud = hudBeforeClick_;
+                    settings_.Save();
+                    KickAnim();
+                    ToggleFullscreen();
+                }
+                return 0;
             }
 
             // 1b. Details info panel buttons / absorb clicks so clicking details doesn't toggle HUD
@@ -3348,7 +3351,22 @@ private:
             return 0;
         }
 
+        case WM_NCLBUTTONUP:
         case WM_LBUTTONUP: {
+            if (captionPress_.Active()) {
+                POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+                if (msg == WM_NCLBUTTONUP) ScreenToClient(hwnd_, &pt);
+                const auto button = WindowButtonAt(pt);
+                const bool click = captionPress_.Finish(hwnd_, button);
+                KickAnim();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                if (click) ExecuteAction(button);
+                return 0;
+            }
+            if (msg == WM_NCLBUTTONUP) {
+                if (wp == HTMAXBUTTON) return 0;
+                break;
+            }
             if (panning_) {
                 panning_ = false;
                 ReleaseCapture();
@@ -3365,20 +3383,6 @@ private:
             if (cropDragging_ != CropHandle::None) {
                 cropDragging_ = CropHandle::None;
                 ReleaseCapture();
-            }
-            return 0;
-        }
-
-        case WM_LBUTTONDBLCLK: {
-            float x = GET_X_LPARAM(lp) * 96.0f / dpi_;
-            float y = GET_Y_LPARAM(lp) * 96.0f / dpi_;
-            bool inInfo = settings_.showInfo && PtInRectF(infoPanelRect_, x, y);
-            if (!cropMode_ && !inInfo && y >= TOPBAR_HEIGHT && !PtInRectF(toolbarRect_, x, y) && y < GetViewportRect().bottom) {
-                // Restore persistent ShowHud preference from before the first click of this double-click
-                settings_.showHud = hudBeforeClick_;
-                settings_.Save();
-                KickAnim();
-                ToggleFullscreen();
             }
             return 0;
         }
@@ -3436,6 +3440,8 @@ private:
         }
 
         case WM_KEYDOWN: {
+            // Holding Esc after cancelling a press must not also close the viewer.
+            if (wp == VK_ESCAPE && (CancelCaptionPress() || (lp & (1L << 30)))) return 0;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
@@ -3579,7 +3585,7 @@ private:
     UINT previewMaxH_ = 2160;
     bool comInitialized_ = false;
     bool minimized_ = false;
-    bool ncMaxPressed_ = false;
+    CaptionPress<ToolAction> captionPress_;
     bool loadFailed_ = false;
     std::wstring loadErrorText_;
     Setup setup_ = Setup::None;     // welcome screen
