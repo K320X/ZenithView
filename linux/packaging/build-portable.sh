@@ -1,7 +1,6 @@
 #!/bin/bash
 # Builds the portable Linux download: a Pachiri/ folder with the program and every library it needs, packed as
-# Pachiri-<version>-linux-x86_64.tar.gz. Nothing to install: unpack and open "pachiri" (or run ./instalar.sh to
-# add it to the applications menu).
+# Pachiri-<version>-linux-x86_64.tar.gz. Unpack and open "pachiri": it works from there, and it can install itself.
 #
 # The video libraries (libmpv, FFmpeg) go in the folder too, but Pachiri loads them only when a video is opened.
 # Built on Ubuntu 24.04: runs on distributions from 2024 on (glibc 2.39 or newer).
@@ -43,8 +42,7 @@ for entry in "libmpv.so.$MPV_MAJOR:mpv" \
           "libavcodec.so.$(inc libavcodec/version_major.h libavcodec LIBAVCODEC_VERSION_MAJOR):libavcodec" \
           "libswscale.so.$(inc libswscale/version_major.h libswscale LIBSWSCALE_VERSION_MAJOR):libswscale" \
           "libavutil.so.$(inc libavutil/version.h libavutil LIBAVUTIL_VERSION_MAJOR):libavutil" \
-          "libvulkan.so.1:vulkan" "libva.so.2:libva" "libva-drm.so.2:libva-drm" "libva-x11.so.2:libva-x11" \
-          "libva-wayland.so.2:libva-wayland"; do
+          "libvulkan.so.1:vulkan" "libva.so.2:libva" "libva-drm.so.2:libva-drm"; do
     so="${entry%%:*}"
     p="$(libpath "$so" "${entry##*:}")"
     [ -n "$p" ] || { echo "No se encuentra $so" >&2; exit 1; }
@@ -89,15 +87,19 @@ for name in "${!SEEN[@]}"; do
     cp -L "${SEEN[$name]}" "$OUT/lib/$name"
 done
 
+# libva apart: Pachiri uses the system's (it goes with the graphics driver) and this one only if there is none
+mkdir -p "$OUT/lib/va"
+mv "$OUT"/lib/libva*.so* "$OUT/lib/va/"
+
 # Each library finds the others next to it; the program looks in lib/
 chmod u+w "$OUT"/lib/*.so* "$OUT"/lib/heif-plugins/*.so
 for f in "$OUT"/lib/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
-for f in "$OUT"/lib/heif-plugins/*.so; do patchelf --set-rpath '$ORIGIN/..' "$f"; done
+for f in "$OUT"/lib/heif-plugins/*.so "$OUT"/lib/va/*.so*; do chmod u+w "$f"; patchelf --set-rpath '$ORIGIN:$ORIGIN/..' "$f"; done
 patchelf --set-rpath '$ORIGIN/lib' "$OUT/pachiri"
 
 # Anything the bundled copies still cannot find?
 missing=0
-for f in "$OUT/pachiri" "$OUT"/lib/*.so* "$OUT"/lib/heif-plugins/*.so; do
+for f in "$OUT/pachiri" "$OUT"/lib/*.so* "$OUT"/lib/va/*.so* "$OUT"/lib/heif-plugins/*.so; do
     if env -u LD_LIBRARY_PATH ldd "$f" 2>/dev/null | grep -q "not found"; then echo "Falta algo para $f:" >&2; env -u LD_LIBRARY_PATH ldd "$f" | grep "not found" >&2; missing=1; fi
 done
 [ $missing = 0 ] || exit 1
@@ -109,7 +111,7 @@ if command -v dpkg >/dev/null; then
         echo "El código fuente de cada una: apt-get source <paquete>=<versión>, o https://launchpad.net/ubuntu/+source/<origen>"
         echo
         printf '%-40s %-36s %-32s %s\n' "BIBLIOTECA" "PAQUETE" "VERSIÓN" "ORIGEN"
-        for f in "$OUT"/lib/*.so* "$OUT"/lib/heif-plugins/*.so; do
+        for f in "$OUT"/lib/*.so* "$OUT"/lib/va/*.so* "$OUT"/lib/heif-plugins/*.so; do
             name="$(basename "$f")"
             src="${SEEN[$name]:-$HEIF_PLUGINS/$name}"
             pkg="$( (dpkg -S "$(readlink -f "$src")" 2>/dev/null || true) | head -1 | cut -d: -f1)"
@@ -131,12 +133,11 @@ if command -v dpkg >/dev/null; then
     } > "$OUT/lib/PAQUETES.txt"
 fi
 
-cp "$HERE/packaging/instalar.sh" "$HERE/packaging/desinstalar.sh" "$OUT/"
 cp "$HERE/packaging/LEEME.txt" "$OUT/"
 cp "$HERE/../LICENSE" "$OUT/LICENSE.txt"
 cp "$HERE/../THIRD_PARTY_NOTICES.md" "$OUT/"
 cp "$HERE/fonts/OFL.txt" "$OUT/fonts/"
-chmod +x "$OUT/instalar.sh" "$OUT/desinstalar.sh" "$OUT/pachiri"
+chmod +x "$OUT/pachiri"
 
 TAR="$BUILD/Pachiri-$VERSION-linux-x86_64.tar.gz"
 tar -C "$BUILD" -czf "$TAR" Pachiri

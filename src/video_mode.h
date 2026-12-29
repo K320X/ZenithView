@@ -466,6 +466,8 @@ private:
         opt("load-scripts", "no");
         opt("ytdl", "no");
         opt("osd-level", "0");
+        opt("audio-client-name", "Pachiri"); // name in the volume mixer: "video.mp4 - Pachiri"
+        opt("title", "${?media-title:${media-title} - }Pachiri");
         opt("hwdec", "auto-safe");           // GPU decoding when it is reliable
         opt("background-color", "#141414");
         opt("volume-max", "100");

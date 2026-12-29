@@ -33,7 +33,7 @@
 
 namespace fs = std::filesystem;
 
-#define PACHIRI_VERSION "1.0.0"
+#define PACHIRI_VERSION "1.0.1"
 
 namespace {
 
@@ -52,6 +52,7 @@ constexpr float RESIZE_BORDER = 6.0f;
 enum class ToolAction {
     None, WinMinimize, WinMaximize, WinClose, Prev, Next, ZoomOut, ZoomReset, ZoomIn, RotateLeft, RotateRight, FlipH,
     SaveEdit, CropToggle, ThumbsToggle, CheckerToggle, InfoToggle, Fullscreen, Delete, OpenFile,
+    SetupInstall, SetupDefaults, // welcome screen of a copy that is not installed, or has just been
     CropAspectFree, CropAspect1_1, CropAspect16_9, CropAspect4_3, CropSaveCopy, CropOverwrite, CropCancel
 };
 
@@ -78,10 +79,10 @@ void Wake() {
 // Results of asynchronous dialogs, handed to the main thread
 std::mutex g_dialogMu;
 std::vector<std::pair<int, std::string>> g_dialogResults; // (kind, path)
-enum { DialogOpen = 1, DialogSubtitle = 2 };
+enum { DialogOpen = 1, DialogSubtitle = 2, DialogUnavailable = 3 };
 
 void SDLCALL DialogCallback(void* user, const char* const* files, int) {
-    int kind = (int)(intptr_t)user;
+    int kind = files ? (int)(intptr_t)user : (int)DialogUnavailable; // no list at all: it could not be shown
     std::string path = (files && files[0]) ? files[0] : "";
     {
         std::lock_guard<std::mutex> lk(g_dialogMu);
@@ -164,7 +165,8 @@ private:
 // ================================================================================================
 class App {
 public:
-    bool Init(const std::string& initialFile, std::string& error);
+    bool Init(const std::string& initialFile, bool justInstalled, std::string& error);
+    bool OpenInstalledNext() const { return openInstalled_; } // it has been installed: carry on in that copy
     int Run();
     void Shutdown();
     SDL_HitTestResult HitTest(int wx, int wy);
@@ -259,6 +261,9 @@ private:
     void DrawIcon(ToolAction a, const RectF& r, Color c);
     void DrawTopOverlay(float hudA, float winA);
     void DrawEmptyState();
+    void PrepareWelcome(bool justInstalled);
+    void StartSetup();
+    void CheckSetupDone();
     void DrawErrorState();
     void DrawImageCanvas();
     void DrawCropOverlay();
@@ -294,6 +299,17 @@ private:
     Renderer r_;
     AppSettings settings_;
     bool running_ = true;
+
+    // Welcome screen
+    enum class Setup { None, Offer, Update, Working, Failed, Done };
+    Setup setup_ = Setup::None;
+    std::string setupNote_;
+    bool offerDefaults_ = false, openInstalled_ = false;
+    std::thread setupThread_;
+    std::atomic<bool> setupDone_{ false }; // set by setupThread_ after the two below
+    std::string setupError_;
+    bool setupOk_ = false;
+
     bool dirty_ = true;
     float scale_ = 1.0f;
     int pxW_ = 1, pxH_ = 1;
@@ -375,7 +391,7 @@ private:
 // ================================================================================================
 // Init / main loop
 // ================================================================================================
-bool App::Init(const std::string& initialFile, std::string& error) {
+bool App::Init(const std::string& initialFile, bool justInstalled, std::string& error) {
     settings_.Load();
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -437,6 +453,7 @@ bool App::Init(const std::string& initialFile, std::string& error) {
 
     UpdateWindowMetrics();
     if (!initialFile.empty()) OpenPath(initialFile);
+    else PrepareWelcome(justInstalled);
     if (settings_.maximized) SDL_MaximizeWindow(win_);
     SDL_ShowWindow(win_);
     UpdateWindowMetrics();
@@ -444,6 +461,7 @@ bool App::Init(const std::string& initialFile, std::string& error) {
 }
 
 void App::Shutdown() {
+    if (setupThread_.joinable()) setupThread_.join(); // closed while installing: let it finish
     SaveWindowState();
     CloseVideo();
     thumbs_.Stop();
@@ -529,6 +547,7 @@ int App::Run() {
             while (SDL_PollEvent(&e)) HandleEvent(e);
         }
         now = SDL_GetTicks();
+        CheckSetupDone();
         if (Tick(now)) dirty_ = true;
         bool videoFrame = VideoActive() && video_->WantsFrame();
         if (dirty_ || videoFrame) Render();
@@ -569,8 +588,9 @@ void App::ClampPan() {
     float sw = iw * zoom_, sh = ih * zoom_;
     float maxX = std::max(0.0f, (sw - vp.W()) * 0.5f + 40.0f);
     float maxY = std::max(0.0f, (sh - vp.H()) * 0.5f + 40.0f);
-    panX_ = (sw <= vp.W()) ? 0.0f : std::clamp(panX_, -maxX, maxX);
-    panY_ = (sh <= vp.H()) ? 0.0f : std::clamp(panY_, -maxY, maxY);
+    // Half a pixel of margin: a fitted image can come out a hair bigger than the viewport, and it must not move
+    panX_ = (sw <= vp.W() + 0.5f) ? 0.0f : std::clamp(panX_, -maxX, maxX);
+    panY_ = (sh <= vp.H() + 0.5f) ? 0.0f : std::clamp(panY_, -maxY, maxY);
 }
 
 void App::ApplyZoomAt(float nz, float ax, float ay) {
@@ -1097,6 +1117,11 @@ void App::ExecuteAction(ToolAction a) {
     case ToolAction::Fullscreen: ToggleFullscreen(); break;
     case ToolAction::Delete: DeleteCurrent(); break;
     case ToolAction::OpenFile: OpenFileDialog(); break;
+    case ToolAction::SetupInstall: StartSetup(); break;
+    case ToolAction::SetupDefaults:
+        if (Platform::MakeDefault()) { offerDefaults_ = false; ShowToast("Tus fotos y vídeos se abrirán con Pachiri"); }
+        else ShowToast("No se ha podido: falta xdg-utils en tu sistema");
+        break;
     case ToolAction::CropAspectFree: SetCropAspect(0.0f); break;
     case ToolAction::CropAspect1_1: SetCropAspect(1.0f); break;
     case ToolAction::CropAspect16_9: SetCropAspect(16.0f / 9.0f); break;
@@ -1257,14 +1282,32 @@ void App::BuildButtons() {
         return;
     }
     if (!HasImage()) {
-        float bw = 152.0f, bh = 38.0f;
-        UiButton b;
-        b.action = ToolAction::OpenFile;
-        b.rect = RectF(W() * 0.5f - bw * 0.5f, H() * 0.5f + 34.0f, W() * 0.5f + bw * 0.5f, H() * 0.5f + 34.0f + bh);
-        b.label = "Abrir archivo";
-        b.primary = true;
-        b.isText = true;
-        buttons_.push_back(b);
+        struct Def { ToolAction act; const char* label; float w; bool enabled; };
+        std::vector<Def> defs;
+        switch (setup_) {
+            case Setup::Offer:   defs.push_back({ ToolAction::SetupInstall, "Instalar Pachiri", 164.0f, true }); break;
+            case Setup::Update:  defs.push_back({ ToolAction::SetupInstall, "Actualizar a la " PACHIRI_VERSION, 176.0f, true }); break;
+            case Setup::Working: defs.push_back({ ToolAction::SetupInstall, "Instalando…", 164.0f, false }); break;
+            case Setup::Failed:  defs.push_back({ ToolAction::SetupInstall, "Reintentar", 164.0f, true }); break;
+            case Setup::Done:    if (offerDefaults_) defs.push_back({ ToolAction::SetupDefaults, "Usarlo por defecto", 164.0f, true }); break;
+            case Setup::None: break;
+        }
+        defs.push_back({ ToolAction::OpenFile, "Abrir archivo", defs.empty() ? 152.0f : 132.0f, true });
+        const float bh = 38.0f, space = 10.0f, y = H() * 0.5f + 34.0f;
+        float total = space * (float)(defs.size() - 1);
+        for (const Def& d : defs) total += d.w;
+        float x = (W() - total) * 0.5f;
+        for (size_t i = 0; i < defs.size(); ++i) {
+            UiButton b;
+            b.action = defs[i].act;
+            b.rect = RectF(x, y, x + defs[i].w, y + bh);
+            b.label = defs[i].label;
+            b.primary = (i == 0); // the first one is what most people come for
+            b.enabled = defs[i].enabled;
+            b.isText = true;
+            buttons_.push_back(b);
+            x += defs[i].w + space;
+        }
         toolbarRect_ = RectF();
         return;
     }
@@ -1454,13 +1497,71 @@ void App::DrawTopOverlay(float hudA, float winA) {
 }
 
 void App::DrawEmptyState() {
-    r_.Text(Font::Title, "Pachiri", RectF(0, H() * 0.5f - 64.0f, W(), H() * 0.5f - 14.0f), Palette::TextPrimary());
-    r_.Text(Font::Ui, "Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir",
+    const bool done = setup_ == Setup::Done;
+    r_.Text(Font::Title, done ? "Pachiri " PACHIRI_VERSION " está instalado" : "Pachiri",
+            RectF(0, H() * 0.5f - 64.0f, W(), H() * 0.5f - 14.0f), Palette::TextPrimary());
+    r_.Text(Font::Ui, done ? "Lo tienes en el menú de aplicaciones. Ya puedes borrar la carpeta que descargaste."
+                           : "Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir",
             RectF(0, H() * 0.5f - 8.0f, W(), H() * 0.5f + 22.0f), Palette::TextMuted());
+    std::vector<std::string> note;
+    if (setup_ == Setup::Offer) note = { "Lo añade al menú de aplicaciones y a «Abrir con».", "Es solo para tu usuario y no pide contraseña." };
+    else if (!setupNote_.empty()) note = { setupNote_ };
+    for (size_t i = 0; i < note.size(); ++i) {
+        const float y = H() * 0.5f + 82.0f + 17.0f * (float)i;
+        r_.Text(Font::Ui, note[i], RectF(16.0f, y, W() - 16.0f, y + 20.0f), Palette::TextMuted(), HAlign::Center, VAlign::Center, true);
+    }
     for (const auto& b : buttons_) {
-        bool hov = b.rect.Contains(mouseX_, mouseY_);
-        r_.FillRoundRect(b.rect, 8.0f, hov ? Palette::PrimaryHover() : Palette::PrimaryFill());
-        r_.Text(Font::UiBold, b.label, b.rect, Palette::PrimaryText());
+        const bool hov = b.enabled && b.rect.Contains(mouseX_, mouseY_), bright = b.primary && b.enabled;
+        r_.FillRoundRect(b.rect, 8.0f, bright ? (hov ? Palette::PrimaryHover() : Palette::PrimaryFill())
+                                              : (hov ? Palette::Active() : Palette::Hover()));
+        r_.Text(b.primary ? Font::UiBold : Font::Ui, b.label, b.rect,
+                bright ? Palette::PrimaryText() : (b.enabled ? Palette::TextPrimary() : Palette::TextMuted()));
+    }
+}
+
+// ---- Welcome screen: the copy you download offers to install itself (Platform::Install)
+void App::PrepareWelcome(bool justInstalled) {
+    if (justInstalled) {
+        setup_ = Setup::Done;
+        offerDefaults_ = !Platform::IsDefault();
+        return;
+    }
+    const Platform::SetupState s = Platform::CheckSetup(PACHIRI_VERSION);
+    if (s.what == Platform::SetupState::CanInstall) setup_ = Setup::Offer;
+    if (s.what == Platform::SetupState::CanUpdate) {
+        setup_ = Setup::Update;
+        setupNote_ = "Ahora tienes la " + s.installedVersion + ". Se conservan tus ajustes.";
+    }
+}
+
+void App::StartSetup() {
+    if (setup_ != Setup::Offer && setup_ != Setup::Update && setup_ != Setup::Failed) return;
+    if (setupThread_.joinable()) setupThread_.join();
+    setup_ = Setup::Working;
+    setupNote_.clear();
+    setupDone_ = false;
+    dirty_ = true;
+    setupThread_ = std::thread([this] {
+        setupError_.clear();
+        setupOk_ = Platform::Install(setupError_);
+        setupDone_ = true;
+        Wake();
+    });
+}
+
+void App::CheckSetupDone() {
+    if (setup_ != Setup::Working || !setupDone_) return;
+    setupThread_.join();
+    dirty_ = true;
+    if (!setupOk_) {
+        setup_ = Setup::Failed;
+        setupNote_ = setupError_;
+    } else if (HasImage() || VideoActive()) { // something was opened meanwhile: do not take it away
+        setup_ = Setup::None;
+        ShowToast("Pachiri está instalado");
+    } else {
+        openInstalled_ = true;
+        running_ = false;
     }
 }
 
@@ -2094,6 +2195,9 @@ void App::OnKey(const SDL_KeyboardEvent& k) {
     case SDLK_E: if (ctrl) RevealCurrent(); break;
     case SDLK_S: if (ctrl) DoSave(!shift, false); break;
     case SDLK_DELETE: DeleteCurrent(); break;
+    case SDLK_RETURN: case SDLK_KP_ENTER: // welcome screen: the bright button
+        if (!HasImage() && !loadFailed_ && !buttons_.empty() && buttons_[0].enabled) ExecuteAction(buttons_[0].action);
+        break;
     case SDLK_ESCAPE: if (isFs) ToggleFullscreen(); else RequestClose(); break;
     default: break;
     }
@@ -2112,6 +2216,7 @@ void App::HandleEvent(const SDL_Event& e) {
             results.swap(g_dialogResults);
         }
         for (auto& r : results) {
+            if (r.first == DialogUnavailable) ShowToast("Tu escritorio no tiene selector de archivos: arrastra el archivo a la ventana");
             if (r.second.empty()) continue;
             if (r.first == DialogOpen) OpenPath(r.second);
             else if (r.first == DialogSubtitle && subtitleCb_ && VideoActive()) subtitleCb_(r.second);
@@ -2190,21 +2295,34 @@ void App::HandleEvent(const SDL_Event& e) {
 static void PrintHelp() {
     printf("Pachiri " PACHIRI_VERSION " — visor de fotos y vídeos ligero\n\n"
            "Uso: pachiri [archivo o carpeta]\n\n"
-           "  --instalar             Añade Pachiri al menú de aplicaciones\n"
-           "  --predeterminado       Lo mismo, y lo pone como visor predeterminado de fotos y vídeos\n"
-           "  --desinstalar          Quita Pachiri del menú y de las asociaciones de archivos\n"
+           "  --instalar             Instala Pachiri para tu usuario y lo añade al menú de aplicaciones\n"
+           "  --predeterminado       Lo mismo, y tus fotos y vídeos se abrirán con él\n"
+           "  --desinstalar          Quita Pachiri y sus ajustes\n"
            "  --version              Muestra la versión\n");
+}
+
+static int InstallFromTerminal(bool makeDefault) {
+    std::string error;
+    if (!Platform::Install(error)) { fprintf(stderr, "%s\n", error.c_str()); return 1; }
+    printf("Pachiri " PACHIRI_VERSION " está instalado. Lo tienes en el menú de aplicaciones.\n");
+    if (!makeDefault) return 0;
+    if (!Platform::MakeDefault()) { fprintf(stderr, "No se ha podido poner por defecto: falta xdg-utils en tu sistema.\n"); return 1; }
+    printf("Tus fotos y vídeos se abrirán con Pachiri.\n");
+    return 0;
 }
 
 int main(int argc, char** argv) {
     std::string file;
+    bool justInstalled = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--help" || a == "-h" || a == "--ayuda") { PrintHelp(); return 0; }
         if (a == "--version" || a == "-v") { printf("Pachiri " PACHIRI_VERSION "\n"); return 0; }
-        if (a == "--install" || a == "--instalar") { printf("%s\n", Platform::InstallDesktopEntry(false).c_str()); return 0; }
-        if (a == "--set-default" || a == "--predeterminado") { printf("%s\n", Platform::InstallDesktopEntry(true).c_str()); return 0; }
-        if (a == "--uninstall" || a == "--desinstalar") { printf("%s\n", Platform::UninstallDesktopEntry().c_str()); return 0; }
+        if (a == "--install" || a == "--instalar") return InstallFromTerminal(false);
+        if (a == "--set-default" || a == "--predeterminado") return InstallFromTerminal(true);
+        if (a == "--uninstall" || a == "--desinstalar") { Platform::Uninstall(); printf("Pachiri se ha quitado.\n"); return 0; }
+        // Only right after installing: a shortcut made from that window must not show the message forever
+        if (a == "--recien-instalado" && i + 1 < argc) { justInstalled = std::llabs(time(nullptr) - atoll(argv[++i])) < 120; continue; }
         if (a.rfind("file://", 0) == 0) {
             // A file manager may pass a URI: decode it
             std::string p;
@@ -2219,6 +2337,7 @@ int main(int argc, char** argv) {
     }
 
     Platform::UseBundledPlugins();
+    setenv("PULSE_PROP_application.icon_name", "pachiri", 0); // its icon in the volume mixer
     SDL_SetAppMetadata("Pachiri", PACHIRI_VERSION, "pachiri");
     SDL_SetHint(SDL_HINT_APP_ID, "pachiri");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
@@ -2232,10 +2351,11 @@ int main(int argc, char** argv) {
     }
     g_wakeEvent = SDL_RegisterEvents(1);
     int rc = 0;
+    bool openInstalled = false;
     {
         App app;
         std::string err;
-        if (!app.Init(file, err)) {
+        if (!app.Init(file, justInstalled, err)) {
             fprintf(stderr, "Pachiri: %s\n", err.c_str());
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Pachiri", err.c_str(), nullptr);
             rc = 1;
@@ -2243,7 +2363,9 @@ int main(int argc, char** argv) {
             rc = app.Run();
         }
         app.Shutdown();
+        openInstalled = app.OpenInstalledNext();
     }
     SDL_Quit();
+    if (openInstalled) Platform::OpenInstalled();
     return rc;
 }

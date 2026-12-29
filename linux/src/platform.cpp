@@ -1,8 +1,11 @@
 #include "platform.h"
+#include "settings.h"
 
 #include <SDL3/SDL.h>
 #include <png.h>
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +27,8 @@ namespace fs = std::filesystem;
 namespace Platform {
 
 namespace {
+
+bool g_ownHeifPlugins = false; // LIBHEIF_PLUGIN_PATH was set here, not by the user
 
 std::string Home() { const char* h = getenv("HOME"); return h ? h : "/tmp"; }
 
@@ -209,10 +214,10 @@ void UseBundledPlugins() {
     std::error_code ec;
     fs::path dir = fs::read_symlink("/proc/self/exe", ec).parent_path();
     fs::path heif = dir / "lib/heif-plugins";
-    if (!getenv("LIBHEIF_PLUGIN_PATH") && fs::exists(heif, ec)) setenv("LIBHEIF_PLUGIN_PATH", heif.c_str(), 1);
-    // The bundled libva looks for the GPU drivers in Ubuntu's folder; each distribution keeps them somewhere else
-    if (!getenv("LIBVA_DRIVERS_PATH") && fs::exists(dir / "lib/libva.so.2", ec))
-        setenv("LIBVA_DRIVERS_PATH", "/usr/lib/x86_64-linux-gnu/dri:/usr/lib64/dri:/usr/lib/dri:/usr/local/lib/dri:/run/opengl-driver/lib/dri", 1);
+    if (!getenv("LIBHEIF_PLUGIN_PATH") && fs::exists(heif, ec)) {
+        setenv("LIBHEIF_PLUGIN_PATH", heif.c_str(), 1);
+        g_ownHeifPlugins = true;
+    }
 }
 
 std::string DataDir() {
@@ -232,38 +237,101 @@ const char* kMimeTypes =
     "video/x-ms-wmv;video/x-ms-asf;video/x-flv;video/mpeg;video/mp2t;video/3gpp;video/3gpp2;video/ogg;video/x-ogm+ogg;";
 }
 
-std::string InstallDesktopEntry(bool makeDefault) {
+// ------------------------------------------------------------------------------------------------ install
+namespace {
+// What the downloaded folder has. Only these are copied and only these are deleted: nothing else that may be there.
+const char* kProgramFiles[] = { "pachiri", "lib", "fonts", "icons", "LEEME.txt", "LICENSE.txt", "THIRD_PARTY_NOTICES.md",
+                                "instalar.sh", "desinstalar.sh" }; // the two scripts: only 1.0.0 had them
+bool IsProgramFile(const fs::path& name) {
+    return std::any_of(std::begin(kProgramFiles), std::end(kProgramFiles), [&](const char* n) { return name == n; });
+}
+
+fs::path OwnDir() {
     std::error_code ec;
-    std::string apps = DataHome() + "/applications";
+    return fs::read_symlink("/proc/self/exe", ec).parent_path();
+}
+fs::path InstallDir() { return fs::path(DataHome()) / "Pachiri"; }
+
+bool Portable() { // the downloaded folder: its libraries are next to the program
+    std::error_code ec;
+    return fs::exists(OwnDir() / "lib/libSDL3.so.0", ec) && fs::exists(OwnDir() / "fonts", ec);
+}
+bool RunningInstalledCopy() {
+    std::error_code ec;
+    return fs::equivalent(OwnDir(), InstallDir(), ec);
+}
+
+std::string Output(const std::string& cmd) {
+    std::string out;
+    if (FILE* p = popen((cmd + " 2>/dev/null").c_str(), "r")) {
+        char buf[256];
+        while (fgets(buf, sizeof(buf), p)) out += buf;
+        pclose(p);
+    }
+    while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) out.pop_back();
+    return out;
+}
+std::string ShellQuote(const std::string& s) {
+    std::string q = "'";
+    for (char ch : s) { if (ch == '\'') q += "'\\''"; else q += ch; }
+    return q + "'";
+}
+std::array<int, 3> VersionNumbers(const std::string& v) {
+    std::array<int, 3> n{ 0, 0, 0 };
+    sscanf(v.c_str(), "%d.%d.%d", &n[0], &n[1], &n[2]);
+    return n;
+}
+
+std::vector<std::string> MimeTypes() {
+    std::vector<std::string> types;
+    std::stringstream ss(kMimeTypes);
+    for (std::string t; std::getline(ss, t, ';');) if (!t.empty()) types.push_back(t);
+    return types;
+}
+
+// A path as the Exec line of a .desktop file wants it: quoted, and escaped once for the quotes and once for the file
+std::string ExecQuote(const std::string& path) {
+    std::string q = "\"";
+    for (char ch : path) {
+        if (ch == '\\') q += "\\\\\\\\";
+        else if (ch == '"' || ch == '`' || ch == '$') { q += "\\\\"; q += ch; }
+        else if (ch == '%') q += "%%";
+        else q += ch;
+    }
+    return q + "\"";
+}
+
+// Tells the desktop that there are new icons. GTK's icon cache is refreshed, never created: once there is one,
+// icons that other programs add by hand would not be seen.
+void IconsChanged() {
+    std::error_code ec;
+    const std::string dir = DataHome() + "/icons/hicolor";
+    if (fs::exists(dir + "/icon-theme.cache", ec)) Run({ "gtk-update-icon-cache", "-f", "-t", dir });
+    else fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);
+}
+
+bool WriteMenuEntry(const std::string& exe, std::string& error) {
+    std::error_code ec;
+    const std::string apps = DataHome() + "/applications";
     fs::create_directories(apps, ec);
-    std::string exe = ExecutablePath();
     std::ofstream f(apps + "/pachiri.desktop", std::ios::trunc);
-    if (!f) return "No se pudo crear la entrada del menú en " + apps;
     f << "[Desktop Entry]\n"
          "Type=Application\n"
          "Name=Pachiri\n"
          "GenericName=Visor de fotos y vídeos\n"
          "Comment=Visor de fotos y vídeos ligero y rápido\n"
-         "Exec=\"" << exe << "\" %F\n"
+         "Exec=" << ExecQuote(exe) << " %F\n"
          "Icon=pachiri\n"
          "Terminal=false\n"
          "Categories=Graphics;Viewer;AudioVideo;Video;Player;\n"
          "Keywords=foto;imagen;vídeo;visor;photo;image;video;viewer;\n"
          "MimeType=" << kMimeTypes << "\n";
     f.close();
-    // Icons next to the executable (AppImage: $APPDIR/usr/share/icons)
+    if (!f) { error = "No se pudo crear la entrada del menú en " + apps; return false; }
+    // Icons: installed by a package (share/pachiri + share/icons) or next to the program
     std::string iconSrc;
-    const char* bases[2] = { getenv("APPDIR"), nullptr };
-    for (const char* base : bases) {
-        if (base) {
-            fs::path cand = fs::path(base) / "usr/share/icons/hicolor";
-            if (fs::exists(cand, ec)) { iconSrc = cand.string(); break; }
-            continue;
-        }
-        // Installed (share/pachiri + share/icons) or portable folder (icons next to the program)
-        for (fs::path cand : { fs::path(DataDir()) / "../icons/hicolor", fs::path(DataDir()) / "icons/hicolor" })
-            if (fs::exists(cand, ec)) { iconSrc = fs::weakly_canonical(cand, ec).string(); break; }
-    }
+    for (fs::path cand : { fs::path(DataDir()) / "../icons/hicolor", fs::path(DataDir()) / "icons/hicolor" })
+        if (fs::exists(cand, ec)) { iconSrc = fs::weakly_canonical(cand, ec).string(); break; }
     if (!iconSrc.empty()) {
         for (auto& e : fs::recursive_directory_iterator(iconSrc, ec)) {
             if (e.path().filename().string().rfind("pachiri.", 0) != 0) continue;
@@ -274,31 +342,81 @@ std::string InstallDesktopEntry(bool makeDefault) {
         }
     }
     Run({ "update-desktop-database", apps });
-    Run({ "gtk-update-icon-cache", "-f", "-t", DataHome() + "/icons/hicolor" });
-    std::string msg = "Pachiri se ha añadido al menú de aplicaciones.";
-    if (makeDefault) {
-        std::string types = kMimeTypes;
-        std::vector<std::string> args = { "xdg-mime", "default", "pachiri.desktop" };
-        size_t s = 0;
-        while (s < types.size()) {
-            size_t e = types.find(';', s);
-            if (e == std::string::npos) e = types.size();
-            if (e > s) args.push_back(types.substr(s, e - s));
-            s = e + 1;
-        }
-        if (Run(args) == 0) msg += " Ahora es el visor predeterminado para fotos y vídeos.";
-        else msg += " No se pudo hacer predeterminado (falta xdg-mime).";
-    }
-    return msg;
+    IconsChanged();
+    return true;
+}
+} // namespace
+
+static std::string InstalledProgram() { return (InstallDir() / "pachiri").string(); }
+
+SetupState CheckSetup(const std::string& ownVersion) {
+    SetupState s;
+    if (!Portable() || RunningInstalledCopy()) return s;
+    std::error_code ec;
+    if (!fs::exists(InstalledProgram(), ec)) { s.what = SetupState::CanInstall; return s; }
+    const std::string out = Output(ShellQuote(InstalledProgram()) + " --version"); // "Pachiri 1.0.1"
+    s.installedVersion = out.substr(out.find_last_of(' ') + 1);
+    if (VersionNumbers(s.installedVersion) < VersionNumbers(ownVersion)) s.what = SetupState::CanUpdate;
+    return s;
 }
 
-std::string UninstallDesktopEntry() {
+bool Install(std::string& error) {
+    if (!Portable() || RunningInstalledCopy()) return WriteMenuEntry(ExecutablePath(), error);
+    // Copied under another name and then swapped: a full disk never leaves half a program
+    std::error_code ec, ignored;
+    const fs::path from = OwnDir(), to = InstallDir(), fresh = to.string() + ".nuevo", old = to.string() + ".viejo";
+    fs::remove_all(fresh, ignored);
+    fs::create_directories(fresh, ec);
+    for (const char* name : kProgramFiles) {
+        if (ec) break;
+        if (fs::exists(from / name, ignored)) fs::copy(from / name, fresh / name, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
+    }
+    if (!ec && fs::exists(to, ignored)) fs::rename(to, old, ec);
+    if (!ec) {
+        fs::rename(fresh, to, ec);
+        if (ec && fs::exists(old, ignored)) fs::rename(old, to, ignored); // back to how it was
+    }
+    fs::remove_all(fresh, ignored);
+    if (ec) { error = "No se pudo copiar a " + to.string() + ": " + ec.message(); return false; }
+    // Anything else that was in the old folder is not ours: it stays
+    std::vector<fs::path> others;
+    for (auto& e : fs::directory_iterator(old, ignored)) if (!IsProgramFile(e.path().filename())) others.push_back(e.path());
+    for (auto& p : others) fs::rename(p, to / p.filename(), ignored);
+    for (const char* name : kProgramFiles) fs::remove_all(old / name, ignored);
+    fs::remove(old, ignored);
+    return WriteMenuEntry(InstalledProgram(), error);
+}
+
+void OpenInstalled() {
+    // Nothing of this copy may be left in use: the folder it is in is about to be deleted
+    if (g_ownHeifPlugins) unsetenv("LIBHEIF_PLUGIN_PATH");
+    if (chdir(Home().c_str()) != 0) {}
+    const std::string program = InstalledProgram(), now = std::to_string(time(nullptr));
+    execl(program.c_str(), program.c_str(), "--recien-instalado", now.c_str(), (char*)nullptr);
+}
+
+bool MakeDefault() {
+    std::vector<std::string> args = { "xdg-mime", "default", "pachiri.desktop" };
+    for (auto& t : MimeTypes()) args.push_back(t);
+    return Run(args) == 0;
+}
+
+bool IsDefault() {
+    return Output("xdg-mime query default image/jpeg") == "pachiri.desktop" && Output("xdg-mime query default video/mp4") == "pachiri.desktop";
+}
+
+void Uninstall() {
     std::error_code ec;
+    for (const char* name : kProgramFiles) fs::remove_all(InstallDir() / name, ec);
+    fs::remove(InstallDir(), ec); // only if nothing else is left in it
+    fs::remove(AppSettings::ConfigDir() + "/settings.ini", ec);
+    fs::remove(AppSettings::ConfigDir(), ec);
     fs::remove(DataHome() + "/applications/pachiri.desktop", ec);
     std::vector<fs::path> icons; // collect first: removing while iterating is not safe
     for (auto& e : fs::recursive_directory_iterator(DataHome() + "/icons/hicolor", ec))
         if (e.path().filename().string().rfind("pachiri.", 0) == 0) icons.push_back(e.path());
     for (auto& p : icons) fs::remove(p, ec);
+    if (!icons.empty()) IconsChanged();
     // Forget Pachiri as the default application (~/.config/mimeapps.list): the other entries stay as they are
     const char* cfg = getenv("XDG_CONFIG_HOME");
     std::string mimeapps = ((cfg && *cfg) ? std::string(cfg) : Home() + "/.config") + "/mimeapps.list";
@@ -334,7 +452,6 @@ std::string UninstallDesktopEntry() {
         }
     }
     Run({ "update-desktop-database", DataHome() + "/applications" });
-    return "Pachiri se ha quitado del menú de aplicaciones.";
 }
 
 } // namespace Platform

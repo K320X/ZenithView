@@ -76,10 +76,15 @@ ido bien, 1 si ha fallado y 2 si Pachiri estaba abierto).
 
 ### Linux
 
-1. Descarga `Pachiri-…-linux-x86_64.tar.gz` y descomprímelo donde quieras (por ejemplo en `~/Aplicaciones`).
-2. Ya puedes abrir `pachiri`. Para tenerlo en el menú de aplicaciones, ejecuta `./instalar.sh` dentro de la
-   carpeta; con `./instalar.sh --predeterminado` las fotos y vídeos se abrirán con Pachiri al hacer doble clic.
-   Es solo para tu usuario y no pide contraseña. `./desinstalar.sh` lo quita.
+1. Descarga `Pachiri-…-linux-x86_64.tar.gz` y descomprímelo.
+2. Abre `pachiri` (en GNOME: clic derecho → *Ejecutar como un programa*) y pulsa **Instalar Pachiri**. Se copia a
+   `~/.local/share/Pachiri`, se añade al menú de aplicaciones y a «Abrir con», y ya puedes borrar la carpeta que
+   descargaste. Es solo para tu usuario y no pide contraseña.
+3. Con **Usarlo por defecto**, tus fotos y vídeos se abrirán siempre con él.
+
+También funciona sin instalar, desde su carpeta. Para actualizarlo, descarga la versión nueva y repite los pasos:
+conserva tus ajustes. Para quitarlo: `~/.local/share/Pachiri/pachiri --desinstalar`. Desde la terminal también valen
+`./pachiri --instalar` y `./pachiri --predeterminado`.
 
 La carpeta lleva todo lo que necesita (también el motor de vídeo), así que funciona igual en Ubuntu, Fedora,
 Nobara, Mint, Debian, Arch… de 2024 en adelante (glibc 2.39 o posterior), con X11 o Wayland. Usa la gráfica

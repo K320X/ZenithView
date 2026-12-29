@@ -20,15 +20,24 @@ void CopyTextToClipboard(const std::string& text);
 // file:// URI of an absolute path
 std::string FileUri(const std::string& absPath);
 
-// Portable folder: point libheif and libva at the plugins/drivers paths that work with the bundled copies
+// Portable folder: points libheif at the plugins that come in it
 void UseBundledPlugins();
 
 // Folder with the app's data (fonts, icons): next to the executable or in ../share/pachiri
 std::string DataDir();
 std::string ExecutablePath();
 
-// Menu entry and file associations for the current user (~/.local/share). Returns a message for the user.
-std::string InstallDesktopEntry(bool makeDefault);
-std::string UninstallDesktopEntry();
+// Installing for the current user. The downloaded folder is copied to ~/.local/share/Pachiri (so it can be deleted
+// afterwards) and added to the applications menu; a Pachiri installed by the distribution only gets the menu entry.
+struct SetupState {
+    enum What { Nothing, CanInstall, CanUpdate } what = Nothing;
+    std::string installedVersion;
+};
+SetupState CheckSetup(const std::string& ownVersion);
+bool Install(std::string& error);
+bool MakeDefault();      // opens photos and videos with it from now on
+bool IsDefault();
+void Uninstall();        // the program, its menu entry and its settings
+void OpenInstalled();    // turns this process into the installed copy; returns only if it could not
 
 } // namespace Platform

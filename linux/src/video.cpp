@@ -10,6 +10,9 @@
 #include <cstring>
 #include <filesystem>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 namespace {
 
 std::atomic<bool> g_renderUpdate{ false };
@@ -54,12 +57,45 @@ void SetPropString(mpv_handle* h, const char* name, const char* value) {
     mpvf::mpv_set_property_async(h, 0, name, MPV_FORMAT_STRING, &value);
 }
 
+// Who draws the window. It decides how videos are decoded.
+enum class Gpu { Software, Nvidia, Mesa };
+
+Gpu DrawingGpu() {
+    auto name = [](GLenum what) { const GLubyte* s = gl::glGetString(what); return std::string(s ? reinterpret_cast<const char*>(s) : ""); };
+    const std::string renderer = name(GL_RENDERER);
+    for (const char* soft : { "llvmpipe", "softpipe", "Software", "swrast" })
+        if (renderer.find(soft) != std::string::npos) return Gpu::Software; // no graphics card (virtual machines)
+    return name(GL_VENDOR).find("NVIDIA Corporation") != std::string::npos ? Gpu::Nvidia : Gpu::Mesa;
+}
+
+// The device of the GPU that draws the window (/dev/dri/renderD128...), or -1
+int OpenRenderNode() {
+    constexpr int kDevice = 0x322C, kRenderNodeFile = 0x3377; // EGL_DEVICE_EXT, EGL_DRM_RENDER_NODE_FILE_EXT
+    auto displayAttrib = reinterpret_cast<unsigned (*)(void*, int, intptr_t*)>(SDL_EGL_GetProcAddress("eglQueryDisplayAttribEXT"));
+    auto deviceString = reinterpret_cast<const char* (*)(void*, int)>(SDL_EGL_GetProcAddress("eglQueryDeviceStringEXT"));
+    void* display = SDL_EGL_GetCurrentDisplay();
+    intptr_t device = 0;
+    if (display && displayAttrib && deviceString && displayAttrib(display, kDevice, &device) && device) {
+        if (const char* node = deviceString(reinterpret_cast<void*>(device), kRenderNodeFile)) return open(node, O_RDWR | O_CLOEXEC);
+    }
+    // The driver does not say which one it is: safe to guess only if there is just one
+    int found = -1;
+    for (int i = 128; i < 144; ++i) {
+        int fd = open(("/dev/dri/renderD" + std::to_string(i)).c_str(), O_RDWR | O_CLOEXEC);
+        if (fd < 0) continue;
+        if (found >= 0) { close(fd); close(found); return -1; }
+        found = fd;
+    }
+    return found;
+}
+
 } // namespace
 
 bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, bool muted, double startAt, std::string& error) {
     win_ = win;
     path_ = path;
     if (!mpv_) {
+        const Gpu gpu = DrawingGpu();
         if (!mpvf::Load(error)) return false;
         setlocale(LC_NUMERIC, "C"); // libmpv requires it
         mpv_ = mpvf::mpv_create();
@@ -76,18 +112,19 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
         opt("load-scripts", "no");
         opt("ytdl", "no");
         opt("osd-level", "0");
-        opt("hwdec", "auto-safe");
+        opt("audio-client-name", "Pachiri"); // name in the volume mixer: "video.mp4 - Pachiri"
+        opt("title", "${?media-title:${media-title} - }Pachiri");
+        // Hardware decoding: NVIDIA's own driver uses NVDEC; the others (Intel, AMD, nouveau) VA-API. Loading only
+        // the right one is also faster.
+        opt("hwdec", gpu == Gpu::Software ? "no" : "auto-safe");
+        opt("gpu-hwdec-interop", gpu == Gpu::Software ? "no" : gpu == Gpu::Nvidia ? "cuda" : "vaapi");
+        opt("ao", "pulse,alsa"); // PipeWire desktops also speak PulseAudio's protocol
         opt("background-color", "#141414"); // mpv 0.38 and later
         opt("background", "#141414");       // mpv 0.37 and earlier (same option under its old name)
         opt("volume-max", "100");
         // Without a graphics card (virtual machines: OpenGL done by the processor) mpv's default scalers are
         // far too slow; use its light settings there. With a real GPU the default quality stays.
-        if (const GLubyte* rend = gl::glGetString(GL_RENDERER)) {
-            std::string rs = reinterpret_cast<const char*>(rend);
-            if (rs.find("llvmpipe") != std::string::npos || rs.find("softpipe") != std::string::npos ||
-                rs.find("Software") != std::string::npos || rs.find("swrast") != std::string::npos)
-                opt("profile", "fast");
-        }
+        if (gpu == Gpu::Software) opt("profile", "fast");
         if (const char* log = getenv("PACHIRI_MPV_LOG")) opt("log-file", log); // diagnostics
         if (const char* extra = getenv("PACHIRI_MPV_OPTS")) {                 // diagnostics: "key=value,key=value"
             std::string all = extra;
@@ -134,16 +171,15 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
             { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit },
             { MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced },
         };
-        // Native display handles let mpv use hardware decoding with zero-copy interop
-        SDL_PropertiesID props = SDL_GetWindowProperties(win);
-        if (void* wl = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr))
-            params.push_back({ MPV_RENDER_PARAM_WL_DISPLAY, wl });
-        else if (void* x11 = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr))
-            params.push_back({ MPV_RENDER_PARAM_X11_DISPLAY, x11 });
+        // VA-API opens the GPU directly instead of going through the X11 or Wayland connection: it is the same for
+        // both, and through Wayland libva crashes on desktops that no longer have the old wl_drm protocol.
+        if (gpu == Gpu::Mesa) gpu_.render_fd = OpenRenderNode();
+        if (gpu_.render_fd >= 0) params.push_back({ MPV_RENDER_PARAM_DRM_DISPLAY_V2, &gpu_ });
         params.push_back({ MPV_RENDER_PARAM_INVALID, nullptr });
         if (mpvf::mpv_render_context_create(&rctx_, mpv_, params.data()) < 0) {
             mpvf::mpv_terminate_destroy(mpv_);
             mpv_ = nullptr;
+            CloseGpu();
             error = "No se pudo iniciar el reproductor de vídeo (OpenGL)";
             return false;
         }
@@ -171,10 +207,16 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
     return true;
 }
 
+void VideoPlayer::CloseGpu() {
+    if (gpu_.render_fd >= 0) close(gpu_.render_fd);
+    gpu_.render_fd = -1;
+}
+
 void VideoPlayer::Close() {
     menu_.Close();
     if (rctx_) { mpvf::mpv_render_context_free(rctx_); rctx_ = nullptr; }
     if (mpv_) { mpvf::mpv_terminate_destroy(mpv_); mpv_ = nullptr; }
+    CloseGpu();
     loaded_ = false;
     draggingSeek_ = draggingVolume_ = panning_ = frameDown_ = false;
 }

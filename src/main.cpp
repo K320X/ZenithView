@@ -1230,8 +1230,9 @@ private:
         float sh = ih * zoom_;
         float maxPanX = (std::max)(0.0f, (sw - vpW) * 0.5f + 40.0f);
         float maxPanY = (std::max)(0.0f, (sh - vpH) * 0.5f + 40.0f);
-        if (sw <= vpW) panX_ = 0.0f; else panX_ = std::clamp(panX_, -maxPanX, maxPanX);
-        if (sh <= vpH) panY_ = 0.0f; else panY_ = std::clamp(panY_, -maxPanY, maxPanY);
+        // Half a pixel of margin: a fitted image can come out a hair bigger than the viewport, and it must not move
+        if (sw <= vpW + 0.5f) panX_ = 0.0f; else panX_ = std::clamp(panX_, -maxPanX, maxPanX);
+        if (sh <= vpH + 0.5f) panY_ = 0.0f; else panY_ = std::clamp(panY_, -maxPanY, maxPanY);
     }
 
     void RotateBy(int deltaSteps) {

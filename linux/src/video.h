@@ -62,6 +62,7 @@ public:
     bool ShowCursor() const;
 
 private:
+    void CloseGpu();
     enum Item { ItemNone, ItemSeek, ItemPrev, ItemPlay, ItemNext, ItemVolume, ItemVolSlider, ItemSubs, ItemAudio,
                 ItemSpeed, ItemThumbs, ItemFullscreen, ItemWinMin, ItemWinMax, ItemWinClose };
     struct HudItem { Item id; RectF r; const char* tip; };
@@ -119,6 +120,7 @@ private:
     SDL_Window* win_ = nullptr;
     mpv_handle* mpv_ = nullptr;
     mpv_render_context* rctx_ = nullptr;
+    mpv_opengl_drm_params_v2 gpu_{ -1, -1, -1, nullptr, -1 }; // the GPU mpv decodes on; used while rctx_ lives
     std::string path_;
     float winW_ = 800, winH_ = 600;
 
