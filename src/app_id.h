@@ -1,10 +1,22 @@
 #pragma once
 
-// Name of the program for Windows: install folder, registry, Start menu and settings.
-// Only the test build changes it (build.ps1 -Prueba), so that installing, updating and uninstalling can be tried
-// without touching the Pachiri you use every day.
+// Windows identity of the fork. Human-readable names are distinct from file and registry IDs.
+// These literals are shared with the resource compiler and the UTF-8 mpv API.
 #ifdef PACHIRI_TEST_BUILD
-#define PACHIRI_APP_ID L"PachiriPrueba"
+#define ZENITH_ID "ZenithViewPrueba"
+#define ZENITH_NAME "Zenith View Prueba"
+#define ZENITH_EXE "ZenithViewPrueba.exe"
 #else
-#define PACHIRI_APP_ID L"Pachiri"
+#define ZENITH_ID "ZenithView"
+#define ZENITH_NAME "Zenith View"
+#define ZENITH_EXE "ZenithView.exe"
+#endif
+
+#ifndef RC_INVOKED
+#define PACHIRI_WIDE_(s) L##s
+#define PACHIRI_WIDE(s) PACHIRI_WIDE_(s)
+#define PACHIRI_APP_ID PACHIRI_WIDE(ZENITH_ID)
+#define ZENITH_TITLE PACHIRI_WIDE(ZENITH_NAME)
+#define ZENITH_FILENAME PACHIRI_WIDE(ZENITH_EXE)
+#define ZENITH_WINDOW PACHIRI_APP_ID L"Window"
 #endif

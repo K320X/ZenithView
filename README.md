@@ -1,19 +1,32 @@
-<p align="center">
-  <img src="docs/pachi.svg" width="128" alt="Pachi, la mascota de Pachiri, guiñando un ojo">
-</p>
+<p align="center"><img src="res/zenith.svg" width="104" alt="Dos cumbres bajo el sol"></p>
 
-<h1 align="center">Pachiri</h1>
+# Zenith View
 
-<p align="center">Visor de fotos y vídeos ligero y rápido. Abre tus fotos y vídeos en un parpadeo.</p>
+Visor de fotos y vídeos para Windows 10 y 11 de 64 bits. Con **Re Pág** y **Av Pág** puedes
+recorrer una carpeta con imágenes y vídeos mezclados sin salir de la ventana.
 
-Pachiri (ぱちり) es, en japonés, el sonido de un parpadeo o del clic de una cámara. Funciona en **Windows** y
-**Linux**.
+Esta edición independiente parte de [Pachiri 1.0.1 de DustHandler](https://github.com/dusthandler/Pachiri/releases/tag/v1.0.1)
+(`5671bf1`). La primera versión de Zenith View es la **0.1.0**, modificada el 29 de diciembre de 2026.
+Conserva el código de reproducción y decodificación de Pachiri. Cambian la identidad de Windows, la
+pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/` corresponde a Pachiri.
 
-Pachiri está escrito en C++ sin frameworks: en Windows directamente sobre Win32, Direct2D y WIC; en Linux sobre
-SDL3 y OpenGL, con la misma interfaz y los mismos atajos. Abre una foto al instante, pasa a la siguiente sin
-esperas y no deja nada corriendo en segundo plano. Cuando abres un vídeo, carga el motor de
-[mpv](https://mpv.io) (el mismo que usan muchos reproductores) y, al volver a una foto, lo cierra del todo: las
-fotos van igual de rápidas que si el vídeo no existiera.
+## Probar en Windows
+
+Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
+La instalación es opcional. **Instalar Zenith View** añade el programa al menú Inicio y a «Abrir con»
+de tu cuenta. Windows conserva la elección de las aplicaciones predeterminadas. La compilación local
+carece de firma digital.
+
+| Elemento | Zenith View | Edición de prueba |
+|---|---|---|
+| Ejecutable | `ZenithView.exe` | `ZenithViewPrueba.exe` |
+| Carpeta de ajustes e instalación | `%LOCALAPPDATA%\ZenithView` | `%LOCALAPPDATA%\ZenithViewPrueba` |
+| Tipos de archivo de Windows | `ZenithView.Image`, `ZenithView.Video` | `ZenithViewPrueba.Image`, `ZenithViewPrueba.Video` |
+
+Cada edición guarda sus preferencias en `settings.ini`. Puedes seguir utilizando Pachiri.
+Para volver a tu visor anterior tras haber cambiado las asociaciones, selecciónalo en
+**Configuración → Aplicaciones → Aplicaciones predeterminadas**. Si instalaste Zenith View,
+puedes quitarlo en **Aplicaciones instaladas**. La desinstalación también retira sus preferencias.
 
 ## Qué hace
 
@@ -53,91 +66,50 @@ En los dos modos: **rueda** o **+ −** zoom (en vídeos, la rueda sobre la barr
 **F** pantalla completa, **Supr** a la Papelera, **Ctrl+O** abrir, **Ctrl+E** mostrar en la carpeta y
 **Esc** salir.
 
-## Instalar
+## Compilar en Windows
 
-### Windows
+El proyecto usa C++20, Win32, Direct2D, DirectWrite, WIC y libmpv. En el primer arranque de la compilación,
+`third_party/get_deps.ps1` descarga las dependencias de vídeo y comprueba sus huellas SHA-256.
+El icono está incluido en el repositorio. Para regenerarlo desde el SVG se usa Node.js con
+`sharp` y `node res/make_zenith_icon.cjs`.
 
-1. Descarga `Pachiri-…-windows-x64.zip` y descomprímelo entero.
-2. Abre `Pachiri.exe` y pulsa **Instalar Pachiri**. Se copia a `%LOCALAPPDATA%\Pachiri`, se añade al menú Inicio
-   y a «Abrir con», y ya puedes borrar la carpeta que descargaste. Es solo para tu usuario y no pide permisos de
-   administrador.
-3. Para que tus fotos y vídeos se abran siempre con él: *Configuración → Aplicaciones → Aplicaciones
-   predeterminadas → Pachiri*.
+### LLVM-MinGW y SDK de Windows
 
-Pachiri no está firmado, así que Windows puede avisar la primera vez de que no lo conoce («Windows protegió su
-PC»): *Más información → Ejecutar de todas formas*.
-
-También funciona sin instalar, abriendo `Pachiri.exe` desde su carpeta. Para actualizarlo, descarga la versión nueva
-y repite los pasos: conserva tus ajustes. Para quitarlo: *Configuración → Aplicaciones → Aplicaciones instaladas →
-Pachiri → Desinstalar*.
-
-Sin ventanas: `Pachiri.exe --instalar --silencioso` y `Pachiri.exe --desinstalar --silencioso` (devuelven 0 si ha
-ido bien, 1 si ha fallado y 2 si Pachiri estaba abierto).
-
-### Linux
-
-1. Descarga `Pachiri-…-linux-x86_64.tar.gz` y descomprímelo.
-2. Abre `pachiri` (en GNOME: clic derecho → *Ejecutar como un programa*) y pulsa **Instalar Pachiri**. Se copia a
-   `~/.local/share/Pachiri`, se añade al menú de aplicaciones y a «Abrir con», y ya puedes borrar la carpeta que
-   descargaste. Es solo para tu usuario y no pide contraseña.
-3. Con **Usarlo por defecto**, tus fotos y vídeos se abrirán siempre con él.
-
-También funciona sin instalar, desde su carpeta. Para actualizarlo, descarga la versión nueva y repite los pasos:
-conserva tus ajustes. Para quitarlo: `~/.local/share/Pachiri/pachiri --desinstalar`. Desde la terminal también valen
-`./pachiri --instalar` y `./pachiri --predeterminado`.
-
-La carpeta lleva todo lo que necesita (también el motor de vídeo), así que funciona igual en Ubuntu, Fedora,
-Nobara, Mint, Debian, Arch… de 2024 en adelante (glibc 2.39 o posterior), con X11 o Wayland. Usa la gráfica
-para decodificar vídeo con VA-API (Intel, AMD) y NVDEC (NVIDIA) cuando está disponible.
-
-## Compilar
-
-### Windows
-
-Requisitos: Windows 10/11 x64 y *Build Tools para Visual Studio 2022* con «Desarrollo para el escritorio con C++».
+Usa el paquete UCRT x86_64 de [LLVM-MinGW 20261215](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215).
+La huella SHA-256 del ZIP utilizado es `3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797`.
+Descomprime el paquete en la carpeta de trabajo o ajusta la ruta de `$llvm`.
+El SDK de Windows aporta el compilador de recursos `rc.exe`.
 
 ```powershell
-.\build.ps1                     # compila build\Pachiri.exe y deja libmpv-2.dll al lado
-.\build\Pachiri.exe --instalar  # opcional: instala la versión compilada
-.\build.ps1 -Prueba             # compila aparte «PachiriPrueba», para probar la instalación sin tocar la tuya
+$work = Join-Path $env:LOCALAPPDATA 'ZenithView-Dev'
+$llvm = Join-Path $work 'llvm-mingw-20261215-ucrt-x86_64'
+.\build.ps1 -LlvmMingw $llvm -WorkDir $work
+.\tests\windows_smoke.ps1 -LlvmMingw $llvm -WorkDir $work
+.\build.ps1 -LlvmMingw $llvm -WorkDir $work -Prueba
 ```
 
-Las dependencias no están en el repositorio: la DLL del motor de vídeo pesa más de 100 MB (el límite de GitHub
-por archivo). La primera vez, `build.ps1` las descarga con `third_party\get_deps.ps1`, que baja siempre las mismas
-versiones y comprueba su huella SHA-256:
+La prueba requiere FFmpeg con libx264. Genera un JPEG y un MP4, verifica la identidad del ejecutable,
+el guardado de preferencias, la decodificación WIC y la reproducción hasta el final en mpv.
+Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.
+La prueba de registro deja fuera los accesos del menú Inicio y la elección del visor predeterminado.
 
-- **libmpv** (motor de vídeo), de [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake).
-  Si tu Windows no sabe abrir archivos `.7z`, instala [7-Zip](https://www.7-zip.org).
-- **vulkan-1.dll**, el cargador oficial de Vulkan (LunarG). libmpv no arranca sin él aunque Pachiri reproduzca con
-  Direct3D 11. Casi todos los PC ya lo tienen por el controlador de la gráfica; Pachiri solo usa su copia (carpeta
-  `vulkan`) en los que no.
+### Visual C++ de Microsoft
 
-### Linux
+Con las Build Tools de Visual Studio 2022 y el componente de desarrollo para escritorio en C++,
+ejecuta `.\build.ps1`. El parámetro opcional `-Prueba` genera una edición con identidad independiente.
+Sin `-WorkDir` los resultados se escriben en `build/` y las bibliotecas se guardan bajo `third_party/`.
 
-Requisitos: CMake, Ninja, un compilador de C++20 y las bibliotecas de desarrollo de SDL3, FreeType, libpng,
-libjpeg-turbo, libwebp, giflib, libtiff, libheif, libexif, libmpv y FFmpeg. En Ubuntu 24.04 (SDL3 hay que
-compilarlo aparte si tu distribución no lo trae):
+## Incorporar nuevas versiones de Pachiri
 
-```sh
-sudo apt install cmake ninja-build g++ libfreetype-dev libpng-dev libturbojpeg0-dev libwebp-dev libgif-dev \
-    libtiff-dev libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libexif-dev libmpv-dev \
-    libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
-cd linux
-cmake -B build -G Ninja && cmake --build build
-./build/pachiri foto.jpg
-```
-
-libmpv y FFmpeg se cargan solo cuando hacen falta (el primer vídeo o su miniatura), como en Windows.
-
-`linux/packaging/build-portable.sh` prepara la carpeta portable de las descargas. Usa un FFmpeg y un libmpv
-compilados solo con lo que un reproductor necesita (decodificadores, sin codificadores ni extras), con
-`linux/packaging/build-deps.sh`; así la descarga pesa una fracción de lo que pesaría con los de la distribución.
+La rama de trabajo local es `zenith`. El remoto `upstream` apunta al repositorio de DustHandler.
+Usa `git fetch upstream --tags` y compara la nueva etiqueta con `v1.0.1` antes de integrar cambios en
+una rama de prueba. Revisa en especial `src/app_id.h`, `src/version.h`, los recursos de Windows,
+el instalador y las dependencias. Compila las dos ediciones, repite las pruebas y verifica la navegación
+entre fotos y vídeos. Las actualizaciones del proyecto original se incorporan de forma manual.
 
 ## Licencia
 
-Pachiri es software libre bajo la licencia **GNU GPL versión 3 o posterior** (ver [LICENSE](LICENSE)).
-Puedes usarlo, estudiarlo, modificarlo y redistribuirlo, también cobrando por ello, siempre que las versiones
-que distribuyas sigan siendo GPL y con su código fuente disponible.
-
-El motor de vídeo (libmpv con FFmpeg y otras bibliotecas) tiene sus propias licencias, todas compatibles: ver
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Zenith View conserva la [licencia GPL-3.0-or-later](LICENSE) de Pachiri.
+Las bibliotecas de vídeo tienen sus propias condiciones, recogidas en los
+[avisos de terceros](THIRD_PARTY_NOTICES.md). El código original y el proceso de compilación de
+Linux siguen disponibles en [Pachiri 1.0.1](https://github.com/dusthandler/Pachiri/tree/v1.0.1).

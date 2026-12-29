@@ -1,11 +1,11 @@
 #pragma once
 
-// Installing, updating and uninstalling Pachiri from its own exe. There is no script to run: many PCs refuse them.
+// Installing, updating and uninstalling Zenith View from its own exe. There is no script to run: many PCs refuse them.
 // Everything is for the current user only, so it never needs administrator rights:
-//   %LOCALAPPDATA%\Pachiri                           the program, next to its settings.ini
-//   HKCU\Software\Classes and HKCU\Software\Pachiri  file types: "Abrir con" and Aplicaciones predeterminadas
-//   HKCU\...\CurrentVersion\Uninstall\Pachiri        its entry in Configuracion > Aplicaciones
-//   Pachiri.lnk                                      in the Start menu
+//   %LOCALAPPDATA%\ZenithView                           the program, next to its settings.ini
+//   HKCU\Software\Classes and HKCU\Software\ZenithView  file types: "Abrir con" and Aplicaciones predeterminadas
+//   HKCU\...\CurrentVersion\Uninstall\ZenithView        its entry in Configuracion > Aplicaciones
+//   Zenith View.lnk                                      in the Start menu
 // None of this runs when a photo or a video is opened: see wWinMain.
 
 #define WIN32_LEAN_AND_MEAN
@@ -34,7 +34,7 @@ namespace pachiri_setup {
 
 using Microsoft::WRL::ComPtr;
 
-// The test build writes down how long each step takes, in %LOCALAPPDATA%\Temp\PachiriPrueba.log
+// The test build writes down how long each step takes, in %LOCALAPPDATA%\Temp\ZenithViewPrueba.log
 #ifdef PACHIRI_TEST_BUILD
 inline void Trace(const char* step) {
     wchar_t dir[MAX_PATH]{};
@@ -51,9 +51,6 @@ inline void Trace(const char* step) {
 #else
 inline void Trace(const char*) {}
 #endif
-
-#define PACHIRI_WIDE_(s) L##s
-#define PACHIRI_WIDE(s) PACHIRI_WIDE_(s)
 
 inline constexpr const wchar_t* kImageTypes[] = {
     L".jpg", L".jpeg", L".jfif", L".png", L".webp", L".gif", L".bmp", L".dib",
@@ -102,7 +99,7 @@ inline std::wstring StartMenuLink() {
     PWSTR p = nullptr;
     std::wstring s;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, KF_FLAG_CREATE, nullptr, &p)) && p) {
-        s = std::wstring(p) + L"\\" PACHIRI_APP_ID L".lnk";
+        s = std::wstring(p) + L"\\" ZENITH_TITLE L".lnk";
     }
     CoTaskMemFree(p);
     return s;
@@ -223,7 +220,7 @@ inline int Ask(HWND parent, const std::wstring& title, const std::wstring& text,
         cfg.hInstance = GetModuleHandleW(nullptr);
         cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_USE_HICON_MAIN | TDF_SIZE_TO_CONTENT |
                       (parent ? TDF_POSITION_RELATIVE_TO_WINDOW : 0);
-        cfg.pszWindowTitle = L"Pachiri";
+        cfg.pszWindowTitle = ZENITH_TITLE;
         cfg.hMainIcon = LoadIconW(cfg.hInstance, MAKEINTRESOURCEW(101));
         cfg.pszMainInstruction = title.c_str();
         cfg.pszContent = text.c_str();
@@ -234,7 +231,7 @@ inline int Ask(HWND parent, const std::wstring& title, const std::wstring& text,
     }
     if (!shown) {
         const bool question = buttons.size() > 1;
-        int r = MessageBoxW(parent, (title + L"\n\n" + text).c_str(), L"Pachiri", question ? MB_OKCANCEL : MB_OK);
+        int r = MessageBoxW(parent, (title + L"\n\n" + text).c_str(), ZENITH_TITLE, question ? MB_OKCANCEL : MB_OK);
         pressed = (r == IDOK && !buttons.empty()) ? buttons.front().id : IDCANCEL;
     }
     if (comctl) FreeLibrary(comctl);
@@ -275,7 +272,7 @@ inline bool CloseOpenCopies(HWND parent, bool silent, const std::wstring& reason
     std::vector<DWORD> pids = OpenCopies();
     if (pids.empty()) return true;
     if (silent) return false;
-    if (Ask(parent, L"Pachiri está abierto", reason, { { 100, L"Cerrarlo y seguir" }, { IDCANCEL, L"Cancelar" } }, 100) != 100) {
+    if (Ask(parent, ZENITH_TITLE L" está abierto", reason, { { 100, L"Cerrarlo y seguir" }, { IDCANCEL, L"Cancelar" } }, 100) != 100) {
         return false;
     }
     EnumWindows([](HWND h, LPARAM lp) -> BOOL {
@@ -284,14 +281,14 @@ inline bool CloseOpenCopies(HWND parent, bool silent, const std::wstring& reason
         wchar_t cls[32]{};
         GetWindowThreadProcessId(h, &pid);
         if (std::find(list.begin(), list.end(), pid) != list.end() && GetClassNameW(h, cls, 32) &&
-            wcscmp(cls, L"PachiriWindow") == 0) {
+            wcscmp(cls, ZENITH_WINDOW) == 0) {
             PostMessageW(h, WM_CLOSE, 0, 0); // the same as pressing its X: it saves its settings
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&pids));
     for (int i = 0; i < 80 && !OpenCopies().empty(); ++i) Sleep(100);
     if (OpenCopies().empty()) return true;
-    Tell(parent, L"Pachiri sigue abierto", L"Ciérralo y vuelve a intentarlo.");
+    Tell(parent, ZENITH_TITLE L" sigue abierto", L"Ciérralo y vuelve a intentarlo.");
     return false;
 }
 
@@ -360,7 +357,7 @@ inline bool CopyProgram(std::wstring& error) {
         const std::wstring src = from + L"\\" + c.name;
         if (FileExists(src)) jobs.push_back({ src, to + L"\\" + c.name, false });
         else if (c.required) {
-            error = std::wstring(L"Falta ") + c.name + L" junto a Pachiri.exe. Descomprime todo el zip y ábrelo desde ahí.";
+            error = std::wstring(L"Falta ") + c.name + L" junto a " ZENITH_FILENAME L". Descomprime todo el zip y ábrelo desde ahí.";
             return false;
         }
     }
@@ -431,16 +428,16 @@ inline bool Register(std::wstring& error) {
     const std::wstring classes = L"Software\\Classes\\";
     for (bool video : { false, true }) {
         const std::wstring key = classes + (video ? kVideoProgId : kImageProgId);
-        text(key, nullptr, video ? L"Vídeo (" PACHIRI_APP_ID L")" : L"Imagen (" PACHIRI_APP_ID L")");
+        text(key, nullptr, video ? L"Vídeo (" ZENITH_TITLE L")" : L"Imagen (" ZENITH_TITLE L")");
         text(key + L"\\DefaultIcon", nullptr, icon);
         text(key + L"\\shell\\open\\command", nullptr, open);
     }
 
     // "Abrir con" and Configuracion > Aplicaciones predeterminadas
     const std::wstring openWith = kOpenWithKey, caps = std::wstring(kAppKey) + L"\\Capabilities";
-    text(openWith, L"FriendlyAppName", PACHIRI_APP_ID);
+    text(openWith, L"FriendlyAppName", ZENITH_TITLE);
     text(openWith + L"\\shell\\open\\command", nullptr, open);
-    text(caps, L"ApplicationName", PACHIRI_APP_ID);
+    text(caps, L"ApplicationName", ZENITH_TITLE);
     text(caps, L"ApplicationDescription", L"Visor de fotos y vídeos ligero y rápido.");
     text(caps, L"ApplicationIcon", exe + L",0");
     auto associate = [&](const wchar_t* ext, const wchar_t* progId) {
@@ -460,12 +457,11 @@ inline bool Register(std::wstring& error) {
     GetLocalTime(&now);
     wchar_t today[16]{};
     swprintf_s(today, L"%04u%02u%02u", now.wYear, now.wMonth, now.wDay);
-    text(kUninstallKey, L"DisplayName", PACHIRI_APP_ID);
+    text(kUninstallKey, L"DisplayName", ZENITH_TITLE);
     text(kUninstallKey, L"DisplayVersion", PACHIRI_WIDE(PACHIRI_VERSION));
     text(kUninstallKey, L"DisplayIcon", exe + L",0");
-    text(kUninstallKey, L"Publisher", L"DustHandler");
-    text(kUninstallKey, L"URLInfoAbout", L"https://dusthandler.itch.io/pachiri");
-    text(kUninstallKey, L"HelpLink", L"https://github.com/dusthandler/Pachiri");
+    text(kUninstallKey, L"Publisher", L"Zenith View");
+    text(kUninstallKey, L"Comments", L"Versión independiente basada en Pachiri de DustHandler.");
     text(kUninstallKey, L"InstallLocation", InstallDir());
     text(kUninstallKey, L"InstallDate", today);
     text(kUninstallKey, L"UninstallString", L"\"" + exe + L"\" --desinstalar");
@@ -474,7 +470,7 @@ inline bool Register(std::wstring& error) {
     number(kUninstallKey, L"NoModify", 1);
     number(kUninstallKey, L"NoRepair", 1);
 
-    if (r != ERROR_SUCCESS) error = L"No se pudo registrar Pachiri en Windows: " + WindowsError((DWORD)r) + L".";
+    if (r != ERROR_SUCCESS) error = L"No se pudo registrar " ZENITH_TITLE L" en Windows: " + WindowsError((DWORD)r) + L".";
     return r == ERROR_SUCCESS;
 }
 
@@ -558,10 +554,10 @@ inline bool Uninstall(std::wstring& error) {
             CreateDirectoryW(TempFolder().c_str(), nullptr);
             const std::wstring to = TempFolder() + L"\\" PACHIRI_APP_ID L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
             DWORD e = Patiently([&] { return MoveFileExW(exe.c_str(), to.c_str(), 0) != FALSE; });
-            if (e != ERROR_SUCCESS) { error = L"No se pudo quitar Pachiri.exe: " + WindowsError(e) + L"."; return false; }
+            if (e != ERROR_SUCCESS) { error = L"No se pudo quitar " ZENITH_FILENAME L": " + WindowsError(e) + L"."; return false; }
         } else {
             DWORD e = Patiently([&] { return DeleteFileW(exe.c_str()) != FALSE; });
-            if (e != ERROR_SUCCESS) { error = L"No se pudo quitar Pachiri.exe: " + WindowsError(e) + L"."; return false; }
+            if (e != ERROR_SUCCESS) { error = L"No se pudo quitar " ZENITH_FILENAME L": " + WindowsError(e) + L"."; return false; }
         }
     }
 
@@ -640,20 +636,20 @@ inline bool RunCommand(int argc, wchar_t** argv, int& exitCode) {
         if (CloseOpenCopies(nullptr, silent, L"Para instalar esta versión hay que cerrar las ventanas que tenga abiertas.")) {
             exitCode = Install(error) ? 0 : 1;
             if (!silent) {
-                if (exitCode == 0) Tell(nullptr, L"Pachiri " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado", L"Lo tienes en el menú Inicio.");
-                else Tell(nullptr, L"No se ha podido instalar Pachiri", error);
+                if (exitCode == 0) Tell(nullptr, ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado", L"Lo tienes en el menú Inicio.");
+                else Tell(nullptr, L"No se ha podido instalar " ZENITH_TITLE, error);
             }
         }
     } else {
-        const bool sure = silent || Ask(nullptr, L"¿Desinstalar Pachiri?",
+        const bool sure = silent || Ask(nullptr, L"¿Desinstalar " ZENITH_TITLE L"?",
             L"Se quitan el programa y sus ajustes. Tus fotos y vídeos no se tocan.",
             { { 100, L"Desinstalar" }, { IDCANCEL, L"Cancelar" } }, 100) == 100;
         if (sure && CloseOpenCopies(nullptr, silent, L"Para desinstalarlo hay que cerrar las ventanas que tenga abiertas.")) {
             exitCode = Uninstall(error) ? 0 : 1;
             if (!silent) {
-                if (exitCode == 0) Tell(nullptr, L"Pachiri se ha desinstalado",
+                if (exitCode == 0) Tell(nullptr, ZENITH_TITLE L" se ha desinstalado",
                     L"Si lo usabas para abrir tus fotos y vídeos, Windows te preguntará con qué programa abrirlos.");
-                else Tell(nullptr, L"No se ha podido desinstalar Pachiri", error);
+                else Tell(nullptr, L"No se ha podido desinstalar " ZENITH_TITLE, error);
             }
         }
     }

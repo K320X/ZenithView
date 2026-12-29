@@ -22,7 +22,7 @@ struct AppSettings {
     int videoVolume = 100;   // 0..100
     bool videoMuted = false;
 
-    // Pachiri's own folder: settings.ini and, once installed, the program itself (see installer.h)
+    // Per-edition folder for settings.ini and the optional installation (see installer.h).
     static std::wstring DataDir() {
         wchar_t buf[MAX_PATH]{};
         DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);

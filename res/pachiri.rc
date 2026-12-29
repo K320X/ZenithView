@@ -1,6 +1,7 @@
 #include "version.h" // in src
+#include "app_id.h"
 
-101 ICON "pachiri.ico"
+101 ICON "zenith.ico"
 
 // Manifest: Per-Monitor V2 DPI, modern dialogs (Common Controls 6), long paths
 1 24 "pachiri.manifest"
@@ -13,12 +14,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName",      "DustHandler"
-            VALUE "FileDescription",  "Pachiri — Visor de fotos y vídeos ligero"
+            VALUE "CompanyName",      "Zenith View"
+            VALUE "FileDescription",  ZENITH_NAME
             VALUE "FileVersion",      PACHIRI_VERSION
-            VALUE "InternalName",     "Pachiri"
-            VALUE "OriginalFilename", "Pachiri.exe"
-            VALUE "ProductName",      "Pachiri"
+            VALUE "InternalName",     ZENITH_ID
+            VALUE "OriginalFilename", ZENITH_EXE
+            VALUE "ProductName",      ZENITH_NAME
+            VALUE "Comments",         "Visor de fotos y vídeos basado en Pachiri de DustHandler. GPL-3.0-or-later."
             VALUE "ProductVersion",   PACHIRI_VERSION
         END
     END

@@ -1,4 +1,6 @@
+#ifndef UNICODE
 #define UNICODE
+#endif
 #define _UNICODE
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -273,7 +275,7 @@ public:
         wc.hIcon = LoadIconW(hInst_, MAKEINTRESOURCEW(101));
         wc.hIconSm = wc.hIcon;
         wc.hbrBackground = CreateSolidBrush(RGB(20, 20, 20)); // Prevents white flash on window creation
-        wc.lpszClassName = L"PachiriWindow";
+        wc.lpszClassName = ZENITH_WINDOW;
         if (!RegisterClassExW(&wc)) {
             if (parallelDecodeThread.joinable()) parallelDecodeThread.join();
             return false;
@@ -299,7 +301,7 @@ public:
         hwnd_ = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             wc.lpszClassName,
-            L"Pachiri",
+            ZENITH_TITLE,
             style,
             x, y, w, h,
             nullptr, nullptr, hInst_, this
@@ -450,7 +452,7 @@ private:
         }
         if (!image_.frames.empty() || VideoActive()) { // something was opened meanwhile: do not take it away
             setup_ = Setup::None;
-            ShowToast(L"Pachiri está instalado");
+            ShowToast(ZENITH_TITLE L" está instalado");
             return;
         }
         // Carry on in the installed copy, so that the downloaded folder can be deleted right away. It is opened from
@@ -682,6 +684,7 @@ private:
     void ReleaseDeviceResources() {
         frameBitmaps_.clear();
         ClearThumbCache();
+        welcomeIcon_.Reset();
         checkerBrush_.Reset();
         scrimBrush_.Reset();
         brush_.Reset();
@@ -917,7 +920,7 @@ private:
             image_ = LoadedImage{};
             frameBitmaps_.clear();
             infoSections_.clear();
-            SetWindowTextW(hwnd_, L"Pachiri");
+            SetWindowTextW(hwnd_, ZENITH_TITLE);
             InvalidateRect(hwnd_, nullptr, FALSE);
             return;
         }
@@ -1133,7 +1136,7 @@ private:
     }
 
     std::wstring BuildTopHeaderText() const {
-        if (image_.path.empty()) return L"Pachiri";
+        if (image_.path.empty()) return ZENITH_TITLE;
         std::filesystem::path p(image_.path);
         if (image_.frames.empty()) {
             std::wstring t = p.filename().wstring();
@@ -1157,11 +1160,11 @@ private:
 
     void UpdateWindowTitle() {
         if (image_.path.empty()) {
-            SetWindowTextW(hwnd_, L"Pachiri");
+            SetWindowTextW(hwnd_, ZENITH_TITLE);
             return;
         }
         std::filesystem::path p(image_.path);
-        SetWindowTextW(hwnd_, (p.filename().wstring() + L" — Pachiri").c_str());
+        SetWindowTextW(hwnd_, (p.filename().wstring() + L" — " ZENITH_TITLE).c_str());
     }
 
     void Navigate(int delta) {
@@ -1267,7 +1270,7 @@ private:
             cfg.hwndParent = hwnd_;
             cfg.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
             cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-            cfg.pszWindowTitle = L"Pachiri";
+            cfg.pszWindowTitle = ZENITH_TITLE;
             cfg.pszMainIcon = TD_WARNING_ICON;
             cfg.pszMainInstruction = L"¿Sobrescribir el archivo original?";
             cfg.pszContent = lossText.c_str();
@@ -1282,7 +1285,7 @@ private:
         } else {
             std::wstring msg = L"¿Sobrescribir el archivo original?\n\n" + lossText +
                                L"\n\nSí = sobrescribir   ·   No = guardar como copia";
-            int r = MessageBoxW(hwnd_, msg.c_str(), L"Pachiri", MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
+            int r = MessageBoxW(hwnd_, msg.c_str(), ZENITH_TITLE, MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
             choice = (r == IDYES) ? OverwriteChoice::Overwrite : (r == IDNO) ? OverwriteChoice::Copy : OverwriteChoice::Cancel;
         }
         if (comctl) FreeLibrary(comctl);
@@ -1867,7 +1870,7 @@ private:
             struct Def { ToolAction act; const wchar_t* label; float w; bool enabled; };
             std::vector<Def> defs;
             switch (setup_) {
-                case Setup::Offer:   defs.push_back({ ToolAction::SetupInstall, L"Instalar Pachiri", 164.0f, true }); break;
+                case Setup::Offer:   defs.push_back({ ToolAction::SetupInstall, L"Instalar " ZENITH_TITLE, 184.0f, true }); break;
                 case Setup::Update:  defs.push_back({ ToolAction::SetupInstall, L"Actualizar a la " PACHIRI_WIDE(PACHIRI_VERSION), 176.0f, true }); break;
                 case Setup::Working: defs.push_back({ ToolAction::SetupInstall, L"Instalando…", 164.0f, false }); break;
                 case Setup::Failed:  defs.push_back({ ToolAction::SetupInstall, L"Reintentar", 164.0f, true }); break;
@@ -1875,6 +1878,8 @@ private:
                 case Setup::None: case Setup::Incomplete: break;
             }
             defs.push_back({ ToolAction::OpenFile, L"Abrir archivo", defs.empty() ? 152.0f : 132.0f, true });
+            // Opening a file is the primary action even in a portable build.
+            if (setup_ == Setup::Offer) std::swap(defs.front(), defs.back());
 
             const float bh = 38.0f, gap = 10.0f;
             float total = gap * (float)(defs.size() - 1);
@@ -2262,14 +2267,35 @@ private:
         }
     }
 
+    // Keep the welcome artwork off the path for opening a picture or a movie.
+    void DrawWelcomeIcon(D2D1_SIZE_F sz) {
+        if (sz.height < 410.0f) return;
+        if (!welcomeIcon_ && EnsureWicFactory()) {
+            HICON icon = static_cast<HICON>(LoadImageW(hInst_, MAKEINTRESOURCEW(101), IMAGE_ICON, 128, 128, 0));
+            if (!icon) return;
+            ComPtr<IWICBitmap> bitmap;
+            const HRESULT loaded = wicFactory_->CreateBitmapFromHICON(icon, &bitmap);
+            DestroyIcon(icon);
+            if (FAILED(loaded)) return;
+            ComPtr<IWICBitmapSource> source;
+            if (SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, bitmap.Get(), &source))) {
+                rt_->CreateBitmapFromWicBitmap(source.Get(), &welcomeIcon_);
+            }
+        }
+        if (!welcomeIcon_) return;
+        const float cx = sz.width * 0.5f, cy = sz.height * 0.5f - 115.0f;
+        rt_->DrawBitmap(welcomeIcon_.Get(), D2D1::RectF(cx - 36, cy - 36, cx + 36, cy + 36));
+    }
+
     void DrawEmptyState(D2D1_SIZE_F sz) {
         if (!EnsureTextFormats()) return;
+        DrawWelcomeIcon(sz);
         const bool done = setup_ == Setup::Done;
-        const std::wstring title = done ? L"Pachiri " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado" : L"Pachiri";
-        const std::wstring sub = done ? L"Ya puedes borrar la carpeta que descargaste."
+        const std::wstring title = done ? ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado" : ZENITH_TITLE;
+        const std::wstring sub = done ? L"Ya puedes abrirlo desde el menú Inicio."
                                       : L"Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir";
         std::wstring note = setupNote_;
-        if (setup_ == Setup::Offer) note = L"Lo añade al menú Inicio y a «Abrir con».\nEs solo para tu usuario y no pide permisos de administrador.";
+        if (setup_ == Setup::Offer) note = L"Puedes probarlo sin instalar.\nLa instalación lo añade a Inicio y a «Abrir con».";
         if (setup_ == Setup::Incomplete) note = L"Para instalarlo y ver vídeos, descomprime antes todo el zip.";
         if (done && offerDefaults_) note = L"Se abrirá Configuración de Windows para que lo confirmes.";
 
@@ -3532,6 +3558,7 @@ private:
     ComPtr<ID2D1HwndRenderTarget> rt_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1BitmapBrush> checkerBrush_;
+    ComPtr<ID2D1Bitmap> welcomeIcon_;
     ComPtr<IDWriteTextFormat> tfUi_;
     ComPtr<IDWriteTextFormat> tfUiBold_;
     ComPtr<IDWriteTextFormat> tfTopTitle_;

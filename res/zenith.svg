@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0.5" y2="1">
+      <stop stop-color="#203d69"/>
+      <stop offset="1" stop-color="#0a112a"/>
+    </linearGradient>
+    <linearGradient id="ice" x1="0.25" y1="0" x2="0.5" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#67e9fa"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#178ff5"/>
+      <stop offset="1" stop-color="#5af0ee"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0.6" y2="1">
+      <stop stop-color="#fff5a2"/>
+      <stop offset="1" stop-color="#ff9960"/>
+    </linearGradient>
+  </defs>
+  <rect x="7" y="7" width="242" height="242" rx="57" fill="url(#sky)" stroke="#44628a" stroke-width="3"/>
+  <circle cx="181" cy="72" r="24" fill="url(#sun)"/>
+  <path d="M37 178 98 67Q105 54 113 67L157 146 136 167 104 115 68 181Q62 192 51 192H44Q30 192 37 178Z" fill="url(#ice)"/>
+  <path d="M104 115 111 64 159 150 136 171Z" fill="#309fe6"/>
+  <path d="m83 195 90-76q8-7 14 2l33 58q7 13-7 13h-11q-9 0-14-10l-13-24-36 32q-6 5-15 5Z" fill="url(#ridge)"/>
+</svg>

@@ -32,6 +32,7 @@
 #include <thread>
 
 #include <mpv/client.h>
+#include "app_id.h"
 #include "ui_draw.h"
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
@@ -87,11 +88,11 @@ struct MpvApi {
         if (dll) return true;
         wchar_t exe[MAX_PATH * 4]{};
         DWORD n = GetModuleFileNameW(nullptr, exe, (DWORD)(sizeof(exe) / sizeof(exe[0])));
-        if (n == 0 || n >= sizeof(exe) / sizeof(exe[0])) { error = L"No se encontró la carpeta de Pachiri"; return false; }
+        if (n == 0 || n >= sizeof(exe) / sizeof(exe[0])) { error = L"No se encontró la carpeta de " ZENITH_TITLE; return false; }
         PathRemoveFileSpecW(exe);
         std::wstring path = std::wstring(exe) + L"\\libmpv-2.dll";
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            error = L"Falta el motor de vídeo (libmpv-2.dll) junto a Pachiri.exe";
+            error = L"Falta el motor de vídeo (libmpv-2.dll) junto a " ZENITH_FILENAME;
             return false;
         }
         // libmpv needs vulkan-1.dll (the Vulkan loader, installed with the graphics driver) just to load,
@@ -109,11 +110,11 @@ struct MpvApi {
             DWORD code = GetLastError();
             if (!vulkan) {
                 error = L"No se pueden reproducir vídeos: falta Vulkan (vulkan-1.dll). "
-                        L"Instala o actualiza el controlador de la tarjeta gráfica, o reinstala Pachiri.";
+                        L"Instala o actualiza el controlador de la tarjeta gráfica, o reinstala " ZENITH_TITLE L".";
             } else if (code == ERROR_BAD_EXE_FORMAT) {
-                error = L"El motor de vídeo (libmpv-2.dll) no es para este Windows de 64 bits. Reinstala Pachiri.";
+                error = L"El motor de vídeo (libmpv-2.dll) no es para este Windows de 64 bits. Reinstala " ZENITH_TITLE L".";
             } else {
-                error = L"No se pudo cargar el motor de vídeo (error " + std::to_wstring(code) + L"). Reinstala Pachiri.";
+                error = L"No se pudo cargar el motor de vídeo (error " + std::to_wstring(code) + L"). Reinstala " ZENITH_TITLE L".";
             }
             return false;
         }
@@ -466,8 +467,8 @@ private:
         opt("load-scripts", "no");
         opt("ytdl", "no");
         opt("osd-level", "0");
-        opt("audio-client-name", "Pachiri"); // name in the volume mixer: "video.mp4 - Pachiri"
-        opt("title", "${?media-title:${media-title} - }Pachiri");
+        opt("audio-client-name", ZENITH_NAME);
+        opt("title", "${?media-title:${media-title} - }" ZENITH_NAME);
         opt("hwdec", "auto-safe");           // GPU decoding when it is reliable
         opt("background-color", "#141414");
         opt("volume-max", "100");
@@ -899,7 +900,7 @@ private:
             wc.lpfnWndProc = HostProc;
             wc.hInstance = inst;
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-            wc.lpszClassName = L"PachiriVideoHost";
+            wc.lpszClassName = PACHIRI_APP_ID L"VideoHost";
             RegisterClassExW(&wc);
             WNDCLASSEXW oc{ sizeof(oc) };
             oc.style = CS_DBLCLKS;
@@ -907,19 +908,19 @@ private:
             oc.hInstance = inst;
             oc.hCursor = nullptr; // set in WM_SETCURSOR (hidden while watching)
             oc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-            oc.lpszClassName = L"PachiriVideoOverlay";
+            oc.lpszClassName = PACHIRI_APP_ID L"VideoOverlay";
             RegisterClassExW(&oc);
             registered = true;
         }
         RECT rc{};
         GetClientRect(parent_, &rc);
-        hostWnd_ = CreateWindowExW(WS_EX_NOPARENTNOTIFY, L"PachiriVideoHost", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        hostWnd_ = CreateWindowExW(WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoHost", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                    0, 0, rc.right, rc.bottom, parent_, nullptr, inst, nullptr);
-        inputWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, L"PachiriVideoOverlay", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        inputWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                     0, 0, rc.right, rc.bottom, parent_, nullptr, inst, this);
-        bottomWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, L"PachiriVideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
+        bottomWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                      0, 0, rc.right, 10, parent_, nullptr, inst, this);
-        topWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, L"PachiriVideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
+        topWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                   0, 0, rc.right, 10, parent_, nullptr, inst, this);
         if (!hostWnd_ || !inputWnd_ || !bottomWnd_ || !topWnd_) return false;
         // Nearly invisible (1/255) but it catches every click over the video

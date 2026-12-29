@@ -1,0 +1,131 @@
+// Headless integration check. Use a disposable per-process home and registry hive.
+#ifndef UNICODE
+#define UNICODE
+#endif
+#define _UNICODE
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <atomic>
+#include <memory>
+#include <sstream>
+#include <unordered_map>
+#include <shellapi.h>
+#include <d2d1_1.h>
+#include "../src/installer.h"
+#include "../src/image_loader.h"
+#include "../src/video_mode.h"
+#include <iostream>
+
+namespace setup = pachiri_setup;
+namespace video = pachiri_video;
+namespace fs = std::filesystem;
+
+static void check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+static std::wstring readText(const std::wstring& key, const wchar_t* name) {
+    wchar_t result[1024] = {};
+    DWORD size = sizeof(result);
+    if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), name, RRF_RT_REG_SZ,
+                     nullptr, result, &size) != ERROR_SUCCESS) return {};
+    return result;
+}
+
+static void checkRegistration(const fs::path& dir) {
+    HKEY hive = nullptr;
+    check(RegLoadAppKeyW((dir / "registry.dat").c_str(), &hive, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0)
+          == ERROR_SUCCESS, "create private registry");
+    check(RegOverridePredefKey(HKEY_CURRENT_USER, hive) == ERROR_SUCCESS, "isolate HKCU");
+    const wchar_t* apps = L"Software\\RegisteredApplications";
+    const wchar_t* jpg = L"Software\\Classes\\.jpg\\OpenWithProgids";
+    const wchar_t* original = L"Software\\Pachiri\\Capabilities";
+    check(setup::SetText(apps, L"Pachiri", original) == ERROR_SUCCESS, "seed registration");
+    check(setup::SetText(jpg, L"Pachiri.Image", L"existing") == ERROR_SUCCESS, "seed image association");
+    std::wstring error;
+    check(setup::Register(error) && setup::Register(error), "register and update");
+    const std::wstring caps = L"Software\\ZenithView\\Capabilities";
+    check(readText(apps, L"ZenithView") == caps, "app registration");
+    check(readText(caps, L"ApplicationName") == L"Zenith View", "display name");
+    auto verify = [&](const wchar_t* ext, const wchar_t* id) {
+        check(readText(caps + L"\\FileAssociations", ext) == id, "format association");
+        const auto key = std::wstring(L"Software\\Classes\\") + id + L"\\shell\\open\\command";
+        check(readText(key, nullptr) == L"\"" + setup::InstalledExe() + L"\" \"%1\"", "shell command");
+    };
+    for (auto ext : setup::kImageTypes) verify(ext, L"ZenithView.Image");
+    for (auto ext : setup::kVideoTypes) verify(ext, L"ZenithView.Video");
+    check(readText(caps + L"\\FileAssociations", L".mp3").empty(), "audio unchanged");
+    setup::Unregister();
+    check(readText(apps, L"ZenithView").empty() && readText(caps, L"ApplicationName").empty(), "unregister");
+    check(readText(apps, L"Pachiri") == original && readText(jpg, L"Pachiri.Image") == L"existing",
+          "keep previous handlers");
+    check(RegOverridePredefKey(HKEY_CURRENT_USER, nullptr) == ERROR_SUCCESS, "restore HKCU");
+    RegCloseKey(hive);
+    std::cout << "OK: register, update and remove in private hive, keeping previous handlers\n";
+}
+
+static void checkVideo(const fs::path& file) {
+    auto& mp = video::Api();
+    std::wstring error;
+    check(mp.Load(error), "load mpv");
+    auto* player = mp.create();
+    check(player != nullptr, "create player");
+    mp.set_option_string(player, "config", "no");
+    mp.set_option_string(player, "audio", "no");
+    mp.set_option_string(player, "vo", "null");
+    check(mp.initialize(player) >= 0, "init mpv");
+    const auto path = video::ToUtf8(file.wstring());
+    const char* args[] = { "loadfile", path.c_str(), nullptr };
+    check(mp.command(player, args) >= 0, "load MP4");
+    bool played = false;
+    const auto until = GetTickCount64() + 10000;
+    while (GetTickCount64() < until) {
+        const auto* event = mp.wait_event(player, 0.1);
+        if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) played = true;
+        if (event->event_id == MPV_EVENT_END_FILE) {
+            const auto* end = static_cast<mpv_event_end_file*>(event->data);
+            if (played && end && end->reason == MPV_END_FILE_REASON_EOF) {
+                mp.terminate_destroy(player);
+                std::cout << "OK: MP4 played to end without a display\n";
+                return;
+            }
+            break;
+        }
+    }
+    mp.terminate_destroy(player);
+    throw std::runtime_error("MP4 did not play to completion");
+}
+
+int wmain(int argc, wchar_t** argv) try {
+    check(argc == 4, "usage: smoke <empty directory> <test.jpg> <test.mp4>");
+    const auto home = fs::absolute(argv[1]);
+    check(fs::is_directory(home) && fs::is_empty(home), "need an empty directory");
+    check(SetEnvironmentVariableW(L"LOCALAPPDATA", home.c_str()), "isolate settings");
+    check(setup::InstalledExe() == home / "ZenithView" / "ZenithView.exe", "own executable");
+    check(AppSettings::GetIniPath() == home / "ZenithView" / "settings.ini", "own settings");
+    AppSettings be, after;
+    be.videoVolume = 37;
+    be.Save();
+    after.Load();
+    check(after.videoVolume == 37 && !fs::exists(home / "Pachiri"), "isolated settings roundtrip");
+    std::cout << "OK: independent settings\n";
+    checkRegistration(home);
+    check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize COM");
+    {
+        Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
+        check(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                         IID_PPV_ARGS(&wic))), "WIC");
+        LoadedImage jpeg;
+        check(LoadImageFile(wic.Get(), argv[2], jpeg) && jpeg.width == 320 && jpeg.height == 180 &&
+              !jpeg.frames.empty() && !jpeg.frames.front().pixels.empty(), "decode 320x180 JPEG");
+        check(!GetModuleHandleW(L"libmpv-2.dll"), "JPEG should not load mpv");
+        std::cout << "OK: JPEG decoded before loading video engine\n";
+    }
+    checkVideo(argv[3]);
+    CoUninitialize();
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << "FAIL: " << e.what() << '\n';
+    return 1;
+}

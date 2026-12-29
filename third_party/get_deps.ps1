@@ -1,10 +1,11 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param([string]$Destination = $PSScriptRoot)
+$ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is much faster without the progress bar
-# Downloads what Velo needs besides its own code, always the same versions, checked by SHA-256:
+# Download the pinned dependencies and check their SHA-256 hashes.
 #   third_party\mpv\     libmpv-2.dll + headers: the video engine
 #   third_party\vulkan\  vulkan-1.dll: Vulkan loader, used only on PCs whose graphics driver did not install one
 
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$here = $Destination
 
 function Get-Download($url, $sha, $tmp, $name) {
     $file = Join-Path $tmp $name
@@ -21,8 +22,10 @@ function Test-Hash($file, $sha) {
     return (Test-Path $file) -and ((Get-FileHash $file -Algorithm SHA256).Hash -eq $sha)
 }
 
-$tmp = Join-Path $env:TEMP ("velo_deps_" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+$parent = (Resolve-Path -LiteralPath $env:TEMP).ProviderPath
+$leaf = "zenithview_deps_" + [guid]::NewGuid().ToString("N")
+$tmp = Join-Path $parent $leaf
+New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     # ---- 1. Video engine: libmpv (shinchiro/mpv-winbuild-cmake, release 20261210) ----
     $mpvDir = Join-Path $here "mpv"
@@ -74,5 +77,9 @@ try {
         Write-Host "Vulkan listo en $vkDir"
     }
 } finally {
-    Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    $cleanup = Get-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    if ($cleanup -and $cleanup.FullName -eq $tmp -and $cleanup.Parent.FullName -eq $parent -and
+        $cleanup.Name -eq $leaf -and -not ($cleanup.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $cleanup.FullName -Recurse -Force
+    }
 }

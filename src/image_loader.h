@@ -993,7 +993,7 @@ inline SaveResult SaveImageEdit(
     const std::wstring targetExt = fmt.convertedToPng ? L".png" : origPath.extension().wstring();
     const bool toOriginal = overwriteOriginal && !fmt.convertedToPng;
     std::filesystem::path targetPath = toOriginal ? origPath : MakeCopyPath(origPath, targetExt, hasCrop);
-    const std::wstring tempPath = targetPath.wstring() + L".pachiri_tmp";
+    const std::wstring tempPath = targetPath.wstring() + L".zenithview_tmp";
     res.formatConvertedToPng = fmt.convertedToPng;
 
     // ---- 1) JPEG rotate / flip WITHOUT re-encoding: only the EXIF orientation changes ----

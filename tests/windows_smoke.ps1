@@ -1,0 +1,47 @@
+# Tests the resources of a built release and the same headers used by the viewer.
+param(
+    [Parameter(Mandatory)][string]$LlvmMingw,
+    [Parameter(Mandatory)][string]$WorkDir
+)
+$ErrorActionPreference = 'Stop'
+$work = (Resolve-Path -LiteralPath $WorkDir).ProviderPath
+$build = Join-Path $work 'build'
+$app = Get-Item -LiteralPath (Join-Path $build 'ZenithView.exe')
+$ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
+$cxx = (Get-Item -LiteralPath (Join-Path $LlvmMingw 'bin\clang++.exe')).FullName
+$version = $app.VersionInfo
+if ($version.ProductName -cne 'Zenith View' -or $version.OriginalFilename -cne $app.Name) {
+    throw 'Unexpected release identity'
+}
+Write-Host "OK: $($version.ProductName) $($version.ProductVersion)"
+$leaf = 'smoke-' + [Guid]::NewGuid().ToString('N')
+$scratch = Join-Path $work $leaf
+$null = New-Item -ItemType Directory -Path $scratch
+try {
+    $homeDir = Join-Path $scratch 'fresh profile'
+    $null = New-Item -ItemType Directory -Path $homeDir
+    $exe = Join-Path $scratch 'test.exe'
+    $jpg = Join-Path $scratch '01 sample.jpg'
+    $mp4 = Join-Path $scratch '02 sample.mp4'
+    Copy-Item -LiteralPath (Join-Path $build 'libmpv-2.dll') -Destination $scratch
+    Copy-Item -LiteralPath (Join-Path $build 'vulkan') -Destination $scratch -Recurse
+    $argsCpp = @('-std=c++20', '-O1', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-municode',
+                 '-fms-extensions', '-static', '-I', (Join-Path $work 'deps\mpv\include'),
+                 (Join-Path $PSScriptRoot 'windows_smoke.cpp'), '-lwindowscodecs', '-lole32',
+                 '-lshell32', '-lshlwapi', '-luuid', '-ladvapi32', '-o', $exe)
+    & $cxx @argsCpp
+    if ($LASTEXITCODE) { throw 'Failed to build tests' }
+    $source = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12')
+    & $ffmpeg @source -frames:v 1 -q:v 3 $jpg
+    if ($LASTEXITCODE) { throw 'Failed to generate JPEG' }
+    & $ffmpeg @source -c:v libx264 -pix_fmt yuv420p -t 1 $mp4
+    if ($LASTEXITCODE) { throw 'Failed to generate MP4' }
+    & $exe $homeDir $jpg $mp4
+    if ($LASTEXITCODE) { throw "Windows checks failed ($LASTEXITCODE)" }
+} finally {
+    $dir = Get-Item -LiteralPath $scratch -Force -ErrorAction SilentlyContinue
+    if ($dir -and $dir.FullName -eq $scratch -and $dir.Parent.FullName -eq $work -and
+        $dir.Name -eq $leaf -and -not ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+    }
+}
