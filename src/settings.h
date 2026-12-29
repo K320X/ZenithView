@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "app_id.h"
+
 struct AppSettings {
     bool showHud = true;
     bool showThumbnails = true;
@@ -20,10 +22,15 @@ struct AppSettings {
     int videoVolume = 100;   // 0..100
     bool videoMuted = false;
 
-    static std::wstring GetIniPath(bool ensureDir = false) {
+    // Pachiri's own folder: settings.ini and, once installed, the program itself (see installer.h)
+    static std::wstring DataDir() {
         wchar_t buf[MAX_PATH]{};
         DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-        std::wstring dir = (n > 0 && n < MAX_PATH) ? (std::wstring(buf, n) + L"\\Pachiri") : L".";
+        return (n > 0 && n < MAX_PATH) ? (std::wstring(buf, n) + L"\\" PACHIRI_APP_ID) : L".";
+    }
+
+    static std::wstring GetIniPath(bool ensureDir = false) {
+        std::wstring dir = DataDir();
         if (ensureDir) {
             CreateDirectoryW(dir.c_str(), nullptr);
         }

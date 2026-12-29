@@ -33,6 +33,7 @@
 #include <mutex>
 
 #include "settings.h"
+#include "installer.h"
 #include "ui_draw.h"
 #include "video_mode.h"
 #include "image_loader.h"
@@ -65,6 +66,8 @@
 constexpr UINT WM_APP_FOLDER_READY = WM_APP + 102;
 constexpr UINT WM_APP_FULLRES_READY = WM_APP + 103;
 constexpr UINT WM_APP_VIDEO_NAV = WM_APP + 104;     // wParam: +1 / -1 (posted by the video controls)
+constexpr UINT WM_APP_SETUP_DONE = WM_APP + 105;    // wParam: 1 = installed, 0 = failed (see StartSetup)
+constexpr UINT WM_APP_SETUP_LAUNCHED = WM_APP + 106; // wParam: 1 = the installed copy is already opening
 
 using Microsoft::WRL::ComPtr;
 
@@ -165,6 +168,9 @@ enum class ToolAction {
     Fullscreen,
     Delete,
     OpenFile,
+    // Welcome screen of a copy that is not installed, or has just been
+    SetupInstall,
+    SetupDefaults,
     // Crop bar actions
     CropAspectFree,
     CropAspect1_1,
@@ -211,7 +217,7 @@ constexpr size_t MAX_THUMB_CACHE = 72;
 
 class PachiriApp {
 public:
-    bool Init(HINSTANCE hInst, const std::wstring& initialFile) {
+    bool Init(HINSTANCE hInst, const std::wstring& initialFile, bool justInstalled = false) {
         hInst_ = hInst;
 
         // Clean initial file path & kick off parallel image decode on a second core IMMEDIATELY,
@@ -330,6 +336,7 @@ public:
         } else {
             hudAlpha_ = 1.0f;
             winBtnsAlpha_ = 1.0f;
+            PrepareWelcome(justInstalled);
         }
 
         // Check cursor-inside state BEFORE first paint so HUD shows cleanly on frame 1 if enabled
@@ -383,6 +390,7 @@ public:
     }
 
     ~PachiriApp() {
+        if (setupThread_.joinable()) setupThread_.join(); // closed while installing: let it finish
         video_.reset();
         if (folderScanThread_.joinable()) folderScanThread_.join();
         prefetcher_.Stop();
@@ -396,6 +404,89 @@ public:
     }
 
 private:
+    // ---- Welcome screen: the copy you download offers to install itself (see installer.h) ----
+    enum class Setup { None, Offer, Update, Incomplete, Working, Failed, Done };
+
+    void PrepareWelcome(bool justInstalled) {
+        if (justInstalled) {
+            setup_ = Setup::Done;
+            offerDefaults_ = !pachiri_setup::IsDefaultApp();
+            return;
+        }
+        const pachiri_setup::State s = pachiri_setup::Check();
+        switch (s.status) {
+            case pachiri_setup::Status::CanInstall: setup_ = Setup::Offer; break;
+            case pachiri_setup::Status::CanUpdate:
+                setup_ = Setup::Update;
+                setupNote_ = L"Ahora tienes la " + s.installedVersion + L". Se conservan tus ajustes.";
+                break;
+            case pachiri_setup::Status::Incomplete: setup_ = Setup::Incomplete; break;
+            case pachiri_setup::Status::Nothing: setup_ = Setup::None; break;
+        }
+    }
+
+    void StartSetup() {
+        if (setup_ != Setup::Offer && setup_ != Setup::Update && setup_ != Setup::Failed) return;
+        if (!pachiri_setup::CloseOpenCopies(hwnd_, false, L"Para instalar esta versión hay que cerrar las ventanas que tenga abiertas.")) return;
+        if (setupThread_.joinable()) setupThread_.join();
+        setup_ = Setup::Working;
+        setupNote_.clear();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        setupThread_ = std::thread([this, hwnd = hwnd_]() {
+            HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            const bool ok = pachiri_setup::Install(setupError_);
+            if (SUCCEEDED(co)) CoUninitialize();
+            PostMessageW(hwnd, WM_APP_SETUP_DONE, ok ? 1 : 0, 0);
+        });
+    }
+
+    void OnSetupDone(bool ok) {
+        if (setupThread_.joinable()) setupThread_.join();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (!ok) {
+            setup_ = Setup::Failed;
+            setupNote_ = setupError_;
+            return;
+        }
+        if (!image_.frames.empty() || VideoActive()) { // something was opened meanwhile: do not take it away
+            setup_ = Setup::None;
+            ShowToast(L"Pachiri está instalado");
+            return;
+        }
+        // Carry on in the installed copy, so that the downloaded folder can be deleted right away. It is opened from
+        // another thread so that this window does not freeze if Windows takes its time to start it.
+        RememberWindow();
+        setupThread_ = std::thread([hwnd = hwnd_]() {
+            const bool opened = pachiri_setup::LaunchInstalled(L"--recien-instalado");
+            PostMessageW(hwnd, WM_APP_SETUP_LAUNCHED, opened ? 1 : 0, 0);
+        });
+    }
+
+    void OnSetupLaunched(bool opened) {
+        if (setupThread_.joinable()) setupThread_.join();
+        if (opened && image_.frames.empty() && !VideoActive()) {
+            PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+            return;
+        }
+        setup_ = Setup::Done;
+        offerDefaults_ = !pachiri_setup::IsDefaultApp();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
+    void RememberWindow() {
+        if (!fullscreen_) {
+            WINDOWPLACEMENT wpInfo{ sizeof(wpInfo) };
+            if (GetWindowPlacement(hwnd_, &wpInfo)) {
+                settings_.maximized = (wpInfo.showCmd == SW_SHOWMAXIMIZED);
+                settings_.windowX = wpInfo.rcNormalPosition.left;
+                settings_.windowY = wpInfo.rcNormalPosition.top;
+                settings_.windowW = wpInfo.rcNormalPosition.right - wpInfo.rcNormalPosition.left;
+                settings_.windowH = wpInfo.rcNormalPosition.bottom - wpInfo.rcNormalPosition.top;
+            }
+        }
+        settings_.Save();
+    }
+
     LoadOptions DisplayLoadOptions() const {
         LoadOptions o;
         o.maxW = previewMaxW_;
@@ -1776,15 +1867,34 @@ private:
         }
 
         if (image_.frames.empty()) {
-            float bw = 152.0f, bh = 38.0f;
-            UiButton b;
-            b.action = ToolAction::OpenFile;
-            b.rect = D2D1::RectF(sz.width * 0.5f - bw * 0.5f, sz.height * 0.5f + 34.0f,
-                                 sz.width * 0.5f + bw * 0.5f, sz.height * 0.5f + 34.0f + bh);
-            b.label = L"Abrir archivo";
-            b.primary = true;
-            b.isText = true;
-            buttons_.push_back(b);
+            struct Def { ToolAction act; const wchar_t* label; float w; bool enabled; };
+            std::vector<Def> defs;
+            switch (setup_) {
+                case Setup::Offer:   defs.push_back({ ToolAction::SetupInstall, L"Instalar Pachiri", 164.0f, true }); break;
+                case Setup::Update:  defs.push_back({ ToolAction::SetupInstall, L"Actualizar a la " PACHIRI_WIDE(PACHIRI_VERSION), 176.0f, true }); break;
+                case Setup::Working: defs.push_back({ ToolAction::SetupInstall, L"Instalando…", 164.0f, false }); break;
+                case Setup::Failed:  defs.push_back({ ToolAction::SetupInstall, L"Reintentar", 164.0f, true }); break;
+                case Setup::Done:    if (offerDefaults_) defs.push_back({ ToolAction::SetupDefaults, L"Usarlo por defecto", 164.0f, true }); break;
+                case Setup::None: case Setup::Incomplete: break;
+            }
+            defs.push_back({ ToolAction::OpenFile, L"Abrir archivo", defs.empty() ? 152.0f : 132.0f, true });
+
+            const float bh = 38.0f, gap = 10.0f;
+            float total = gap * (float)(defs.size() - 1);
+            for (const Def& d : defs) total += d.w;
+            float x = (sz.width - total) * 0.5f;
+            const float y = sz.height * 0.5f + 34.0f;
+            for (size_t i = 0; i < defs.size(); ++i) {
+                UiButton b;
+                b.action = defs[i].act;
+                b.rect = D2D1::RectF(x, y, x + defs[i].w, y + bh);
+                b.label = defs[i].label;
+                b.primary = (i == 0); // the first one is what most people come for
+                b.enabled = defs[i].enabled;
+                b.isText = true;
+                buttons_.push_back(b);
+                x += defs[i].w + gap;
+            }
             toolbarRect_ = D2D1::RectF(0, 0, 0, 0);
             return;
         }
@@ -2157,21 +2267,37 @@ private:
 
     void DrawEmptyState(D2D1_SIZE_F sz) {
         if (!EnsureTextFormats()) return;
+        const bool done = setup_ == Setup::Done;
+        const std::wstring title = done ? L"Pachiri " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado" : L"Pachiri";
+        const std::wstring sub = done ? L"Ya puedes borrar la carpeta que descargaste."
+                                      : L"Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir";
+        std::wstring note = setupNote_;
+        if (setup_ == Setup::Offer) note = L"Lo añade al menú Inicio y a «Abrir con».\nEs solo para tu usuario y no pide permisos de administrador.";
+        if (setup_ == Setup::Incomplete) note = L"Para instalarlo y ver vídeos, descomprime antes todo el zip.";
+        if (done && offerDefaults_) note = L"Se abrirá Configuración de Windows para que lo confirmes.";
+
         brush_->SetColor(Palette::TextPrimary());
         D2D1_RECT_F titleRc = D2D1::RectF(0, sz.height * 0.5f - 64.0f, sz.width, sz.height * 0.5f - 14.0f);
-        rt_->DrawTextW(L"Pachiri", 7, tfTitle_.Get(), titleRc, brush_.Get());
+        rt_->DrawTextW(title.c_str(), (UINT32)title.size(), tfTitle_.Get(), titleRc, brush_.Get());
 
         brush_->SetColor(Palette::TextMuted());
-        std::wstring sub = L"Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir";
         D2D1_RECT_F subRc = D2D1::RectF(0, sz.height * 0.5f - 8.0f, sz.width, sz.height * 0.5f + 22.0f);
         rt_->DrawTextW(sub.c_str(), (UINT32)sub.size(), tfUi_.Get(), subRc, brush_.Get());
 
+        if (!note.empty()) {
+            const float w = (std::min)(sz.width - 40.0f, 420.0f);
+            D2D1_RECT_F noteRc = D2D1::RectF((sz.width - w) * 0.5f, sz.height * 0.5f + 80.0f, (sz.width + w) * 0.5f, sz.height * 0.5f + 124.0f);
+            rt_->DrawTextW(note.c_str(), (UINT32)note.size(), tfUi_.Get(), noteRc, brush_.Get());
+        }
+
         for (const auto& b : buttons_) {
-            bool hov = PtInRectF(b.rect, mouseX_, mouseY_);
-            brush_->SetColor(hov ? Palette::PrimaryHover() : Palette::PrimaryFill());
+            const bool hov = b.enabled && PtInRectF(b.rect, mouseX_, mouseY_);
+            const bool bright = b.primary && b.enabled;
+            brush_->SetColor(bright ? (hov ? Palette::PrimaryHover() : Palette::PrimaryFill())
+                                    : (hov ? Palette::Active() : Palette::Hover()));
             rt_->FillRoundedRectangle(D2D1::RoundedRect(b.rect, 8.0f, 8.0f), brush_.Get());
-            brush_->SetColor(Palette::PrimaryText());
-            rt_->DrawTextW(b.label.c_str(), (UINT32)b.label.size(), tfUiBold_.Get(), b.rect, brush_.Get());
+            brush_->SetColor(bright ? Palette::PrimaryText() : (b.enabled ? Palette::TextPrimary() : Palette::TextMuted()));
+            rt_->DrawTextW(b.label.c_str(), (UINT32)b.label.size(), b.primary ? tfUiBold_.Get() : tfUi_.Get(), b.rect, brush_.Get());
         }
     }
 
@@ -2756,6 +2882,8 @@ private:
             case ToolAction::Fullscreen: ToggleFullscreen(); break;
             case ToolAction::Delete: DeleteCurrentToRecycleBin(); break;
             case ToolAction::OpenFile: OpenFileDialog(); break;
+            case ToolAction::SetupInstall: StartSetup(); break;
+            case ToolAction::SetupDefaults: pachiri_setup::OpenDefaultAppsSettings(hwnd_); break;
             case ToolAction::CropAspectFree: SetCropAspect(0.0f); break;
             case ToolAction::CropAspect1_1:  SetCropAspect(1.0f); break;
             case ToolAction::CropAspect16_9: SetCropAspect(16.0f / 9.0f); break;
@@ -2975,6 +3103,14 @@ private:
 
         case WM_APP_VIDEO_NAV:
             Navigate(wp ? 1 : -1);
+            return 0;
+
+        case WM_APP_SETUP_DONE:
+            OnSetupDone(wp != 0);
+            return 0;
+
+        case WM_APP_SETUP_LAUNCHED:
+            OnSetupLaunched(wp != 0);
             return 0;
 
         case WM_APP_THUMB_READY:
@@ -3361,6 +3497,9 @@ private:
                     if (ctrl) SaveCurrentTransform(!shift);
                     break;
                 case VK_DELETE: DeleteCurrentToRecycleBin(); break;
+                case VK_RETURN: // welcome screen: the bright button
+                    if (image_.frames.empty() && !loadFailed_ && !buttons_.empty() && buttons_[0].enabled) ExecuteAction(buttons_[0].action);
+                    break;
                 case VK_ESCAPE:
                     if (fullscreen_) ToggleFullscreen();
                     else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
@@ -3370,17 +3509,7 @@ private:
         }
 
         case WM_CLOSE: {
-            if (!fullscreen_) {
-                WINDOWPLACEMENT wpInfo{ sizeof(wpInfo) };
-                if (GetWindowPlacement(hwnd_, &wpInfo)) {
-                    settings_.maximized = (wpInfo.showCmd == SW_SHOWMAXIMIZED);
-                    settings_.windowX = wpInfo.rcNormalPosition.left;
-                    settings_.windowY = wpInfo.rcNormalPosition.top;
-                    settings_.windowW = wpInfo.rcNormalPosition.right - wpInfo.rcNormalPosition.left;
-                    settings_.windowH = wpInfo.rcNormalPosition.bottom - wpInfo.rcNormalPosition.top;
-                }
-            }
-            settings_.Save();
+            RememberWindow();
             CloseVideo(); // mpv's window lives inside ours: shut it down before destroying the parent
             DestroyWindow(hwnd_);
             return 0;
@@ -3429,6 +3558,11 @@ private:
     bool ncMaxPressed_ = false;
     bool loadFailed_ = false;
     std::wstring loadErrorText_;
+    Setup setup_ = Setup::None;     // welcome screen
+    std::wstring setupNote_;
+    std::wstring setupError_;       // written by setupThread_ before it posts WM_APP_SETUP_DONE
+    bool offerDefaults_ = false;
+    std::thread setupThread_;
     int navDir_ = 0;
     ComPtr<ID2D1DeviceContext> dc_;
     ComPtr<ID2D1LinearGradientBrush> scrimBrush_;
@@ -3519,14 +3653,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     std::wstring initialFile;
+    bool justInstalled = false;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv && argc > 1) {
-        initialFile = argv[1];
+        // Explorer always passes a full path, so opening a photo never goes past the first comparison
+        if (argv[1][0] == L'-' && argv[1][1] == L'-') {
+            int exitCode = 0;
+            if (pachiri_setup::RunCommand(argc, argv, exitCode)) {
+                LocalFree(argv);
+                return exitCode;
+            }
+            justInstalled = _wcsicmp(argv[1], L"--recien-instalado") == 0;
+        }
+        if (!justInstalled) initialFile = argv[1];
     }
     if (argv) LocalFree(argv);
 
     PachiriApp app;
-    if (!app.Init(hInst, initialFile)) return 1;
+    if (!app.Init(hInst, initialFile, justInstalled)) return 1;
     return app.Run();
 }

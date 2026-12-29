@@ -1,6 +1,14 @@
+# -Prueba: builds a separate program called PachiriPrueba in build\prueba, to try installing, updating and
+# uninstalling without touching the Pachiri you use
+param([switch]$Prueba)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $buildDir = Join-Path $root "build"
+$define = ""
+if ($Prueba) {
+    $buildDir = Join-Path $buildDir "prueba"
+    $define = "/DPACHIRI_TEST_BUILD"
+}
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
 
 # 1. Generate icon if missing
@@ -43,7 +51,7 @@ if (-not (Test-Path (Join-Path $mpvDir "include\mpv\client.h")) -or -not (Test-P
 
 # 4. Compile resource (/c65001 UTF-8, icon + manifest) + C++20 release binary (/utf-8, static CRT /MT, zero external DLLs)
 #    /MANIFEST:NO: the manifest comes from res\pachiri.manifest (embedded through pachiri.rc)
-$cmd = "`"$vcvars`" && cd /d `"$root`" && rc.exe /nologo /c65001 /fo `"$buildDir\pachiri.res`" `"res\pachiri.rc`" && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG /I`"third_party\mpv\include`" /Fo:`"$buildDir\\`" /Fe:`"$buildDir\Pachiri.exe`" `"src\main.cpp`" `"$buildDir\pachiri.res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
+$cmd = "`"$vcvars`" && cd /d `"$root`" && rc.exe /nologo /c65001 /i `"src`" /fo `"$buildDir\pachiri.res`" `"res\pachiri.rc`" && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"third_party\mpv\include`" /Fo:`"$buildDir\\`" /Fe:`"$buildDir\Pachiri.exe`" `"src\main.cpp`" `"$buildDir\pachiri.res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
 cmd.exe /c $cmd
 if ($LASTEXITCODE -ne 0) {
     throw "Error de compilacion (exit code $LASTEXITCODE)"

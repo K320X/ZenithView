@@ -57,13 +57,22 @@ En los dos modos: **rueda** o **+ −** zoom (en vídeos, la rueda sobre la barr
 
 ### Windows
 
-1. Descarga `Pachiri-…-windows-x64.zip` (lleva `Pachiri.exe`, `libmpv-2.dll`, la carpeta `vulkan` e `instalar.ps1`) y descomprímelo.
-2. Ejecuta `instalar.ps1` (clic derecho → *Ejecutar con PowerShell*). Copia Pachiri a
-   `%LOCALAPPDATA%\Pachiri`, lo añade al menú Inicio y lo registra para fotos y vídeos. No necesita permisos de
+1. Descarga `Pachiri-…-windows-x64.zip` y descomprímelo entero.
+2. Abre `Pachiri.exe` y pulsa **Instalar Pachiri**. Se copia a `%LOCALAPPDATA%\Pachiri`, se añade al menú Inicio
+   y a «Abrir con», y ya puedes borrar la carpeta que descargaste. Es solo para tu usuario y no pide permisos de
    administrador.
-3. Para usarlo por defecto: *Configuración → Aplicaciones → Aplicaciones predeterminadas → Pachiri*.
+3. Para que tus fotos y vídeos se abran siempre con él: *Configuración → Aplicaciones → Aplicaciones
+   predeterminadas → Pachiri*.
 
-`desinstalar.ps1` lo deshace todo.
+Pachiri no está firmado, así que Windows puede avisar la primera vez de que no lo conoce («Windows protegió su
+PC»): *Más información → Ejecutar de todas formas*.
+
+También funciona sin instalar, abriendo `Pachiri.exe` desde su carpeta. Para actualizarlo, descarga la versión nueva
+y repite los pasos: conserva tus ajustes. Para quitarlo: *Configuración → Aplicaciones → Aplicaciones instaladas →
+Pachiri → Desinstalar*.
+
+Sin ventanas: `Pachiri.exe --instalar --silencioso` y `Pachiri.exe --desinstalar --silencioso` (devuelven 0 si ha
+ido bien, 1 si ha fallado y 2 si Pachiri estaba abierto).
 
 ### Linux
 
@@ -83,8 +92,9 @@ para decodificar vídeo con VA-API (Intel, AMD) y NVDEC (NVIDIA) cuando está di
 Requisitos: Windows 10/11 x64 y *Build Tools para Visual Studio 2022* con «Desarrollo para el escritorio con C++».
 
 ```powershell
-.\build.ps1                 # compila build\Pachiri.exe y deja libmpv-2.dll al lado
-.\instalar.ps1             # opcional: instala y registra la versión compilada
+.\build.ps1                     # compila build\Pachiri.exe y deja libmpv-2.dll al lado
+.\build\Pachiri.exe --instalar  # opcional: instala la versión compilada
+.\build.ps1 -Prueba             # compila aparte «PachiriPrueba», para probar la instalación sin tocar la tuya
 ```
 
 Las dependencias no están en el repositorio: la DLL del motor de vídeo pesa más de 100 MB (el límite de GitHub

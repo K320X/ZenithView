@@ -2,13 +2,17 @@ Pachiri — visor de fotos y vídeos ligero y rápido
 https://github.com/dusthandler/Pachiri
 
 INSTALAR
-  Clic derecho en «instalar.ps1» → «Ejecutar con PowerShell». Copia Pachiri a %LOCALAPPDATA%\Pachiri, lo
-  añade al menú Inicio y lo registra para fotos y vídeos. No necesita permisos de administrador.
-  Para usarlo por defecto: Configuración → Aplicaciones → Aplicaciones predeterminadas → Pachiri.
-  «desinstalar.ps1» lo deshace todo.
+  1. Descomprime el zip entero.
+  2. Abre Pachiri.exe y pulsa «Instalar Pachiri». Se añade al menú Inicio y a «Abrir con», y ya puedes borrar
+     esta carpeta. Es solo para tu usuario y no pide permisos de administrador.
+  3. Para que tus fotos y vídeos se abran siempre con él: Configuración → Aplicaciones → Aplicaciones
+     predeterminadas → Pachiri.
 
-  También funciona sin instalar: abre Pachiri.exe directamente (libmpv-2.dll y la carpeta «vulkan» tienen que
-  estar a su lado).
+  Pachiri no está firmado, así que Windows puede avisar la primera vez de que no lo conoce («Windows protegió su
+  PC»): Más información → Ejecutar de todas formas.
+
+  También funciona sin instalar, abriendo Pachiri.exe desde aquí (con todo lo que hay a su lado).
+  Para quitarlo: Configuración → Aplicaciones → Aplicaciones instaladas → Pachiri → Desinstalar.
 
 REQUISITOS
   Windows 10 u 11 de 64 bits.

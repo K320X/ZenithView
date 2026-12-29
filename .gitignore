@@ -13,7 +13,7 @@ _copia_original_antigravity/
 pruebas/
 
 # Atajos locales: compilan e instalan con doble clic y guardan la salida en build\
-compilar.bat
+compilar*.bat
 instalar.bat
 
 # Linux: carpetas de compilación y empaquetado
