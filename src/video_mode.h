@@ -959,8 +959,7 @@ private:
         if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf()))) return false;
         if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) return false;
         auto fmt = [&](DWRITE_FONT_WEIGHT wt, float sz, DWRITE_TEXT_ALIGNMENT ha, ComPtr<IDWriteTextFormat>& out) {
-            dwrite_->CreateTextFormat(L"Segoe UI Variable", nullptr, wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"", &out);
-            if (!out) dwrite_->CreateTextFormat(L"Segoe UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"", &out);
+            dwrite_->CreateTextFormat(UiFontFamily(), nullptr, wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"", &out);
             if (out) {
                 out->SetTextAlignment(ha);
                 out->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);

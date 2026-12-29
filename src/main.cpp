@@ -457,7 +457,7 @@ private:
         // another thread so that this window does not freeze if Windows takes its time to start it.
         RememberWindow();
         setupThread_ = std::thread([hwnd = hwnd_]() {
-            const bool opened = pachiri_setup::LaunchInstalled(L"--recien-instalado");
+            const bool opened = pachiri_setup::LaunchInstalled(L"--recien-instalado " + std::to_wstring(GetTickCount64()));
             PostMessageW(hwnd, WM_APP_SETUP_LAUNCHED, opened ? 1 : 0, 0);
         });
     }
@@ -565,21 +565,17 @@ private:
                            ComPtr<IDWriteTextFormat>& out) {
             dwriteFactory_->CreateTextFormat(face, nullptr, weight,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"", &out);
-            if (!out) {
-                dwriteFactory_->CreateTextFormat(L"Segoe UI", nullptr, weight,
-                    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"", &out);
-            }
             if (out) {
                 out->SetTextAlignment(hAlign);
                 out->SetParagraphAlignment(vAlign);
             }
         };
 
-        makeFmt(L"Segoe UI Variable", DWRITE_FONT_WEIGHT_NORMAL, 12.5f,
+        makeFmt(UiFontFamily(), DWRITE_FONT_WEIGHT_NORMAL, 12.5f,
             DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, tfUi_);
-        makeFmt(L"Segoe UI Variable", DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5f,
+        makeFmt(UiFontFamily(), DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5f,
             DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, tfUiBold_);
-        makeFmt(L"Segoe UI Variable", DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5f,
+        makeFmt(UiFontFamily(), DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5f,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, tfTopTitle_);
         if (tfTopTitle_) {
             tfTopTitle_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -591,9 +587,9 @@ private:
         }
         makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, 11.5f,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, tfSmallLeft_);
-        makeFmt(L"Segoe UI Variable", DWRITE_FONT_WEIGHT_SEMI_BOLD, 10.0f,
+        makeFmt(UiFontFamily(), DWRITE_FONT_WEIGHT_SEMI_BOLD, 10.0f,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, tfSectionHdr_);
-        makeFmt(L"Segoe UI Variable", DWRITE_FONT_WEIGHT_LIGHT, 28.0f,
+        makeFmt(UiFontFamily(), DWRITE_FONT_WEIGHT_LIGHT, 28.0f,
             DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, tfTitle_);
     }
 
@@ -3654,7 +3650,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     std::wstring initialFile;
-    bool justInstalled = false;
+    bool justInstalled = false; // only right after installing: this command line must not bring the message back later
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv && argc > 1) {
@@ -3665,9 +3661,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 LocalFree(argv);
                 return exitCode;
             }
-            justInstalled = _wcsicmp(argv[1], L"--recien-instalado") == 0;
-        }
-        if (!justInstalled) initialFile = argv[1];
+            if (_wcsicmp(argv[1], L"--recien-instalado") == 0)
+                justInstalled = argc > 2 && GetTickCount64() - _wcstoui64(argv[2], nullptr, 10) < 120000;
+            else initialFile = argv[1];
+        } else initialFile = argv[1];
     }
     if (argv) LocalFree(argv);
 

@@ -1,9 +1,24 @@
 #pragma once
 
-// Shared look of Pachiri: color palette and the small vector icons used by both the photo view
+// Shared look of Pachiri: font, color palette and the small vector icons used by both the photo view
 // (main.cpp) and the video controls (video_mode.h).
 
+#include <windows.h>
 #include <d2d1.h>
+
+// Windows 11's interface font. Windows 10 does not have it, and DirectWrite does not say so: it would draw with
+// whatever it finds.
+inline const wchar_t* UiFontFamily() {
+    static const wchar_t* family = [] {
+        using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+        OSVERSIONINFOW v{};
+        v.dwOSVersionInfoSize = sizeof(v);
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto getVersion = ntdll ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
+        return (getVersion && getVersion(&v) == 0 && v.dwBuildNumber >= 22000) ? L"Segoe UI Variable" : L"Segoe UI";
+    }();
+    return family;
+}
 
 // Pure desaturated neutral dark gray palette (ZERO blue tint)
 namespace Palette {
