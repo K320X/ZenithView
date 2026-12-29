@@ -59,12 +59,13 @@ está en `lib/PAQUETES.txt` dentro de la descarga.
 | SDL 3.4 | Ventana, teclado, ratón, diálogos | Compilada de https://github.com/libsdl-org/SDL (`release-3.4.22`) | Zlib |
 | FFmpeg 7.1.1 | Demuxers y decodificadores de vídeo y audio | Compilada de https://github.com/FFmpeg/FFmpeg (`n7.1.1`) con `linux/packaging/build-deps.sh`: solo decodificadores, sin codificadores ni red | GPL-3.0-or-later (esta compilación) |
 | libmpv 0.40.0 | Reproductor | Compilada de https://github.com/mpv-player/mpv (`v0.40.0`) con el mismo script | GPL-2.0-or-later (compilada en modo GPL) |
-| libplacebo, libass, dav1d, libva, libdrm, uchardet, lcms2, libpulse, PipeWire, libvulkan… | Renderizado, subtítulos, AV1, decodificación por GPU, sonido | Paquetes de Ubuntu 24.04 | LGPL-2.1+, ISC, BSD-2, MIT, MPL-1.1/GPL/LGPL, MIT, LGPL-2.1+, MIT, Apache-2.0 |
+| libplacebo, libass, dav1d, libva, uchardet, lcms2, libpulse, libvulkan… | Renderizado, subtítulos, AV1, decodificación por GPU, sonido | Paquetes de Ubuntu 24.04 | LGPL-2.1+, ISC, BSD-2, MIT, MPL-1.1/GPL/LGPL, MIT, LGPL-2.1+, Apache-2.0 |
 | libjpeg-turbo, libpng, libwebp, giflib, libtiff, libheif, libde265, libexif | Fotos | Paquetes de Ubuntu 24.04 | IJG/BSD-3, libpng, BSD-3, MIT, libtiff, LGPL-3.0+, LGPL-3.0+, LGPL-2.1+ |
 | Inter 4.1 (carpeta `fonts`) | Tipografía de la interfaz | https://github.com/rsms/inter | SIL Open Font License 1.1 (`fonts/OFL.txt`) |
 
-No se incluyen las del propio sistema (glibc, controladores de la gráfica, X11/Wayland, ALSA, fuentes): Pachiri
-usa las de cada ordenador.
+No se incluyen las del propio sistema (glibc, controladores de la gráfica, libdrm, X11/Wayland, ALSA, fuentes):
+Pachiri usa las de cada ordenador. También usa su libva si la tiene, porque va emparejada con el controlador de la
+gráfica; la incluida (`lib/va`) es solo para los que no.
 
 ## Código fuente
 
