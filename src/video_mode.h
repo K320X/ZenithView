@@ -8,7 +8,7 @@
 //   host    - receives the video (mpv creates its own child window inside it, on mpv's thread)
 //   input   - invisible layered window (alpha 1/255) that catches mouse input over the video, so mpv's
 //             window never takes the keyboard focus from Pachiri
-//   bottom  - layered window with the controls (seek bar, play, volume, tracks...)
+//   bottom  - floating controls with a separate transparent progress layer
 //   top     - layered window with the title, window buttons and messages
 
 #define WIN32_LEAN_AND_MEAN
@@ -35,6 +35,7 @@
 #include "app_id.h"
 #include "button_press.h"
 #include "ui_draw.h"
+#include "viewer_bar.h"
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
 
@@ -273,9 +274,11 @@ public:
         std::function<int(POINT)> frameHitTest;         // main-window client px -> HTCAPTION / HTLEFT / ... / HTCLIENT
         std::function<void(double, bool)> volumeChanged;
         std::function<void()> revealInExplorer;
-        std::function<int()> bottomInset;               // px kept free at the bottom (Pachiri's thumbnail strip)
+        std::function<int()> bottomInset;               // requested strip height, in physical pixels
         std::function<bool()> thumbnailsOn;
         std::function<void()> toggleThumbnails;
+        std::function<void()> recycle;
+        std::function<bool()> thumbnailPressed;
     };
 
     explicit VideoMode(Host host) : host_(std::move(host)) {}
@@ -284,6 +287,23 @@ public:
     VideoMode& operator=(const VideoMode&) = delete;
 
     bool IsActive() const { return mpv_ != nullptr; }
+    int StripPixels() const { return stripPx_; }
+    void StripChanged() {
+        Activity();
+        UpdateStrip(true);
+        DrawBottom();
+    }
+    void ContinueStrip(float shown) {
+        stripMotion_.Reset(std::clamp(shown,0.f,1.f));
+    }
+    // Both the strip and the player report points in the parent's client space.
+    // A layer moving under a stationary mouse must not restart the idle timer.
+    bool PointerActivity(POINT pc) {
+        if (pc.x == lastMouse_.x && pc.y == lastMouse_.y) return false;
+        lastMouse_ = pc;
+        Activity();
+        return true;
+    }
     const std::wstring& Path() const { return path_; }
 
     bool CancelButtonPress() {
@@ -337,6 +357,9 @@ public:
         toastText_.clear();
         toastAlpha_ = 0.0f;
         hudAlpha_ = 0.0f;
+        hudMotion_.Reset(0);
+        stripMotion_.Reset(0);
+        stripPx_ = stripFullPx_ = 0;
     }
 
     void Layout() {
@@ -346,11 +369,12 @@ public:
         int cw = rc.right, ch = VideoAreaHeight();
         int topH = Px(kTopH), botH = (std::min)(ch, Px(kBotH));
         HDWP dwp = BeginDeferWindowPos(4);
-        dwp = DeferWindowPos(dwp, hostWnd_, HWND_BOTTOM, 0, 0, cw, ch, SWP_NOACTIVATE);
-        dwp = DeferWindowPos(dwp, inputWnd_, nullptr, 0, 0, cw, ch, SWP_NOACTIVATE | SWP_NOZORDER);
+        dwp = DeferWindowPos(dwp, hostWnd_, HWND_BOTTOM, 0, 0, cw, rc.bottom, SWP_NOACTIVATE);
+        dwp = DeferWindowPos(dwp, inputWnd_, nullptr, 0, 0, cw, rc.bottom, SWP_NOACTIVATE | SWP_NOZORDER);
         dwp = DeferWindowPos(dwp, bottomWnd_, nullptr, 0, ch - botH, cw, botH, SWP_NOACTIVATE | SWP_NOZORDER);
         dwp = DeferWindowPos(dwp, topWnd_, nullptr, 0, 0, cw, topH, SWP_NOACTIVATE | SWP_NOZORDER);
         if (dwp) EndDeferWindowPos(dwp);
+        UpdateStrip(true);
         ClampPan();
         PushZoom();
         UpdateSubtitleMargin(true);
@@ -379,6 +403,7 @@ public:
     // Keyboard shortcuts while a video is open. Returns false for keys Pachiri itself should handle.
     bool HandleKey(WPARAM vk, bool ctrl, bool shift) {
         if (!mpv_) return false;
+        if (speedMenu_ && vk == VK_ESCAPE) { CloseSpeedMenu(); return true; }
         switch (vk) {
             case VK_SPACE: case 'K': TogglePause(); return true;
             case VK_LEFT:  SeekRelative(ctrl ? -30.0 : shift ? -1.0 : -5.0, shift); return true;
@@ -389,10 +414,10 @@ public:
             case VK_PRIOR: if (host_.navigate) host_.navigate(-1); return true;
             case VK_NEXT:  if (host_.navigate) host_.navigate(+1); return true;
             case VK_OEM_COMMA:
-                if (shift) SetSpeed(speed_ - 0.25); else { Command({ "frame-back-step" }); Activity(); }
+                if (shift) StepSpeed(-1); else { Command({ "frame-back-step" }); Activity(); }
                 return true;
             case VK_OEM_PERIOD:
-                if (shift) SetSpeed(speed_ + 0.25); else { Command({ "frame-step" }); Activity(); }
+                if (shift) StepSpeed(1); else { Command({ "frame-step" }); Activity(); }
                 return true;
             // Zoom, same keys as photos
             case VK_ADD: case VK_OEM_PLUS: ZoomBy(1.25, 0.0, 0.0); return true;
@@ -412,8 +437,9 @@ public:
         if (bottomWnd_ && IsWindowVisible(bottomWnd_) && hudAlpha_ > 0.01f) {
             RECT br{};
             GetWindowRect(bottomWnd_, &br);
-            overBar = screenPt.x >= br.left && screenPt.x < br.right &&
-                      screenPt.y >= br.bottom - Px(kControlsH + 6.0f) && screenPt.y < br.bottom;
+            const auto bar = Bar();
+            overBar = screenPt.x >= br.left + Px(bar.box.left) && screenPt.x < br.left + Px(bar.box.right) &&
+                      screenPt.y >= br.top + Px(bar.Seek().top) && screenPt.y < br.top + Px(bar.box.bottom);
         }
         if (overBar || !CanZoom()) {
             ChangeVolume(delta > 0 ? 5.0 : -5.0);
@@ -430,14 +456,17 @@ private:
     // ---- sizes (DIPs) ----
     static constexpr float kTopH = 88.0f;      // title bar + room for messages
     static constexpr float kTopBarH = 36.0f;
-    static constexpr float kBotH = 122.0f;     // controls + room above them for tooltips
-    static constexpr float kControlsH = 80.0f;  // seek bar + buttons, measured from the bottom edge
+    static constexpr float kBotH = 136.0f;
+    static constexpr double kSpeeds[] = { .5, 1., 1.25, 1.5, 2. };
+    static constexpr ULONGLONG kIdleMs = 3000;
     static constexpr float kWinBtnW = 44.0f;
     static constexpr float kWinBtnH = 34.0f;
     static constexpr UINT_PTR kTimerAnim = 1;
 
     enum Item { ItemNone, ItemPrev, ItemPlay, ItemNext, ItemVolume, ItemVolSlider, ItemSeek, ItemSubs,
-                ItemAudio, ItemSpeed, ItemFullscreen, ItemThumbs, ItemWinMin, ItemWinMax, ItemWinClose };
+                ItemAudio, ItemSpeed, ItemFullscreen, ItemThumbs, ItemDelete, ItemWinMin, ItemWinMax, ItemWinClose,
+                ItemRate0, ItemRate1, ItemRate2, ItemRate3, ItemRate4 };
+    static_assert(ItemRate4 - ItemRate0 + 1 == std::size(kSpeeds));
     struct HudItem { Item id; D2D1_RECT_F r; const wchar_t* tip; };
 
     enum class Part { Input, Top, Bottom };
@@ -558,25 +587,31 @@ private:
                 case 1: {
                     double v = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0;
                     double old = timePos_;
-                    timePos_ = v;
-                    // Redraw only when something visible changes (the second shown, or the bar by ~1 px)
-                    if (hudAlpha_ > 0.01f && (std::floor(old) != std::floor(v) || ProgressPx(old) != ProgressPx(v))) redrawBottom = true;
+                    if (!draggingSeek_) Sample(v,GetTickCount64());
+                    if (paused_ || (hudAlpha_ > 0.01f && std::floor(old) != std::floor(timePos_))) redrawBottom = true;
                     break;
                 }
-                case 2: duration_ = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0; redrawBottom = true; break;
-                case 3: paused_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data); redrawBottom = true; Activity(); break;
+                case 2: duration_ = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0; redrawBottom = true; StartAnim(); break;
+                case 3:
+                    paused_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data);
+                    clockPos_ = timePos_;
+                    clockTick_ = GetTickCount64();
+                    redrawBottom = true;
+                    Activity();
+                    break;
                 case 4: eof_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data); redrawBottom = true; if (eof_) Activity(); break;
                 case 5: if (p->format == MPV_FORMAT_DOUBLE) volume_ = *static_cast<double*>(p->data); redrawBottom = true; break;
                 case 6: muted_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data); redrawBottom = true; break;
                 case 7: ParseTracks(p); redrawBottom = true; break;
                 case 8: width_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; redrawTop = true; ClampPan(); PushZoom(); break;
                 case 9: height_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; redrawTop = true; ClampPan(); PushZoom(); break;
-                case 10: if (p->format == MPV_FORMAT_DOUBLE) speed_ = *static_cast<double*>(p->data); redrawBottom = true; break;
+                case 10: if (p->format == MPV_FORMAT_DOUBLE) speed_ = *static_cast<double*>(p->data); redrawBottom = true; StartAnim(); break;
                 }
                 break;
             }
             case MPV_EVENT_FILE_LOADED:
                 loaded_ = true;
+                Activity();
                 errorText_.clear();
                 if (pendingSeek_ > 0.0) {
                     char buf[32];
@@ -666,6 +701,8 @@ private:
         snprintf(buf, sizeof(buf), "%.3f", sec);
         Command({ "seek", buf, exact ? "absolute+exact" : "absolute+keyframes" });
         timePos_ = sec;
+        clockPos_ = sec;
+        clockTick_ = GetTickCount64();
     }
 
     void SetVolume(double v, bool notify) {
@@ -695,9 +732,18 @@ private:
         DrawBottom();
     }
 
+    void StepSpeed(int step) {
+        int i = 0;
+        for (int j=1; j<(int)std::size(kSpeeds); ++j)
+            if (std::abs(kSpeeds[j]-speed_) < std::abs(kSpeeds[i]-speed_)) i = j;
+        SetSpeed(kSpeeds[std::clamp(i+step,0,(int)std::size(kSpeeds)-1)]);
+    }
+
     void SetSpeed(double s) {
         if (!mpv_) return;
-        s = std::clamp(std::round(s * 4.0) / 4.0, 0.25, 4.0);
+        const auto now = GetTickCount64();
+        clockPos_ = DisplayTime(now);
+        clockTick_ = now;
         Api().set_property(mpv_, "speed", MPV_FORMAT_DOUBLE, &s);
         speed_ = s;
         ShowToast(L"Velocidad " + SpeedLabel(s));
@@ -862,6 +908,9 @@ private:
     void ResetFileState() {
         loaded_ = false;
         timePos_ = 0.0;
+        clockPos_ = 0;
+        clockTick_ = 0;
+        speedMenu_ = false;
         duration_ = 0.0;
         eof_ = false;
         paused_ = false;
@@ -934,15 +983,20 @@ private:
                                      0, 0, rc.right, 10, parent_, nullptr, inst, this);
         topWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                   0, 0, rc.right, 10, parent_, nullptr, inst, this);
-        if (!hostWnd_ || !inputWnd_ || !bottomWnd_ || !topWnd_) return false;
+        // A thin click-through layer lets the playhead advance without redrawing
+        // the controls, the thumbnails or the video frame.
+        timelineWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
+            L"STATIC", L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, rc.right, 10, parent_, nullptr, inst, nullptr);
+        if (!hostWnd_ || !inputWnd_ || !bottomWnd_ || !topWnd_ || !timelineWnd_) return false;
         // Nearly invisible (1/255) but it catches every click over the video
         SetLayeredWindowAttributes(inputWnd_, 0, 1, LWA_ALPHA);
         top_.hwnd = topWnd_;
         bottom_.hwnd = bottomWnd_;
-        bottom_.scrimFromBottom = true;
+        timeline_.hwnd = timelineWnd_;
         SetWindowPos(hostWnd_, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(inputWnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(bottomWnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(timelineWnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(topWnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return true;
     }
@@ -953,10 +1007,12 @@ private:
         animTimer_ = false;
         top_.Release();
         bottom_.Release();
-        HWND wnds[4] = { topWnd_, bottomWnd_, inputWnd_, hostWnd_ };
-        topWnd_ = bottomWnd_ = inputWnd_ = hostWnd_ = nullptr;
+        timeline_.Release();
+        HWND wnds[] = { topWnd_, bottomWnd_, timelineWnd_, inputWnd_, hostWnd_ };
+        topWnd_ = bottomWnd_ = timelineWnd_ = inputWnd_ = hostWnd_ = nullptr;
         for (HWND w : wnds) if (w) DestroyWindow(w);
-        top_.hwnd = bottom_.hwnd = nullptr;
+        top_.hwnd = bottom_.hwnd = timeline_.hwnd = nullptr;
+        lastRailY_ = -1;
         // New windows next time: forget the mouse state of these ones
         tracking_[0] = tracking_[1] = tracking_[2] = false;
         hoverPart_ = Part::Input;
@@ -1011,36 +1067,52 @@ private:
 
     float HudW() const { RECT rc{}; if (parent_) GetClientRect(parent_, &rc); return Dip(rc.right); }
 
-    // Bottom bar layout, in the bottom window's own DIP coordinates
+    ViewerBar::Layout Bar() const {
+        const float h = Dip((std::min)(Px(kBotH), VideoAreaHeight()));
+        ViewerBar::Layout bar(HudW(), h);
+        // The entire toolbar travels behind the edge of the strip. Its top
+        // and the line stay together throughout the transition and on reversal.
+        const float shift = (h - bar.box.top)*(1.f-hudAlpha_);
+        bar.box.top += shift;
+        bar.box.bottom += shift;
+        return bar;
+    }
+
+    bool Enabled(Item item) const {
+        return (item != ItemPrev && item != ItemNext && item != ItemThumbs) ||
+            (host_.fileCount && host_.fileCount() > 1);
+    }
+
+    D2D1_RECT_F SpeedBox(const ViewerBar::Layout& l) const {
+        const float width = (std::min)(224.f, l.box.right - l.box.left);
+        const float right = (std::min)(l.box.right,l.MiddleX(431)+width/2);
+        return D2D1::RectF(right-width, l.box.top-45, right, l.box.top-8);
+    }
+
     std::vector<HudItem> BottomItems() const {
-        std::vector<HudItem> items;
-        float W = HudW();
-        float H = kBotH;
-        float rowY = H - 28.0f;
-        float seekY = H - 62.0f;
-        bool multi = host_.fileCount && host_.fileCount() > 1;
-        items.push_back({ ItemSeek, D2D1::RectF(16.0f, seekY - 9.0f, W - 16.0f, seekY + 9.0f), nullptr });
-        float x = 14.0f;
-        auto add = [&](Item id, float w, const wchar_t* tip) {
-            items.push_back({ id, D2D1::RectF(x, rowY - 17.0f, x + w, rowY + 17.0f), tip });
-            x += w + 2.0f;
+        const auto bar = Bar();
+        std::vector<HudItem> items{
+            {ItemPrev, bar.Common(27), L"Archivo anterior (Re Pág)"},
+            {ItemNext, bar.Common(63), L"Archivo siguiente (Av Pág)"},
+            {ItemPlay, bar.Middle(116), paused_ || eof_ ? L"Reproducir (Espacio)" : L"Pausa (Espacio)"},
+            {ItemVolume, bar.Middle(154), muted_ ? L"Activar sonido (M)" : L"Silenciar (M)"},
+            {ItemVolSlider, duration_ >= 3600 ? bar.Middle(195,44) : bar.Middle(210,74), L"Volumen (↑ ↓, rueda)"},
+            {ItemAudio, bar.Middle(354), L"Pista de audio (A)"},
+            {ItemSubs, bar.Middle(393), L"Subtítulos (S)"},
+            {ItemSpeed, bar.Middle(431), L"Velocidad"},
+            {ItemThumbs, bar.Common(484), L"Miniaturas (B)"},
+            {ItemFullscreen, bar.Common(520), L"Pantalla completa (F)"},
+            {ItemDelete, bar.Common(569), L"Enviar a la Papelera (Supr)"}
         };
-        if (multi) add(ItemPrev, 34.0f, L"Archivo anterior (Re Pág)");
-        add(ItemPlay, 40.0f, L"Reproducir / Pausa (Espacio)");
-        if (multi) add(ItemNext, 34.0f, L"Archivo siguiente (Av Pág)");
-        x += 8.0f;
-        add(ItemVolume, 34.0f, L"Silenciar (M)");
-        items.push_back({ ItemVolSlider, D2D1::RectF(x, rowY - 12.0f, x + 86.0f, rowY + 12.0f), L"Volumen (↑ ↓, rueda)" });
-        float r = W - 14.0f;
-        auto addRight = [&](Item id, float w, const wchar_t* tip) {
-            items.push_back({ id, D2D1::RectF(r - w, rowY - 17.0f, r, rowY + 17.0f), tip });
-            r -= w + 2.0f;
-        };
-        addRight(ItemFullscreen, 34.0f, L"Pantalla completa (F)");
-        addRight(ItemSpeed, 48.0f, L"Velocidad");
-        if (CountTracks("audio") > 1) addRight(ItemAudio, 34.0f, L"Pista de audio (A)");
-        addRight(ItemSubs, 34.0f, L"Subtítulos (S)");
-        if (multi) addRight(ItemThumbs, 34.0f, L"Miniaturas (B)");
+        if (speedMenu_) {
+            const auto r = SpeedBox(bar);
+            const float dx = (r.right-r.left-8)/std::size(kSpeeds);
+            for (int i=0; i<(int)std::size(kSpeeds); ++i) {
+                const float x = r.left + 4 + dx*i;
+                items.push_back({Item(ItemRate0+i), D2D1::RectF(x,r.top+4,x+dx,r.bottom-4), nullptr});
+            }
+        }
+        items.push_back({ItemSeek, bar.Seek(), nullptr});
         return items;
     }
 
@@ -1054,10 +1126,68 @@ private:
         return items;
     }
 
-    int ProgressPx(double t) const {
-        if (duration_ <= 0.0) return 0;
-        float w = HudW() - 32.0f;
-        return (int)std::lround(Px(w) * std::clamp(t / duration_, 0.0, 1.0));
+    // Interpolate between mpv notifications instead of moving the line by
+    // discrete frame steps. Stop predicting on stalls and snap on real seeks.
+    double DisplayTime(ULONGLONG now) const {
+        if (eof_) return duration_;
+        if (!clockTick_ || paused_ || draggingSeek_ || !loaded_) return timePos_;
+        const double dt = (std::min)(now-clockTick_, 220ULL)/1000.;
+        return std::clamp(clockPos_ + dt*speed_, 0., duration_);
+    }
+
+    void Sample(double pos, ULONGLONG now) {
+        const double estimate = DisplayTime(now);
+        const double error = pos-estimate;
+        if (clockTick_ && !paused_ && !draggingSeek_ && std::abs(error)<.2 && pos>=timePos_)
+            clockPos_ = estimate + std::clamp(error*.15, -.003, .008);
+        else clockPos_ = pos;
+        clockTick_ = now;
+        timePos_ = pos;
+    }
+
+    void DrawTimeline(bool force = true) {
+        if (!timelineWnd_ || !factory_) return;
+        if (!loaded_ || duration_ <= 0.) {
+            if (IsWindowVisible(timelineWnd_)) ShowWindow(timelineWnd_, SW_HIDE);
+            return;
+        }
+        RECT rc{};
+        GetClientRect(parent_, &rc);
+        if (rc.right <= 0 || rc.bottom <= 0 || IsIconic(parent_)) return;
+        const auto bar = Bar();
+        const float width = Dip(rc.right), a = hudAlpha_;
+        const float left = bar.Seek().left*a;
+        const float right = width - left;
+        const float x = left + (right-left)*(float)std::clamp(DisplayTime(GetTickCount64())/duration_,0.,1.);
+        const float fillPx = x*dpi_/96;
+        if (!force && std::abs(lastFillPx_-fillPx) < .09f) return;
+        lastFillPx_ = fillPx;
+        const int h = Px(14);
+        const int areaHeight = (std::max)(1,(int)rc.bottom-stripPx_);
+        const int edge = areaHeight - (std::min)(Px(kBotH),areaHeight) + Px(bar.box.top);
+        const int y = edge - Px(7) - Px(1.5f);
+        const int origin = (std::min)(y, (int)rc.bottom-h);
+        if (origin != lastRailY_ || timeline_.w!=rc.right || timeline_.h!=h) {
+            SetWindowPos(timelineWnd_,nullptr,0,origin,rc.right,h,SWP_NOACTIVATE | SWP_NOZORDER);
+            lastRailY_ = origin;
+        }
+        if (!timeline_.Begin(factory_.Get(), rc.right, h, dpi_, 0)) return;
+        auto t = timeline_.rt.Get();
+        auto b = timeline_.brush.Get();
+        const float bottom = Dip(edge-origin);
+        const float top = bottom-3.f;
+        b->SetColor(D2D1::ColorF(0x171a20,.64f));
+        t->FillRectangle(D2D1::RectF(left,top,right,bottom),b);
+        b->SetColor(D2D1::ColorF(0xb5bfcc,.50f*a));
+        t->FillRectangle(D2D1::RectF(left,top,right,bottom),b);
+        b->SetColor(ViewerBar::Accent());
+        t->FillRectangle(D2D1::RectF(left,top,x,bottom),b);
+        if (a > .01f) {
+            const float radius = (hoverItem_==ItemSeek || draggingSeek_ ? 5.f : 3.5f)*a;
+            t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,bottom-1.5f),radius,radius),b);
+        }
+        timeline_.EndAndPresent();
+        if (!IsWindowVisible(timelineWnd_)) ShowWindow(timelineWnd_, SW_SHOWNA);
     }
 
     void RedrawAll() { DrawTop(); DrawBottom(); }
@@ -1122,108 +1252,89 @@ private:
     }
 
     void DrawBottom() {
-        if (!bottomWnd_) return;
-        float a = hudAlpha_;
-        if (a < 0.01f) { ShowWindow(bottomWnd_, SW_HIDE); return; }
-        RECT rc{}; GetClientRect(bottomWnd_, &rc);
-        if (!bottom_.Begin(factory_.Get(), rc.right, rc.bottom, dpi_, kBotH)) return;
-        ID2D1RenderTarget* t = bottom_.rt.Get();
-        ID2D1SolidColorBrush* b = bottom_.brush.Get();
-        float W = Dip(rc.right);
-        float H = kBotH;
-        if (bottom_.scrim) { bottom_.scrim->SetOpacity(a); t->FillRectangle(D2D1::RectF(0, 0, W, H), bottom_.scrim.Get()); }
-
-        auto items = BottomItems();
-        const HudItem* hovered = nullptr;
-        for (auto& it : items) {
-            if (hoverPart_ == Part::Bottom && hoverItem_ == it.id && buttonPress_.CanHighlight(it.id)) hovered = &it;
-        }
+        DrawTimeline();
+        if (!bottomWnd_ || !factory_) return;
+        const float a = hudAlpha_;
+        if (a < .01f) { ShowWindow(bottomWnd_, SW_HIDE); return; }
+        RECT rc{};
+        GetClientRect(bottomWnd_, &rc);
+        if (!bottom_.Begin(factory_.Get(), rc.right, rc.bottom, dpi_, 0)) return;
+        auto t = bottom_.rt.Get();
+        auto b = bottom_.brush.Get();
+        const auto bar = Bar();
+        const float W = Dip(rc.right);
         auto col = [&](D2D1_COLOR_F c) { c.a *= a; b->SetColor(c); };
+        ViewerBar::Frame(t,b,bar.box,a);
+        ViewerBar::Dividers(t,b,bar,false,a);
+        // Keep the entire hit area responsive above the border, even though
+        // the coloured line itself lives on a separate, click-through layer.
+        b->SetColor(D2D1::ColorF(0x000000,1.f/255.f));
+        t->FillRectangle(bar.Seek(),b);
+        if (speedMenu_) ViewerBar::Frame(t,b,SpeedBox(bar),a);
+        const auto items = BottomItems();
+        const HudItem* hovered = nullptr;
+        for (const auto& it : items) {
+            const float cx = (it.r.left + it.r.right)/2, cy = (it.r.top + it.r.bottom)/2;
+            const bool enabled = Enabled(it.id);
+            const bool hov = enabled && hoverPart_ == Part::Bottom && hoverItem_ == it.id && buttonPress_.CanHighlight(it.id);
+            if (hov) hovered = &it;
+            if (it.id == ItemSeek) continue;
+            if (it.id == ItemVolSlider) {
+                const float start = it.r.left+4, end = it.r.right-4;
+                const float x = start + (end-start)*(float)std::clamp(volume_/100.,0.,1.);
+                col(D2D1::ColorF(muted_ ? 0x474a50 : 0x56595f));
+                t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,cy-1.5f,end,cy+1.5f),1.5f,1.5f),b);
+                col(muted_ ? D2D1::ColorF(0x969aa2) : ViewerBar::Accent());
+                if (x > start) t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,cy-1.5f,x,cy+1.5f),1.5f,1.5f),b);
+                const float radius = hov || draggingVolume_ ? 5.5f : 4.5f;
+                t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,cy),radius,radius), b);
+                continue;
+            }
+            const bool rate = it.id >= ItemRate0 && it.id <= ItemRate4;
+            const bool active = (it.id == ItemSubs && SubtitlesOn()) ||
+                (it.id == ItemThumbs && enabled && host_.thumbnailsOn && host_.thumbnailsOn()) ||
+                (it.id == ItemSpeed && speedMenu_) || (rate && std::abs(speed_-kSpeeds[it.id-ItemRate0]) < .01);
+            const bool silent = it.id == ItemVolume && (muted_ || volume_ <= 0.);
+            if (hov || active || silent) {
+                col(hov ? (it.id==ItemDelete ? Palette::DangerHover() : ViewerBar::Hover()) :
+                    (silent ? D2D1::ColorF(0x303236) : ViewerBar::Active()));
+                t->FillRoundedRectangle(D2D1::RoundedRect(it.r,6,6),b);
+            }
+            col(!enabled ? Palette::IconDisabled() : active ? ViewerBar::Accent() :
+                silent ? D2D1::ColorF(0xbdc1c8) : hov ? Palette::PrimaryHover() : Palette::IconNormal());
+            if (rate || it.id == ItemSpeed) {
+                ViewerBar::Digits(t,b,dwrite_.Get(),tfUi_.Get(),
+                    SpeedLabel(rate ? kSpeeds[it.id-ItemRate0] : speed_), it.r);
+            } else DrawItemIcon(t,b,it.id,cx,cy);
+        }
+        col(D2D1::ColorF(0xd4d8dc));
+        const auto timeBox = duration_ >= 3600 ? bar.Middle(273,106) : bar.Middle(288,76);
+        ViewerBar::Digits(t,b,dwrite_.Get(),tfTime_.Get(),
+            FormatTime(eof_ ? duration_ : timePos_) + L" / " + FormatTime(duration_),timeBox);
 
-        float rowY = H - 28.0f;
-        float timeX = 14.0f;
-        for (auto& it : items) {
-            float cx = (it.r.left + it.r.right) * 0.5f, cy = (it.r.top + it.r.bottom) * 0.5f;
-            bool hov = hovered == &it;
-            switch (it.id) {
-            case ItemSeek: {
-                float x0 = it.r.left, x1 = it.r.right;
-                bool active = hov || draggingSeek_;
-                float th = active ? 6.0f : 4.0f;
-                D2D1_RECT_F track = D2D1::RectF(x0, cy - th * 0.5f, x1, cy + th * 0.5f);
-                col(D2D1::ColorF(1, 1, 1, 0.26f));
-                t->FillRoundedRectangle(D2D1::RoundedRect(track, th * 0.5f, th * 0.5f), b);
-                double frac = duration_ > 0.0 ? std::clamp(timePos_ / duration_, 0.0, 1.0) : 0.0;
-                float fx = x0 + (float)((x1 - x0) * frac);
-                if (fx > x0 + 0.5f) {
-                    col(Palette::PrimaryFill());
-                    t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, track.top, fx, track.bottom), th * 0.5f, th * 0.5f), b);
-                }
-                if (active && duration_ > 0.0) {
-                    col(Palette::PrimaryHover());
-                    t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(fx, cy), 7.0f, 7.0f), b);
-                    // Time under the mouse
-                    float hx = std::clamp(mouseDipX_, x0, x1);
-                    double ht = duration_ * (hx - x0) / (std::max)(1.0f, x1 - x0);
-                    std::wstring tt = FormatTime(draggingSeek_ ? timePos_ : ht);
-                    float bw = 64.0f;
-                    D2D1_RECT_F tip = D2D1::RectF(std::clamp(hx - bw * 0.5f, 4.0f, W - bw - 4.0f), cy - 40.0f, 0, cy - 14.0f);
-                    tip.right = tip.left + bw;
-                    col(Palette::SurfaceSolid());
-                    t->FillRoundedRectangle(D2D1::RoundedRect(tip, 6.0f, 6.0f), b);
-                    col(Palette::Border());
-                    t->DrawRoundedRectangle(D2D1::RoundedRect(tip, 6.0f, 6.0f), b, 1.0f);
-                    col(Palette::TextPrimary());
-                    t->DrawTextW(tt.c_str(), (UINT32)tt.size(), tfUi_.Get(), tip, b);
-                }
-                break;
+        if (!speedMenu_ && !hudMotion_.Moving() && !stripMotion_.Moving() && a > .7f && !draggingVolume_ && (hovered || draggingSeek_)) {
+            std::wstring tip;
+            float cx = mouseDipX_;
+            if (draggingSeek_ || hovered->id == ItemSeek) {
+                const auto seek = bar.Seek();
+                const double frac = std::clamp((cx-seek.left)/(std::max)(1.f,seek.right-seek.left),0.f,1.f);
+                tip = FormatTime(draggingSeek_ ? timePos_ : duration_*frac);
+            } else if (hovered->tip) {
+                tip = hovered->tip;
+                cx = (hovered->r.left+hovered->r.right)*.5f;
             }
-            case ItemVolSlider: {
-                float x0 = it.r.left + 4.0f, x1 = it.r.right - 4.0f;
-                double v = muted_ ? 0.0 : volume_ / 100.0;
-                col(D2D1::ColorF(1, 1, 1, 0.26f));
-                t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, cy - 1.5f, x1, cy + 1.5f), 1.5f, 1.5f), b);
-                float fx = x0 + (float)((x1 - x0) * v);
-                col(Palette::PrimaryFill());
-                if (fx > x0) t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, cy - 1.5f, fx, cy + 1.5f), 1.5f, 1.5f), b);
-                if (hov || draggingVolume_) t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(fx, cy), 6.0f, 6.0f), b);
-                timeX = it.r.right + 14.0f;
-                break;
-            }
-            default: {
-                bool toggled = (it.id == ItemSubs && SubtitlesOn()) ||
-                               (it.id == ItemThumbs && host_.thumbnailsOn && host_.thumbnailsOn());
-                if (hov || toggled) {
-                    col(toggled && !hov ? Palette::Active() : Palette::Hover());
-                    t->FillRoundedRectangle(D2D1::RoundedRect(it.r, 8.0f, 8.0f), b);
-                }
-                col(hov ? Palette::PrimaryHover() : Palette::IconNormal());
-                DrawItemIcon(t, b, it.id, cx, cy);
-                break;
-            }
+            if (!tip.empty() && W > 20) {
+                const float tw = (std::min)(W-12.f,(std::max)(70.f,tip.size()*6.8f+18));
+                const float tx = std::clamp(cx-tw/2,6.f,(std::max)(6.f,W-tw-6));
+                auto r = D2D1::RectF(tx,bar.box.top-38,tx+tw,bar.box.top-13);
+                col(Palette::SurfaceSolid());
+                t->FillRoundedRectangle(D2D1::RoundedRect(r,6,6),b);
+                col(Palette::Border());
+                t->DrawRoundedRectangle(D2D1::RoundedRect(r,6,6),b,1);
+                col(Palette::TextPrimary());
+                t->DrawTextW(tip.c_str(), (UINT32)tip.size(), tfUi_.Get(), r, b);
             }
         }
-
-        // Time "0:12 / 3:45"
-        std::wstring tt = FormatTime(timePos_) + L" / " + FormatTime(duration_);
-        col(Palette::TextPrimary());
-        t->DrawTextW(tt.c_str(), (UINT32)tt.size(), tfTime_.Get(), D2D1::RectF(timeX, rowY - 14.0f, timeX + 160.0f, rowY + 14.0f), b);
-
-        // Tooltip of the hovered button
-        if (hovered && hovered->tip && hovered->id != ItemSeek && !draggingVolume_) {
-            std::wstring tip = hovered->tip;
-            float tw = (std::max)(80.0f, tip.size() * 6.8f + 18.0f);
-            float cx = (hovered->r.left + hovered->r.right) * 0.5f;
-            float tx = std::clamp(cx - tw * 0.5f, 6.0f, W - tw - 6.0f);
-            D2D1_RECT_F r = D2D1::RectF(tx, hovered->r.top - 64.0f, tx + tw, hovered->r.top - 39.0f);
-            col(Palette::SurfaceSolid());
-            t->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f, 6.0f), b);
-            col(Palette::Border());
-            t->DrawRoundedRectangle(D2D1::RoundedRect(r, 6.0f, 6.0f), b, 1.0f);
-            col(Palette::TextPrimary());
-            t->DrawTextW(tip.c_str(), (UINT32)tip.size(), tfUi_.Get(), r, b);
-        }
-
         bottom_.EndAndPresent();
         if (!IsWindowVisible(bottomWnd_)) ShowWindow(bottomWnd_, SW_SHOWNA);
     }
@@ -1286,19 +1397,15 @@ private:
             break;
         }
         case ItemAudio: {
-            // Equalizer bars
-            const float hs[4] = { 5.0f, 11.0f, 8.0f, 13.0f };
-            for (int i = 0; i < 4; ++i) {
-                float x = cx - 6.0f + i * 4.0f;
-                t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - 1.1f, cy + 6.5f - hs[i], x + 1.1f, cy + 6.5f), 1.0f, 1.0f), b);
-            }
+            // Headphones, centred on the same axis as subtitles and speed.
+            t->PushAxisAlignedClip(D2D1::RectF(cx-9,cy-8,cx+9,cy+1),D2D1_ANTIALIAS_MODE_ALIASED);
+            t->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx,cy+.5f),6.5f,6.5f),b,1.4f);
+            t->PopAxisAlignedClip();
+            for (float x : {cx-6.5f,cx+3.5f})
+                t->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x,cy+.5f,x+3,cy+6),1,1),b,1.4f);
             break;
         }
-        case ItemSpeed: {
-            std::wstring s = SpeedLabel(speed_);
-            t->DrawTextW(s.c_str(), (UINT32)s.size(), tfUiBold_.Get(), D2D1::RectF(cx - 24.0f, cy - 12.0f, cx + 24.0f, cy + 12.0f), b);
-            break;
-        }
+        case ItemDelete: UiIcons::Delete(t,b,cx,cy); break;
         case ItemThumbs:
             UiIcons::Thumbs(t, b, cx, cy);
             break;
@@ -1325,7 +1432,7 @@ private:
         DrawTop();
     }
 
-    void StartAnim() { SetAnimInterval(30); }
+    void StartAnim() { SetAnimInterval(15); }
 
     void SetAnimInterval(UINT ms) {
         if (!inputWnd_) return;
@@ -1338,8 +1445,9 @@ private:
 
     bool HudWanted() const {
         ULONGLONG now = GetTickCount64();
-        return !loaded_ || paused_ || eof_ || menuOpen_ || draggingSeek_ || draggingVolume_ || !errorText_.empty() ||
-               buttonPress_.Active() || hoverPart_ == Part::Top || hoverPart_ == Part::Bottom || (now - lastActivity_ < 2200);
+        return !loaded_ || paused_ || eof_ || menuOpen_ || speedMenu_ || draggingSeek_ || draggingVolume_ ||
+               !errorText_.empty() || videoPressed_ || buttonPress_.Active() ||
+               (host_.thumbnailPressed && host_.thumbnailPressed()) || (now - lastActivity_ < kIdleMs);
     }
 
     // Text subtitles move up while the controls are shown, so the bar never covers them
@@ -1348,15 +1456,51 @@ private:
         bool raise = HudWanted();
         if (!force && raise == subsRaised_) return;
         subsRaised_ = raise;
-        int areaH = VideoAreaHeight();
+        int areaH = VideoAreaHeight() + stripPx_;
         int64_t margin = 34; // mpv default (units: pixels at a window height of 720)
         if (raise && areaH > 0) {
-            margin = (std::max)((int64_t)34, (int64_t)std::lround(720.0 * Px(kControlsH) / areaH) + 10);
+            const auto bar = Bar();
+            const int covered = Px(bar.box.bottom - bar.box.top + 17) + (host_.bottomInset ? host_.bottomInset() : 0);
+            margin = (std::max)((int64_t)34, (int64_t)std::lround(720.0 * covered / areaH) + 10);
             margin = (std::min)(margin, (int64_t)600);
         }
         if (margin == subMargin_) return;
         subMargin_ = margin;
         Api().set_property(mpv_, "sub-margin-y", MPV_FORMAT_INT64, &margin);
+    }
+
+    // Reveal the parent-drawn strip by clipping, not by resizing mpv. Both
+    // windows keep the full video dimensions, including during a reversal.
+    bool UpdateStrip(bool layout = false) {
+        if (!parent_ || !inputWnd_ || !hostWnd_) return false;
+        const auto now = GetTickCount64();
+        const int requested = host_.bottomInset ? host_.bottomInset() : 0;
+        if (requested) stripFullPx_ = requested;
+        const float target = requested && HudWanted() ? 1.f : 0.f;
+        stripMotion_.Aim(target,now);
+        stripMotion_.Tick(now);
+        if (layout && stripMotion_.Moving()) StartAnim();
+        const int shown = (int)std::lround(stripMotion_.value*stripFullPx_);
+        if (!layout && stripPx_ == shown) return false;
+        const int old = stripPx_;
+        stripPx_ = shown;
+        RECT rc{};
+        GetClientRect(parent_, &rc);
+        const int h = VideoAreaHeight();
+        if (shown || old) {
+            for (HWND window : {hostWnd_, inputWnd_}) {
+                HRGN area = shown ? CreateRectRgn(0,0,rc.right,h) : nullptr;
+                if (!SetWindowRgn(window,area,TRUE) && area) DeleteObject(area);
+            }
+            RECT invalid{0,rc.bottom-(std::max)(shown,old),rc.right,rc.bottom};
+            InvalidateRect(parent_,&invalid,FALSE);
+        }
+        if (old != shown && bottomWnd_) {
+            const int botH = (std::min)(h,Px(kBotH));
+            SetWindowPos(bottomWnd_,nullptr,0,h-botH,rc.right,botH,SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (layout) UpdateSubtitleMargin(true);
+        return old != shown;
     }
 
     void OnAnimTimer() {
@@ -1369,32 +1513,35 @@ private:
             }
             ZoomAt(nz, zoomAnchorX_, zoomAnchorY_);
         }
-        float target = HudWanted() ? 1.0f : 0.0f;
-        bool changed = false;
-        if (std::fabs(hudAlpha_ - target) > 0.01f) {
-            hudAlpha_ = std::clamp(hudAlpha_ + (target > hudAlpha_ ? 0.25f : -0.12f), 0.0f, 1.0f);
-            changed = true;
+        const ULONGLONG now = GetTickCount64();
+        const bool show = HudWanted();
+        hudMotion_.Aim(show ? 1.f : 0.f,now,show ? 150 : 180);
+        hudMotion_.Tick(now);
+        const bool changed = hudMotion_.value != hudAlpha_;
+        hudAlpha_ = hudMotion_.value;
+        const bool moved = UpdateStrip();
+        const bool toastFade = toastAlpha_ > 0 && now - toastTick_ > 1300;
+        if (toastFade) {
+            toastAlpha_ = (std::max)(0.f,toastAlpha_-.06f);
+            if (toastAlpha_ <= 0) toastText_.clear();
         }
-        ULONGLONG now = GetTickCount64();
-        if (toastAlpha_ > 0.0f && now - toastTick_ > 1300) {
-            toastAlpha_ = (std::max)(0.0f, toastAlpha_ - 0.1f);
-            changed = true;
-            if (toastAlpha_ <= 0.0f) toastText_.clear();
-        }
-        if (changed) {
-            DrawTop();
-            DrawBottom();
-            if (hudAlpha_ <= 0.0f) UpdateCursor();
-        }
-        bool settled = !zoomAnim_ && std::fabs(hudAlpha_ - target) <= 0.01f && (toastAlpha_ <= 0.0f || now - toastTick_ <= 1300);
-        if (zoomAnim_) {
+        if (changed || toastFade) DrawTop();
+        if (changed || moved) DrawBottom();
+        else if (loaded_ && !paused_ && !eof_) DrawTimeline(false);
+        if (changed) UpdateCursor();
+
+        if (zoomAnim_ || hudMotion_.Moving() || stripMotion_.Moving() || toastFade) {
             SetAnimInterval(15);
-        } else if (settled && target == 0.0f && toastAlpha_ <= 0.0f) {
-            KillTimer(inputWnd_, kTimerAnim); // hidden: zero wakeups while watching
+        } else if (loaded_ && !paused_ && !eof_ && duration_ > 0.) {
+            // Aim for subpixel steps. Long clips with a nearly stationary line
+            // don't need to wake up at the display refresh rate.
+            const double pxPerSecond = Px(HudW()) * speed_ / duration_;
+            SetAnimInterval((UINT)std::clamp(160./(std::max)(.01,pxPerSecond),15.,show ? 80. : 180.));
+        } else if (toastAlpha_ > 0 || !show || (loaded_ && !paused_ && !eof_)) {
+            SetAnimInterval(80);
+        } else {
+            KillTimer(inputWnd_, kTimerAnim);
             animTimer_ = false;
-        } else if (settled) {
-            // Visible and still: only check now and then whether it is time to hide
-            SetAnimInterval(paused_ || eof_ || !loaded_ ? 500 : 100);
         }
     }
 
@@ -1419,7 +1566,7 @@ private:
         if (part == Part::Top) {
             for (auto& it : TopItems()) if (InButton(it.r, x, y)) return it.id;
         } else if (part == Part::Bottom) {
-            for (auto& it : BottomItems()) if (InButton(it.r, x, y)) return it.id;
+            for (auto& it : BottomItems()) if (Enabled(it.id) && InButton(it.r, x, y)) return it.id;
         }
         return ItemNone;
     }
@@ -1427,16 +1574,15 @@ private:
     // Converts a parent-client point into the coordinates of a HUD part (DIPs)
     void PartCoords(Part part, POINT pc, float& x, float& y) const {
         x = Dip(pc.x);
-        if (part == Part::Bottom) y = Dip(pc.y) - (Dip(VideoAreaHeight()) - kBotH);
+        if (part == Part::Bottom) y = Dip(pc.y - (std::max)(0,VideoAreaHeight()-Px(kBotH)));
         else y = Dip(pc.y);
     }
 
-    // Height (px) of the area the video uses: the window minus Pachiri's thumbnail strip, if shown
+    // Visible area above the sliding strip. The decoder always has a full-size host.
     int VideoAreaHeight() const {
         RECT rc{};
         if (parent_) GetClientRect(parent_, &rc);
-        int inset = host_.bottomInset ? host_.bottomInset() : 0;
-        return (std::max)(1, (int)rc.bottom - inset);
+        return (std::max)(1, (int)rc.bottom - stripPx_);
     }
 
     bool StartFrameAction(POINT pc, bool dbl) {
@@ -1483,7 +1629,13 @@ private:
 #ifdef ZENITH_SMOKE_TESTS
         if (testCommands_) { testCommands_->push_back(id); return; }
 #endif
+        if (id >= ItemRate0 && id <= ItemRate4) {
+            speedMenu_ = false;
+            SetSpeed(kSpeeds[id-ItemRate0]);
+            return;
+        }
         switch (id) {
+        case ItemDelete: if (host_.recycle) host_.recycle(); break;
         case ItemPrev: if (host_.navigate) host_.navigate(-1); break;
         case ItemNext: if (host_.navigate) host_.navigate(+1); break;
         case ItemPlay: TogglePause(); break;
@@ -1541,16 +1693,16 @@ private:
         else if (cmd >= 1 && cmd <= ids.size()) SelectTrack(type, ids[cmd - 1]);
     }
 
+    void CloseSpeedMenu() {
+        speedMenu_ = false;
+        Activity();
+        DrawBottom();
+    }
+
     void ShowSpeedMenu() {
-        static const double speeds[] = { 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0 };
-        HMENU m = CreatePopupMenu();
-        for (int i = 0; i < 9; ++i) {
-            std::wstring label = speeds[i] == 1.0 ? L"Normal (1×)" : SpeedLabel(speeds[i]);
-            AppendMenuW(m, MF_STRING | (std::fabs(speed_ - speeds[i]) < 0.01 ? MF_CHECKED : 0), (UINT_PTR)(i + 1), label.c_str());
-        }
-        UINT cmd = PopupMenu(m);
-        DestroyMenu(m);
-        if (cmd >= 1 && cmd <= 9) SetSpeed(speeds[cmd - 1]);
+        speedMenu_ = !speedMenu_;
+        Activity();
+        DrawBottom();
     }
 
     void ShowContextMenu() {
@@ -1657,16 +1809,12 @@ private:
                 if (videoPanning_) PanBy(dx, dy);
                 return 0;
             }
-            // Windows sends WM_MOUSEMOVE without real movement now and then: ignore those
-            if (pc.x == lastMouse_.x && pc.y == lastMouse_.y && part == lastMousePart_) return 0;
-            lastMouse_ = pc;
-            lastMousePart_ = part;
+            if (!PointerActivity(pc)) return 0;
             Item it = HitItem(part, x, y);
             Part hp = (part == Part::Input) ? Part::Input : part;
             bool hudPart = part != Part::Input && (it != ItemNone || part == Part::Bottom || y < kTopBarH);
             Part newHoverPart = hudPart ? hp : Part::Input;
             bool wasHidden = hudAlpha_ <= 0.0f;
-            Activity();
             if (it != hoverItem_ || newHoverPart != hoverPart_ || part == Part::Bottom) {
                 hoverItem_ = it;
                 hoverPart_ = newHoverPart;
@@ -1691,13 +1839,19 @@ private:
             float x, y;
             PartCoords(part, pc, x, y);
             Activity();
+            lastMouse_ = pc;
             Item it = HitItem(part, x, y);
+            if (speedMenu_ && it != ItemSpeed && !(it >= ItemRate0 && it <= ItemRate4)) {
+                CloseSpeedMenu();
+                return 0;
+            }
             if (it != ItemNone) {
                 if (it == ItemSeek && (!loaded_ || duration_ <= 0.0)) return 0;
                 pressPt_ = pc;
                 buttonPress_.Begin(h, it);
                 return 0;
             }
+            if (part == Part::Bottom && InButton(Bar().box,x,y)) return 0;
             if (StartFrameAction(pc, dbl)) return 0;
             if (dbl) {
                 // The first click already toggled pause: undo it and go fullscreen
@@ -1722,6 +1876,8 @@ private:
             return 0;
         }
         case WM_LBUTTONUP:
+            lastMouse_ = ToParentClient(h,l);
+            Activity();
             if (buttonPress_.Owns(h)) {
                 float x, y;
                 PartCoords(part, ToParentClient(h, l), x, y);
@@ -1763,6 +1919,7 @@ private:
             }
             return 0;
         case WM_RBUTTONDOWN:
+            if (speedMenu_) CloseSpeedMenu();
             rightDownClosedMenu_ = ClickClosedMenu();
             return 0;
         case WM_RBUTTONUP:
@@ -1796,6 +1953,7 @@ private:
     HWND hostWnd_ = nullptr;
     HWND inputWnd_ = nullptr;
     HWND bottomWnd_ = nullptr;
+    HWND timelineWnd_ = nullptr;
     HWND topWnd_ = nullptr;
     float dpi_ = 96.0f;
     mpv_handle* mpv_ = nullptr;
@@ -1817,6 +1975,13 @@ private:
 
     // UI state
     float hudAlpha_ = 0.0f;
+    ViewerBar::Motion hudMotion_, stripMotion_;
+    int stripPx_ = 0, stripFullPx_ = 0;
+    int lastRailY_ = -1;
+    float lastFillPx_ = -1;
+    double clockPos_ = 0;
+    ULONGLONG clockTick_ = 0;
+    bool speedMenu_ = false;
     ULONGLONG lastActivity_ = 0;
     bool animTimer_ = false;
     UINT animInterval_ = 0;
@@ -1839,7 +2004,6 @@ private:
     ButtonPress<Item> buttonPress_;
     bool tracking_[3] = { false, false, false };
     POINT lastMouse_{ -1, -1 };
-    Part lastMousePart_ = Part::Input;
     float mouseDipX_ = 0.0f;
     bool draggingSeek_ = false;
     bool draggingVolume_ = false;
@@ -1853,7 +2017,7 @@ private:
     ComPtr<IDWriteFactory> dwrite_;
     ComPtr<IDWriteTextFormat> tfTitle_, tfUi_, tfUiBold_, tfTime_;
     ComPtr<ID2D1PathGeometry> playGeo_, speakerGeo_;
-    LayeredSurface top_, bottom_;
+    LayeredSurface top_, bottom_, timeline_;
 };
 
 } // namespace pachiri_video

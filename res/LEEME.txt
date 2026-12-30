@@ -1,9 +1,13 @@
-Zenith View 0.1.2 para Windows x64
+Zenith View 0.2.0 para Windows x64
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
 PROBAR
   Conserva la carpeta completa. Abre ZenithView.exe y pulsa «Abrir archivo» o arrastra una foto o un vídeo.
+  La barra es común a fotos y vídeos. Pulsa B para abrir o cerrar las miniaturas con un deslizamiento suave.
+  Durante la reproducción, tras tres segundos sin actividad solo queda la línea de progreso abajo.
+  Mueve el ratón o pausa el vídeo para recuperar los controles. Al silenciar, el volumen queda en gris.
+  Pulsa 1× para elegir entre 0,5×, 1×, 1,25×, 1,5× y 2×.
   Los botones y las miniaturas se activan al soltar sobre el mismo elemento que pulsaste.
   Puedes arrastrar las barras de reproducción y volumen para ajustarlas en tiempo real.
   Para cancelar, suelta fuera del botón o pulsa Esc mientras mantienes pulsado el ratón.

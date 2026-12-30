@@ -37,6 +37,7 @@
 #include "settings.h"
 #include "installer.h"
 #include "ui_draw.h"
+#include "viewer_bar.h"
 #include "button_press.h"
 #include "video_mode.h"
 #include "image_loader.h"
@@ -69,6 +70,7 @@
 constexpr UINT WM_APP_FOLDER_READY = WM_APP + 102;
 constexpr UINT WM_APP_FULLRES_READY = WM_APP + 103;
 constexpr UINT WM_APP_VIDEO_NAV = WM_APP + 104;     // wParam: +1 / -1 (posted by the video controls)
+constexpr UINT WM_APP_VIDEO_RECYCLE = WM_APP + 107;
 constexpr UINT WM_APP_SETUP_DONE = WM_APP + 105;    // wParam: 1 = installed, 0 = failed (see StartSetup)
 constexpr UINT WM_APP_SETUP_LAUNCHED = WM_APP + 106; // wParam: 1 = the installed copy is already opening
 
@@ -766,10 +768,9 @@ private:
     }
 
     float GetViewportBottomMargin() const {
-        if (settings_.showThumbnails && !cropMode_ && folderFiles_.size() > 1) {
-            return STRIP_HEIGHT;
-        }
-        return 0.0f;
+        if (cropMode_ || folderFiles_.size() <= 1) return 0;
+        if (photoStrip_.Moving()) return STRIP_HEIGHT * photoStrip_.value;
+        return settings_.showThumbnails ? STRIP_HEIGHT : 0;
     }
 
     D2D1_SIZE_F GetClientDips() const {
@@ -904,9 +905,14 @@ private:
             files.insert(it, target);
         }
 
+        if (!VideoActive() && folderFiles_.size() <= 1 && files.size() > 1 && settings_.showThumbnails) {
+            photoStrip_.Reset(0);
+            photoStrip_.Aim(1,GetTickCount64());
+            KickAnim();
+        }
         folderFiles_ = std::move(files);
         currentIndex_ = foundIdx;
-        if (fitMode_) ResetViewFit(); // Adjust gently if thumbnail strip appeared
+        if (fitMode_) ResetViewFit();
         UpdateWindowTitle();
         SetupThumbnailsForFolder();
         if (VideoActive()) video_->Layout(); // "3 / 12", prev/next buttons and the strip below the video
@@ -946,6 +952,10 @@ private:
         if (IsVideoFile(filePath)) {
             LoadVideoCurrent(filePath);
             return;
+        }
+        if (VideoActive() && folderFiles_.size() > 1) {
+            photoStrip_.Reset(std::clamp(video_->StripPixels()*96.f / dpi_ / STRIP_HEIGHT, 0.f, 1.f));
+            photoStrip_.Aim(settings_.showThumbnails ? 1.f : 0.f,GetTickCount64());
         }
         // Back to photos: the video player is destroyed completely (no memory or CPU left behind)
         CloseVideo();
@@ -1038,6 +1048,11 @@ private:
         h.bottomInset = [this]() { return VideoStripVisible() ? (int)std::lround(STRIP_HEIGHT * dpi_ / 96.0f) : 0; };
         h.thumbnailsOn = [this]() { return videoStrip_; };
         h.toggleThumbnails = [this]() { ToggleThumbnails(); };
+        h.recycle = [this]() {
+            pendingRecycle_ = video_->Path();
+            PostMessageW(hwnd_, WM_APP_VIDEO_RECYCLE, 0, 0);
+        };
+        h.thumbnailPressed = [this]() { return buttonPress_.Active(); };
         return h;
     }
 
@@ -1079,7 +1094,10 @@ private:
         if (!video_) video_ = std::make_unique<pachiri_video::VideoMode>(MakeVideoHost());
         // Strip under the video: hidden if the video was opened directly, as in the photos if you come from a
         // photo, unchanged from one video to the next
-        if (stripContext_ == StripContext::Photo) videoStrip_ = settings_.showThumbnails;
+        if (stripContext_ == StripContext::Photo) {
+            videoStrip_ = settings_.showThumbnails;
+            video_->ContinueStrip(GetViewportBottomMargin() / STRIP_HEIGHT);
+        }
         else if (stripContext_ == StripContext::Opened) videoStrip_ = false;
         stripContext_ = StripContext::Video;
         std::wstring err;
@@ -1457,17 +1475,18 @@ private:
             videoStrip_ = !videoStrip_;
             SyncThumbWorker();
             if (videoStrip_) { CenterThumbStripOnCurrent(); RequestVisibleThumbnails(); }
-            video_->Layout(); // the video gives up (or takes back) the strip's space
+            video_->StripChanged();
             ShowToast(videoStrip_ ? L"Miniaturas visibles" : L"Miniaturas ocultas");
             InvalidateRect(hwnd_, nullptr, FALSE);
             return;
         }
+        if (!photoStrip_.Moving()) photoStrip_.Reset(settings_.showThumbnails ? 1.f : 0.f);
         settings_.showThumbnails = !settings_.showThumbnails;
+        photoStrip_.Aim(settings_.showThumbnails ? 1.f : 0.f, GetTickCount64());
+        KickAnim();
         settings_.Save();
         thumbWorker_.SetEnabled(settings_.showThumbnails);
-        if (!settings_.showThumbnails) {
-            ClearThumbCache();
-        } else {
+        if (settings_.showThumbnails) {
             CenterThumbStripOnCurrent();
             RequestVisibleThumbnails();
         }
@@ -2019,81 +2038,40 @@ private:
             return;
         }
 
-        const float barH = 44.0f;
-        const float btnS = 32.0f;
-        const float gap = 3.0f;
-        const float padX = 10.0f;
-        float bottomOffset = GetViewportBottomMargin() + 18.0f;
-        float yCenter = sz.height - bottomOffset - barH * 0.5f;
-
-        bool multi = folderFiles_.size() > 1;
-        bool hasUnsavedTransform = (rotationSteps_ != 0 || flipH_);
-
-        struct Item {
-            ToolAction act;
-            float w;
-            std::wstring label;
-            std::wstring tip;
-            bool toggled;
-            bool enabled;
-            bool isText;
-            bool primary;
-            bool danger;
+        const bool multi = folderFiles_.size() > 1;
+        const bool save = rotationSteps_ != 0 || flipH_;
+        const ViewerBar::Layout bar(sz.width, sz.height - GetViewportBottomMargin(), save);
+        toolbarRect_ = bar.box;
+        auto add = [&](ToolAction action, D2D1_RECT_F rc, const wchar_t* tip, bool toggled = false,
+                       std::wstring text = {}) {
+            UiButton b;
+            b.action = action;
+            b.rect = rc;
+            b.tooltip = tip;
+            b.toggled = toggled;
+            b.primary = action == ToolAction::SaveEdit;
+            b.danger = action == ToolAction::Delete;
+            b.isText = !text.empty();
+            b.label = std::move(text);
+            b.enabled = multi || (action != ToolAction::Prev && action != ToolAction::Next && action != ToolAction::ThumbsToggle);
+            buttons_.push_back(b);
         };
-
-        std::wstring zoomStr = std::to_wstring((int)std::lround(PhysZoom() * 100.0f)) + L"%";
-        std::vector<Item> items;
-        if (multi) {
-            items.push_back({ ToolAction::Prev, btnS, L"", L"Anterior (←)", false, true, false, false, false });
-            items.push_back({ ToolAction::Next, btnS, L"", L"Siguiente (→)", false, true, false, false, false });
-            items.push_back({ ToolAction::None, 9.0f, L"|", L"", false, true, false, false, false });
-        }
-        items.push_back({ ToolAction::ZoomOut,   btnS, L"", L"Alejar (-)", false, true, false, false, false });
-        items.push_back({ ToolAction::ZoomReset, 50.0f, zoomStr, L"Ajustar / 100% (0 / 1)", false, true, true, false, false });
-        items.push_back({ ToolAction::ZoomIn,    btnS, L"", L"Acercar (+)", false, true, false, false, false });
-        items.push_back({ ToolAction::None,      9.0f, L"|", L"", false, true, false, false, false });
-        items.push_back({ ToolAction::RotateLeft,  btnS, L"", L"Rotar izquierda 90° (L)", false, true, false, false, false });
-        items.push_back({ ToolAction::RotateRight, btnS, L"", L"Rotar derecha 90° (R)", false, true, false, false, false });
-        items.push_back({ ToolAction::FlipH,       btnS, L"", L"Voltear horizontal (H)", flipH_, true, false, false, false });
-        if (hasUnsavedTransform) {
-            items.push_back({ ToolAction::SaveEdit, 68.0f, L"Guardar", L"Guardar rotación en archivo (Ctrl+S)", false, true, true, true, false });
-        }
-        items.push_back({ ToolAction::None,        9.0f, L"|", L"", false, true, false, false, false });
-        items.push_back({ ToolAction::CropToggle,  btnS, L"", L"Recorte rápido (C)", cropMode_, true, false, false, false });
-        if (multi) {
-            items.push_back({ ToolAction::ThumbsToggle, btnS, L"", L"Barra de miniaturas (B)", settings_.showThumbnails, true, false, false, false });
-        }
-        items.push_back({ ToolAction::CheckerToggle, btnS, L"", L"Fondo transparencia (T)", settings_.showCheckerboard, true, false, false, false });
-        items.push_back({ ToolAction::InfoToggle,    btnS, L"", L"Información (I)", settings_.showInfo, true, false, false, false });
-        items.push_back({ ToolAction::Fullscreen,    btnS, L"", L"Pantalla completa (F)", fullscreen_, true, false, false, false });
-        items.push_back({ ToolAction::None,          9.0f, L"|", L"", false, true, false, false, false });
-        items.push_back({ ToolAction::Delete,        btnS, L"", L"Enviar a la Papelera (Supr)", false, true, false, false, true });
-
-        float totalW = padX * 2.0f;
-        for (size_t i = 0; i < items.size(); ++i) {
-            totalW += items[i].w;
-            if (i + 1 < items.size()) totalW += gap;
-        }
-        float x = (sz.width - totalW) * 0.5f;
-        toolbarRect_ = D2D1::RectF(x, yCenter - barH * 0.5f, x + totalW, yCenter + barH * 0.5f);
-
-        float cx = x + padX;
-        for (const auto& it : items) {
-            if (it.act != ToolAction::None) {
-                UiButton b;
-                b.action = it.act;
-                b.rect = D2D1::RectF(cx, yCenter - btnS * 0.5f, cx + it.w, yCenter + btnS * 0.5f);
-                b.label = it.label;
-                b.tooltip = it.tip;
-                b.toggled = it.toggled;
-                b.enabled = it.enabled;
-                b.isText = it.isText;
-                b.primary = it.primary;
-                b.danger = it.danger;
-                buttons_.push_back(b);
-            }
-            cx += it.w + gap;
-        }
+        add(ToolAction::Prev, bar.Common(27), L"Anterior (←)");
+        add(ToolAction::Next, bar.Common(63), L"Siguiente (→)");
+        add(ToolAction::ZoomOut, bar.Middle(116), L"Alejar (-)");
+        add(ToolAction::ZoomReset, bar.Middle(156,44), L"Ajustar / 100% (0 / 1)",
+            false, std::to_wstring((int)std::lround(PhysZoom()*100)) + L"%");
+        add(ToolAction::ZoomIn, bar.Middle(196), L"Acercar (+)");
+        add(ToolAction::RotateLeft, bar.Middle(243), L"Rotar izquierda 90° (L)");
+        add(ToolAction::RotateRight, bar.Middle(278), L"Rotar derecha 90° (R)");
+        add(ToolAction::FlipH, bar.Middle(313), L"Voltear horizontal (H)", flipH_);
+        if (save) add(ToolAction::SaveEdit, bar.Middle(348,68), L"Guardar en archivo (Ctrl+S)", false, L"Guardar");
+        add(ToolAction::CropToggle, bar.Middle(349+bar.extra), L"Recorte rápido (C)");
+        add(ToolAction::CheckerToggle, bar.Middle(396+bar.extra), L"Fondo de transparencia (T)", settings_.showCheckerboard);
+        add(ToolAction::InfoToggle, bar.Middle(431+bar.extra), L"Información (I)", settings_.showInfo);
+        add(ToolAction::ThumbsToggle, bar.Common(484), L"Miniaturas (B)", multi && settings_.showThumbnails);
+        add(ToolAction::Fullscreen, bar.Common(520), L"Pantalla completa (F)", fullscreen_);
+        add(ToolAction::Delete, bar.Common(569), L"Enviar a la Papelera (Supr)");
     }
 
     static bool PtInRectF(const D2D1_RECT_F& r, float x, float y) {
@@ -2214,7 +2192,7 @@ private:
 
         if (image_.frames.empty() && loadFailed_) {
             DrawErrorState(sz);
-            if (settings_.showThumbnails && folderFiles_.size() > 1) DrawThumbnailStrip(sz);
+            if (GetViewportBottomMargin() > 0) DrawThumbnailStrip(sz, GetViewportBottomMargin());
             DrawSideChevrons(sz);
             DrawTopOverlay(sz, 1.0f, 1.0f);
             DrawToolbar();
@@ -2228,7 +2206,7 @@ private:
                 DrawTopOverlay(sz, 1.0f, 1.0f);
             } else {
                 if (settings_.showInfo) DrawInfoOverlay();
-                if (settings_.showThumbnails && folderFiles_.size() > 1) DrawThumbnailStrip(sz);
+                if (GetViewportBottomMargin() > 0) DrawThumbnailStrip(sz, GetViewportBottomMargin());
                 DrawSideChevrons(sz);
                 DrawTopOverlay(sz, hudAlpha_, winBtnsAlpha_);
             }
@@ -2257,7 +2235,8 @@ private:
         rt_->BeginDraw();
         rt_->SetTransform(D2D1::Matrix3x2F::Identity());
         rt_->Clear(Palette::CanvasBg());
-        if (VideoStripVisible()) DrawThumbnailStrip(sz);
+        if (video_->StripPixels() > 0 && folderFiles_.size() > 1)
+            DrawThumbnailStrip(sz, video_->StripPixels() * 96.f / dpi_);
         HRESULT hr = rt_->EndDraw();
         hoverKey_ = ComputeHoverKey();
         if (hr == D2DERR_RECREATE_TARGET) {
@@ -2551,19 +2530,13 @@ private:
         float a = cropMode_ ? 1.0f : hudAlpha_;
         if (a < 0.02f || !EnsureTextFormats()) return;
 
-        D2D1_COLOR_F sh = Palette::Shadow(); sh.a *= a;
-        brush_->SetColor(sh);
-        D2D1_RECT_F shRc = toolbarRect_;
-        shRc.top += 3.0f; shRc.bottom += 5.0f; shRc.left -= 1.0f; shRc.right += 1.0f;
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(shRc, 12.0f, 12.0f), brush_.Get());
-
-        D2D1_COLOR_F bg = Palette::Surface(); bg.a *= a;
-        brush_->SetColor(bg);
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(toolbarRect_, 11.0f, 11.0f), brush_.Get());
-
-        D2D1_COLOR_F bd = Palette::Border(); bd.a *= a;
-        brush_->SetColor(bd);
-        rt_->DrawRoundedRectangle(D2D1::RoundedRect(toolbarRect_, 11.0f, 11.0f), brush_.Get(), 1.0f);
+        ViewerBar::Frame(rt_.Get(),brush_.Get(),toolbarRect_,a);
+        const bool unified = !cropMode_ && !image_.frames.empty();
+        if (unified) {
+            const auto sz = GetClientDips();
+            ViewerBar::Dividers(rt_.Get(), brush_.Get(),
+                ViewerBar::Layout(sz.width, sz.height - GetViewportBottomMargin(), rotationSteps_ != 0 || flipH_), true, a);
+        }
 
         const UiButton* hoveredBtn = nullptr;
         for (const auto& b : buttons_) {
@@ -2577,7 +2550,7 @@ private:
                 rt_->FillRoundedRectangle(D2D1::RoundedRect(b.rect, 7.0f, 7.0f), brush_.Get());
             } else if (hov || b.toggled) {
                 D2D1_COLOR_F fill = b.danger && hov ? Palette::DangerHover()
-                                  : (b.toggled ? Palette::Active() : Palette::Hover());
+                                  : (b.toggled ? ViewerBar::Active() : ViewerBar::Hover());
                 fill.a *= a;
                 brush_->SetColor(fill);
                 rt_->FillRoundedRectangle(D2D1::RoundedRect(b.rect, 7.0f, 7.0f), brush_.Get());
@@ -2587,16 +2560,18 @@ private:
                 D2D1_COLOR_F tc = b.primary ? Palette::PrimaryText() : Palette::TextPrimary();
                 tc.a *= a;
                 brush_->SetColor(tc);
-                rt_->DrawTextW(b.label.c_str(), (UINT32)b.label.size(),
+                if (unified) ViewerBar::Digits(rt_.Get(),brush_.Get(),dwriteFactory_.Get(),
+                    b.primary ? tfUiBold_.Get() : tfUi_.Get(),b.label,b.rect);
+                else rt_->DrawTextW(b.label.c_str(), (UINT32)b.label.size(),
                     b.primary ? tfUiBold_.Get() : tfUi_.Get(), b.rect, brush_.Get());
             } else {
-                D2D1_COLOR_F ic = b.enabled ? (b.toggled ? Palette::TextPrimary() : Palette::IconNormal()) : Palette::IconDisabled();
+                D2D1_COLOR_F ic = b.enabled ? (b.toggled ? ViewerBar::Accent() : Palette::IconNormal()) : Palette::IconDisabled();
                 ic.a *= a;
                 DrawVectorIcon(b.action, b.rect, ic);
             }
         }
 
-        for (size_t i = 0; i + 1 < buttons_.size(); ++i) {
+        for (size_t i = 0; !unified && i + 1 < buttons_.size(); ++i) {
             float gap = buttons_[i + 1].rect.left - buttons_[i].rect.right;
             if (gap > 8.0f) {
                 float sx = (buttons_[i].rect.right + buttons_[i + 1].rect.left) * 0.5f;
@@ -2624,8 +2599,8 @@ private:
         }
     }
 
-    void DrawThumbnailStrip(D2D1_SIZE_F sz) {
-        D2D1_RECT_F stripRc = D2D1::RectF(0.0f, sz.height - STRIP_HEIGHT, sz.width, sz.height);
+    void DrawThumbnailStrip(D2D1_SIZE_F sz, float shown) {
+        D2D1_RECT_F stripRc = D2D1::RectF(0.0f, sz.height - shown, sz.width, sz.height);
         brush_->SetColor(Palette::StripBg());
         rt_->FillRectangle(stripRc, brush_.Get());
         brush_->SetColor(Palette::BorderSubtle());
@@ -3008,7 +2983,8 @@ private:
     bool HitTestThumbStrip(float x, float y, size_t& outIdx) const {
         if (!StripOn() || cropMode_ || folderFiles_.size() <= 1) return false;
         D2D1_SIZE_F sz = GetClientDips();
-        const float top = sz.height - STRIP_HEIGHT + (STRIP_HEIGHT - THUMB_H) * 0.5f;
+        const float shown = VideoActive() ? video_->StripPixels() * 96.f / dpi_ : GetViewportBottomMargin();
+        const float top = sz.height - shown + (STRIP_HEIGHT - THUMB_H) * 0.5f;
         if (x < 0 || x >= sz.width || y < top || y >= top + THUMB_H) return false;
         float totalW = folderFiles_.size() * THUMB_STEP + 24.0f;
         float startOffset = (totalW < sz.width) ? (sz.width - totalW) * 0.5f + 12.0f : (12.0f - thumbScrollX_);
@@ -3181,6 +3157,14 @@ private:
             Navigate(wp ? 1 : -1);
             return 0;
 
+        case WM_APP_VIDEO_RECYCLE: {
+            std::wstring path;
+            path.swap(pendingRecycle_);
+            if (VideoActive() && currentIndex_ < folderFiles_.size() && folderFiles_[currentIndex_] == path
+                && video_->Path() == path) DeleteCurrentToRecycleBin();
+            return 0;
+        }
+
         case WM_APP_SETUP_DONE:
             OnSetupDone(wp != 0);
             return 0;
@@ -3205,6 +3189,11 @@ private:
             } else if (wp == TIMER_HUD_FADE) {
                 bool needRepaint = false;
                 ULONGLONG now = GetTickCount64();
+                if (photoStrip_.Tick(now) && !VideoActive()) {
+                    if (fitMode_) ResetViewFit();
+                    if (!photoStrip_.Moving() && !settings_.showThumbnails) ClearThumbCache();
+                    needRepaint = true;
+                }
 
                 // Main HUD: visible if (crop/empty) OR (saved ShowHud is active AND cursor is inside window)
                 const bool keepHud = buttonPress_.Active() && hudAlpha_ > 0.25f;
@@ -3245,7 +3234,7 @@ private:
                 // Stop the timer as soon as everything has settled -> zero wakeups while idle
                 bool settled = std::fabs(hudAlpha_ - targetHud) <= 0.01f &&
                                std::fabs(winBtnsAlpha_ - targetWinBtns) <= 0.01f &&
-                               toastAlpha_ <= 0.0f && !zoomAnimActive_;
+                               toastAlpha_ <= 0.0f && !zoomAnimActive_ && !photoStrip_.Moving();
                 if (settled) {
                     KillTimer(hwnd_, TIMER_HUD_FADE);
                     animTimerOn_ = false;
@@ -3283,6 +3272,7 @@ private:
         }
 
         case WM_MOUSEMOVE: {
+            if (VideoActive()) video_->PointerActivity({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
             mouseX_ = GET_X_LPARAM(lp) * 96.0f / dpi_;
             mouseY_ = GET_Y_LPARAM(lp) * 96.0f / dpi_;
             bool wasOutside = !mouseInsideWindow_;
@@ -3600,6 +3590,8 @@ private:
     FullResLoader fullRes_;
     std::unique_ptr<pachiri_video::VideoMode> video_; // created the first time a video is opened
     enum class StripContext { Opened, Photo, Video };
+    std::wstring pendingRecycle_;
+    ViewerBar::Motion photoStrip_;
     StripContext stripContext_ = StripContext::Opened; // what was on screen before the current file
     bool videoStrip_ = false;                          // thumbnail strip under videos
     bool fullResRequested_ = false;

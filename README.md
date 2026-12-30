@@ -13,8 +13,19 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.1.2** todos los botones y las miniaturas siguen el gesto de los controles de ventana de
-la versión 0.1.1. Suelta el ratón sobre el mismo elemento para activarlo. Para cancelar, suelta fuera
+En **0.2.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
+los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
+
+Pulsa **B** o el botón de miniaturas para abrir o cerrar la tira. Se desliza durante 180 ms en
+ambos sentidos y frena al final. Al invertir la dirección parte de su posición actual.
+Mientras se reproduce un vídeo, tras tres segundos sin actividad queda solo la línea de progreso
+al pie de la ventana. Baja en 180 ms y sube en 150 ms al mover el ratón o pausar.
+La imagen del vídeo conserva su tamaño durante el movimiento de los controles.
+Al silenciar se conserva el nivel de volumen en gris. El selector y el teclado ofrecen
+0,5×, 1×, 1,25×, 1,5× y 2×.
+
+Suelta el ratón sobre el mismo elemento para activarlo. Para cancelar, suelta fuera
 o pulsa **Esc** mientras lo mantienes pulsado. Las barras de reproducción y volumen aplican un
 clic al soltar y responden en tiempo real al arrastrar.
 
@@ -99,7 +110,9 @@ En ventanas ocultas comprueba los botones de ventana, bienvenida, foto, vídeo, 
 y miniaturas al 100, 125, 150 y 200 % de escala. Verifica qué orden se enviaría al soltar, sin abrir
 diálogos ni modificar archivos. Prueba la cancelación al soltar fuera, cambiar de botón, perder la
 captura, pulsar Esc o desactivar la ventana. Con el MP4 comprueba también reproducción, silencio,
-volumen y desplazamiento por la línea de tiempo.
+volumen, las cinco velocidades y desplazamiento por la línea de tiempo. También se comprueban
+el centrado común de la barra, la desaceleración de las miniaturas, la inversión de la animación,
+la ocultación con el puntero quieto y la posición de la línea en las capas de Direct2D.
 Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.
 La prueba de registro deja fuera los accesos del menú Inicio y la elección del visor predeterminado.
 

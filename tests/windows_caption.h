@@ -126,6 +126,8 @@ struct CaptionTests {
         app.settings_.showInfo = false;
         app.settings_.showThumbnails = true;
         app.hudAlpha_ = 1;
+        player.hudAlpha_ = 1;
+        player.hudMotion_.Reset(1);
         player.tracks_ = {{1, "audio"}, {2, "audio"}};
         for (int dpi : {96, 120, 144, 192}) {
             app.dpi_ = player.dpi_ = (float)dpi;
@@ -134,8 +136,11 @@ struct CaptionTests {
             MoveWindow(player.bottomWnd_, 0, h - bar, w, bar, FALSE);
             Photo(app);
             Video(player);
+            Alignment(app,player);
             std::cout << "OK: photo, crop, thumbnails and video controls at " << dpi << " dpi\n";
         }
+        MotionChecks();
+        Overlay(app,player);
         Playback(player, clip);
         app.video_.reset();
         DestroyWindow(root);
@@ -229,11 +234,123 @@ struct CaptionTests {
         std::vector<Player::Item> actions;
         p.testCommands_ = &actions;
         for (auto id : {Player::ItemPrev, Player::ItemPlay, Player::ItemNext, Player::ItemVolume, Player::ItemSubs,
-                        Player::ItemAudio, Player::ItemSpeed, Player::ItemFullscreen, Player::ItemThumbs}) {
+                        Player::ItemAudio, Player::ItemSpeed, Player::ItemFullscreen, Player::ItemThumbs, Player::ItemDelete}) {
             const auto other = id == Player::ItemPlay ? Player::ItemVolume : Player::ItemPlay;
             Gesture(p.bottomWnd_, Control(p, id), Control(p, other), id, actions);
         }
+        p.speedMenu_ = true;
+        for (auto id : {Player::ItemRate0,Player::ItemRate1,Player::ItemRate2,Player::ItemRate3,Player::ItemRate4})
+            Gesture(p.bottomWnd_,Control(p,id),Control(p,Player::ItemPlay),id,actions);
+        p.speedMenu_ = false;
         p.testCommands_ = nullptr;
+    }
+
+    static void Alignment(PachiriApp& app, Player& p) {
+        for (auto [act,id] : {std::pair{ToolAction::Prev, Player::ItemPrev}, {ToolAction::Next, Player::ItemNext},
+                {ToolAction::InfoToggle, Player::ItemSpeed}, {ToolAction::ThumbsToggle, Player::ItemThumbs},
+                {ToolAction::Fullscreen, Player::ItemFullscreen}, {ToolAction::Delete, Player::ItemDelete}}) {
+            auto b = std::find_if(app.buttons_.begin(),app.buttons_.end(),[&](const UiButton& v){return v.action==act;});
+            check(b!=app.buttons_.end(), "missing common photo control");
+            auto fromPhoto = Center(b->rect,p.dpi_), fromVideo = Control(p,id);
+            check(GET_X_LPARAM(fromPhoto)==GET_X_LPARAM(fromVideo), "horizontal alignment");
+            const int baseline = p.Px(540-STRIP_HEIGHT)-p.Px(p.kBotH);
+            check(std::abs(GET_Y_LPARAM(fromPhoto)-baseline-GET_Y_LPARAM(fromVideo))<=1, "vertical alignment");
+        }
+        check(app.toolbarRect_.bottom-app.toolbarRect_.top==38, "compact toolbar");
+        for (int w : {320,480,520,600,900}) {
+            ViewerBar::Layout l((float)w,300);
+            check(l.box.left>=0 && l.box.right<=w && l.Middle(431).right <= l.box.right, "narrow bar fits");
+        }
+    }
+
+    static void MotionChecks() {
+        for (float end : {0.f,1.f}) {
+            ViewerBar::Motion m;
+            m.Reset(1-end);
+            m.Aim(end,1000);
+            float previousStep = 1.f;
+            for (int i=1;i<=12;++i) {
+                const float before = m.value;
+                m.Tick(1000+i*15);
+                const float step = std::abs(m.value-before);
+                check(step>0 && step<previousStep && m.value>=0 && m.value<=1, "strip deceleration without overshoot");
+                previousStep = step;
+            }
+            check(!m.Moving() && m.value==end, "strip settles in 180ms");
+            m.Aim(1-end,1200);
+            m.Tick(1260);
+            float halfway = m.value;
+            m.Aim(end,1260);
+            check(m.value==halfway && halfway>0 && halfway<1, "reversal continuity");
+            m.Tick(1440);
+            check(m.value==end, "reversal completes");
+        }
+        std::cout << "OK: thumbnail ease-out in both directions, 180ms and reversal\n";
+    }
+
+    static void Overlay(PachiriApp& app, Player& p) {
+        p.DestroyWindows();
+        check(p.CreateDeviceIndependent(),"create Direct2D resources");
+        check(p.CreateWindows(),"create native overlays");
+        app.videoStrip_=true;
+        p.loaded_=p.paused_=true;
+        p.duration_=13; p.timePos_=4;
+        p.hudMotion_.Reset(1); p.hudAlpha_=1;
+        p.ContinueStrip(1);
+        p.Layout();
+        check(p.StripPixels()==p.Px(STRIP_HEIGHT), "strip shown");
+        check(p.timeline_.bits && p.bottom_.bits, "render controls and seek line");
+        for (float a : {.1f,.35f,.7f,1.f}) {
+            p.hudAlpha_=a;
+            p.DrawBottom();
+            const auto bar=p.Bar();
+            const int edge=p.VideoAreaHeight()-p.Px(p.kBotH)+p.Px(bar.box.top);
+            const int endOfLine=edge-p.lastRailY_;
+            const auto pixels=static_cast<const unsigned*>(p.timeline_.bits);
+            const int x=p.timeline_.w/4;
+            check(endOfLine>0 && endOfLine<=p.timeline_.h && pixels[(endOfLine-1)*p.timeline_.w+x]==0xff9cdafa,
+                  "line attached to moving top edge");
+            check(endOfLine==p.timeline_.h || pixels[endOfLine*p.timeline_.w+x]==0,
+                  "line stays above the icons");
+        }
+        RECT before{},after{};
+        GetClientRect(p.hostWnd_,&before);
+        auto hidden = [&]() {
+            p.lastActivity_=GetTickCount64()-3100;
+            p.hoverPart_=Player::Part::Bottom;
+            check(!p.HudWanted(),"stationary cursor does not prevent hiding");
+            p.OnAnimTimer();
+            p.stripMotion_.start-=181;
+            p.hudMotion_.start-=181;
+            p.OnAnimTimer();
+            check(!p.StripPixels() && p.hudAlpha_==0, "controls and thumbnails hidden");
+            auto& line=p.timeline_;
+            const auto pixels=static_cast<const unsigned*>(line.bits);
+            check(p.lastRailY_+line.h==before.bottom && pixels[(line.h-1)*line.w+5]==0xff9cdafa,
+                  "progress flush with bottom edge");
+        };
+        p.paused_=false;
+        p.lastMouse_={20,30};
+        hidden();
+        GetClientRect(p.hostWnd_,&after);
+        check(EqualRect(&before,&after), "video size stable");
+        check(!p.PointerActivity({20,30}) && !p.HudWanted(), "synthetic move ignored");
+        check(p.PointerActivity({20,34}) && p.HudWanted(), "movement wakes controls");
+        p.OnAnimTimer();
+        check(p.stripMotion_.duration==180 && p.hudMotion_.duration==150,"separate reveal timings");
+        p.stripMotion_.start-=181;
+        p.hudMotion_.start-=181;
+        p.OnAnimTimer();
+        check(p.StripPixels()==p.Px(STRIP_HEIGHT) && p.hudAlpha_==1, "controls back");
+        p.Sample(4,1000);
+        check(p.DisplayTime(1017)>4 && p.DisplayTime(1017)<p.DisplayTime(1033) && p.DisplayTime(1600)<4.23, "smooth and bounded clock");
+        app.videoStrip_=false;
+        hidden();
+        p.paused_=true;
+        check(p.HudWanted(), "pause keeps controls");
+        p.ResetFileState();
+        p.lastActivity_=GetTickCount64();
+        std::cout << "OK: native Direct2D overlays, idle, bottom line with/without strip, no bounce\n";
     }
 
     static void Playback(Player& p, const fs::path& clip) {
@@ -252,6 +369,9 @@ struct CaptionTests {
         }
         check(p.loaded_, "open test clip paused");
         p.duration_ = 1.0;
+        p.paused_=true;
+        p.hudAlpha_=1;
+        p.hudMotion_.Reset(1);
         auto get = reinterpret_cast<decltype(&mpv_get_property)>(GetProcAddress(api.dll, "mpv_get_property"));
         auto paused = [&]() {
             int value = 0;
@@ -260,6 +380,21 @@ struct CaptionTests {
         };
         auto down = [&](Player::Item id) { SendMessageW(p.bottomWnd_, WM_LBUTTONDOWN, MK_LBUTTON, Control(p, id)); };
         auto up = [&](Player::Item id) { SendMessageW(p.bottomWnd_, WM_LBUTTONUP, 0, Control(p, id)); };
+        int index=0;
+        for (double rate : {.5,1.,1.25,1.5,2.}) {
+            down(Player::ItemSpeed); up(Player::ItemSpeed);
+            check(p.speedMenu_,"open speed selector");
+            auto id=Player::Item(Player::ItemRate0+index++);
+            down(id); up(id);
+            double actual=0;
+            check(!p.speedMenu_ && get && get(p.mpv_,"speed",MPV_FORMAT_DOUBLE,&actual)>=0 && actual==rate,"apply playback speed");
+        }
+        p.StepSpeed(1);
+        check(p.speed_==2, "speed upper bound");
+        p.StepSpeed(-1);
+        check(p.speed_==1.5,"keyboard shares presets");
+        p.SetSpeed(1);
+        std::cout << "OK: five playback rates and keyboard steps\n";
         down(Player::ItemPlay);
         check(paused(), "stay paused on down");
         up(Player::ItemVolume);

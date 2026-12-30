@@ -25,9 +25,11 @@ try {
     $mp4 = Join-Path $scratch '02 sample.mp4'
     Copy-Item -LiteralPath (Join-Path $build 'libmpv-2.dll') -Destination $scratch
     Copy-Item -LiteralPath (Join-Path $build 'vulkan') -Destination $scratch -Recurse
+    # Use the release manifest for layered child windows and the same per-monitor DPI handling.
     $argsCpp = @('-std=c++20', '-O1', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-municode',
                  '-fms-extensions', '-static', '-I', (Join-Path $work 'deps\mpv\include'),
-                 (Join-Path $PSScriptRoot 'windows_smoke.cpp'), '-lwindowscodecs', '-lole32',
+                 (Join-Path $PSScriptRoot 'windows_smoke.cpp'), (Join-Path $build 'ZenithView.res'),
+                 '-lwindowscodecs', '-lole32',
                  '-lshell32', '-lshlwapi', '-luuid', '-ladvapi32', '-ld2d1', '-ldwrite', '-ldwmapi',
                  '-lcomdlg32', '-loleaut32', '-luser32', '-lgdi32', '-lpropsys', '-lcomctl32', '-o', $exe)
     & $cxx @argsCpp
