@@ -45,6 +45,7 @@
 #include "update_panel.h"
 #include "welcome.h"
 #include "image_loader.h"
+#include "photo_folders.h"
 #include "image_props.h"
 #include "thumb_worker.h"
 #include "prefetcher.h"
@@ -74,7 +75,6 @@
 constexpr UINT WM_APP_FOLDER_READY = WM_APP + 102;
 constexpr UINT WM_APP_FULLRES_READY = WM_APP + 103;
 constexpr UINT WM_APP_VIDEO_NAV = WM_APP + 104;     // wParam: +1 / -1 (posted by the video controls)
-constexpr UINT WM_APP_VIDEO_RECYCLE = WM_APP + 107;
 constexpr UINT WM_APP_SETUP_DONE = WM_APP + 105;    // wParam: 1 = installed, 0 = failed (see StartSetup)
 constexpr UINT WM_APP_SETUP_LAUNCHED = WM_APP + 106; // wParam: 1 = the installed copy is already opening
 
@@ -178,7 +178,7 @@ enum class ToolAction {
     CheckerToggle,
     InfoToggle,
     Fullscreen,
-    Delete,
+    MoreOptions,
     OpenFile,
     // Welcome screen of a copy that is not installed, or has just been
     SetupInstall,
@@ -224,6 +224,8 @@ enum class CropHandle {
 constexpr UINT_PTR TIMER_ANIM_GIF = 1;
 constexpr UINT_PTR TIMER_HUD_FADE = 2;
 constexpr UINT_PTR TIMER_WELCOME = 3;
+constexpr UINT_PTR TIMER_PHOTO_SEARCH = 4;
+constexpr UINT_PTR TIMER_AUDIO_FADE = 5;
 
 constexpr float TOPBAR_HEIGHT = 36.0f;
 constexpr float WINBTN_W      = 44.0f;
@@ -262,7 +264,7 @@ public:
         LoadedImage parallelDecoded;
         bool parallelOk = false;
         std::thread parallelDecodeThread;
-        if (!cleanInit.empty() && !isInitDir && !IsVideoFile(cleanInit)) {
+        if (!cleanInit.empty() && !isInitDir && !UsesPlayer(cleanInit)) {
             parallelDecodeThread = std::thread([&]() {
                 HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                 ComPtr<IWICImagingFactory> wic;
@@ -341,16 +343,23 @@ public:
         ApplyFramelessDwm();
 
         // Force WM_NCCALCSIZE before initial render so viewport dimensions are exact
-        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
-            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        const auto minimum=ViewerBar::MinimumWindow((UINT)dpi_);
+        SetWindowPos(hwnd_, nullptr, 0, 0, (std::max)(w,int(minimum.cx)), (std::max)(h,int(minimum.cy)),
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 
-        if (parallelDecodeThread.joinable()) parallelDecodeThread.join();
+        if (parallelDecodeThread.joinable()) {
+            // Direct2D belongs to this thread. Prepare the window surface while
+            // WIC is still decoding into its own buffer, then upload only once.
+            EnsureDeviceResources();
+            parallelDecodeThread.join();
+        }
 
         if (!cleanInit.empty()) {
             if (!isInitDir && parallelOk) {
                 folderFiles_.push_back(cleanInit);
                 currentIndex_ = 0;
                 image_ = std::move(parallelDecoded);
+                if (rt_) UploadCurrentImageBitmaps();
                 ResetViewFit();
                 UpdateWindowTitle();
                 if (image_.isAnimated && !image_.frames.empty()) {
@@ -358,7 +367,7 @@ public:
                 }
             } else {
                 EnsureWicFactory();
-                OpenPathFast(cleanInit, true, startAt, paused);
+                OpenPathFast(cleanInit, !rt_, startAt, paused);
             }
         } else {
             hudAlpha_ = 1.0f;
@@ -404,7 +413,7 @@ public:
         }
 
         if (justInstalled) Updates::Show(hwnd_,Updates::State::Installed);
-        Updates::OnStartup(hwnd_);
+        updatePanel_.OnStartup(hwnd_);
         KickAnim();
         return true;
     }
@@ -421,6 +430,7 @@ public:
     }
 
     ~PachiriApp() {
+        ClearPhotoFolders();
         updatePanel_.Close();
         StopFrameClock();
         if (setupThread_.joinable()) setupThread_.join(); // closed while installing: let it finish
@@ -514,7 +524,7 @@ private:
     }
 
     void RememberWindow() {
-        if (!fullscreen_) {
+        if (!fullscreen_ && !mini_.active) {
             WINDOWPLACEMENT wpInfo{ sizeof(wpInfo) };
             if (GetWindowPlacement(hwnd_, &wpInfo)) {
                 settings_.maximized = (wpInfo.showCmd == SW_SHOWMAXIMIZED);
@@ -557,6 +567,12 @@ private:
     void OnFullResReady() {
         LoadedImage full;
         int r = fullRes_.Take(image_.path, full);
+        if (devicePending_ && r) {
+            devicePending_=false;
+            const auto path=image_.path;
+            PresentPhoto(path,std::move(full),r==1,false,false);
+            return;
+        }
         if (r == -1) {
             ShowToast(full.error.empty() ? L"No se pudo cargar a resolución completa" : full.error);
             return;
@@ -576,9 +592,7 @@ private:
         DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &cornerPref, sizeof(cornerPref));
         COLORREF borderColor = RGB(44, 44, 44); // Neutral #2C2C2C
         DwmSetWindowAttribute(hwnd_, DWMWA_BORDER_COLOR, &borderColor, sizeof(borderColor));
-        // Extending 1px top frame keeps native Windows 11 drop shadow & rounded corners without a title bar
-        MARGINS margins{ 0, 0, 1, 0 };
-        DwmExtendFrameIntoClientArea(hwnd_, &margins);
+        AudioMini::Window::Frame(hwnd_,mini_.active);
     }
 
     bool EnsureWicFactory() {
@@ -929,6 +943,119 @@ private:
         outRect = D2D1::RectF(cx - sw * 0.5f, cy - sh * 0.5f, cx + sw * 0.5f, cy + sh * 0.5f);
     }
 
+    void StopPhotoSearch() {
+        advanceWhenReady_=false;
+        if (!photoSearch_) return;
+        KillTimer(hwnd_,TIMER_PHOTO_SEARCH);
+        photoSearch_->Stop();
+        photoSearch_.reset();
+        pendingPhotoRoot_.clear();
+    }
+
+    void ClearPhotoFolders() {
+        StopPhotoSearch();
+        photoRoot_.clear();
+        DevicePhotos::Clear();
+    }
+
+    void ExitPhotoFolders() {
+        if (photoRoot_.empty()) return;
+        const auto current=image_.path;
+        ClearPhotoFolders();
+        if (!current.empty() && !DevicePhotos::IsDevice(current)) {
+            // Keep the photo, zoom and undo state. Only the list changes.
+            folderFiles_={current};
+            currentIndex_=0;
+            SetupThumbnailsForFolder();
+            StartAsyncFolderScan(current);
+        } else {
+            folderFiles_.clear();
+            currentIndex_=0;
+            SetupThumbnailsForFolder();
+            LoadCurrentIndex();
+        }
+        InvalidateRect(hwnd_,nullptr,FALSE);
+    }
+
+    void StartPhotoSearch(PhotoFolders::Entry root) {
+        StopPhotoSearch();
+        pendingPhotoRoot_=root.name;
+        photoSearch_=PhotoFolders::Search::Start(std::move(root));
+        if (!photoSearch_ || !SetTimer(hwnd_,TIMER_PHOTO_SEARCH,75,nullptr)) {
+            StopPhotoSearch();
+            ShowToast(L"No se pudo iniciar la búsqueda de fotos");
+            return;
+        }
+        ShowToast(L"Buscando fotos en subcarpetas…  ·  Esc para cancelar");
+    }
+
+    void FolderCommand(UINT id) {
+        if (id==MediaMenu::StopSearch) {
+            StopPhotoSearch();
+            ShowToast(L"Búsqueda cancelada");
+            return;
+        }
+        if (id==MediaMenu::ExitFolders) { ExitPhotoFolders(); return; }
+        if (id!=MediaMenu::PhotoFolders) return;
+        PhotoFolders::Entry root;
+        auto initial=photoRoot_.empty() ? std::filesystem::path(image_.path).parent_path().wstring() : photoRoot_;
+        if (DevicePhotos::IsDevice(image_.path)) initial.clear();
+        const auto hr=PhotoFolders::Pick(hwnd_,initial,root);
+        if (hr==HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+        if (FAILED(hr)) { ShowToast(L"No se pudo abrir la carpeta seleccionada"); return; }
+        StartPhotoSearch(std::move(root));
+    }
+
+    void PollPhotoSearch() {
+        // A modal picker, context menu or drag may own the current selection.
+        if (!photoSearch_ || !IsWindowEnabled(hwnd_) || GetCapture() || photoMenuOpen_ ||
+            cropMode_ || updatePanel_.Active() || (VideoActive() && video_->MenuOpen())) return;
+        auto batch=photoSearch_->Take();
+        const bool first=!pendingPhotoRoot_.empty();
+        if (!batch.photos.empty()) {
+            if (first) {
+                ++folderScanGen_;
+                photoRoot_=std::exchange(pendingPhotoRoot_,{});
+                prefetcher_.Clear();
+                DevicePhotos::Clear();
+                folderFiles_.clear();
+                navDir_=0;
+                currentIndex_=0;
+            }
+            const auto prior=folderFiles_.size();
+            for (auto& photo:batch.photos) {
+                if (photo.id) folderFiles_.push_back(DevicePhotos::Register(std::move(photo.name),std::move(photo.id)));
+                else folderFiles_.push_back(std::move(photo.name));
+            }
+            if (first || !prior) {
+                SetupThumbnailsForFolder();
+                if (!VideoActive()) AnimateStrip(settings_.showThumbnails && folderFiles_.size()>1);
+                LoadCurrentIndex();
+            } else {
+                thumbWorker_.AppendPhotos(folderFiles_,prior);
+                if (prior==1 && settings_.showThumbnails) AnimateStrip(true);
+                if (advanceWhenReady_ && currentIndex_+1==prior) Navigate(1);
+                else if (prior<=(size_t)(GetClientDips().width/THUMB_STEP)+12 || currentIndex_+12>=prior) {
+                    CenterThumbStripOnCurrent();
+                    RequestVisibleThumbnails();
+                }
+            }
+            InvalidateRect(hwnd_,nullptr,FALSE);
+        }
+        if (!batch.done) return;
+        const bool empty=!pendingPhotoRoot_.empty() || folderFiles_.empty();
+        StopPhotoSearch();
+        if (folderFiles_.empty()) photoRoot_.clear();
+        if (empty) {
+            ShowToast(batch.skipped ? L"No se pudo acceder a las fotos de esta ubicación"
+                                    : L"No se encontraron fotos en la carpeta ni en sus subcarpetas");
+        } else {
+            std::wstring count=std::to_wstring(folderFiles_.size())+(folderFiles_.size()==1 ? L" foto" : L" fotos");
+            if (batch.skipped) count+=L"  ·  Algunas ubicaciones no se pudieron leer";
+            ShowToast(count);
+        }
+    }
+
     // Fast non-blocking open: loads target image immediately, scans sibling folder files asynchronously!
     void OpenPathFast(const std::wstring& path, bool deferGpuUpload = false, double startAt=0.0, bool paused=false) {
         navDir_ = 0; // no prefetching until the user actually browses
@@ -945,6 +1072,7 @@ private:
                 ShowToast(L"No se encontraron imágenes en esta carpeta");
                 return;
             }
+            ClearPhotoFolders();
             folderFiles_ = std::move(files);
             currentIndex_ = 0;
             SetupThumbnailsForFolder();
@@ -953,6 +1081,7 @@ private:
         }
 
         // Put only this file first so decode + first render happens with ZERO folder scan latency!
+        ClearPhotoFolders();
         folderFiles_.clear();
         folderFiles_.push_back(cleanPath);
         currentIndex_ = 0;
@@ -1015,6 +1144,10 @@ private:
     }
 
     void SetupThumbnailsForFolder() {
+        if(!folderFiles_.empty()&&IsAudioFile(folderFiles_.front())){
+            audioQueue_.Reset(folderFiles_.size(),currentIndex_);
+            if(VideoActive()&&video_->IsAudio())video_->RevealTrack();
+        }
         ClearThumbCache();
         thumbScrollX_ = 0.0f;
         thumbWorker_.ResetFolder(folderFiles_);
@@ -1023,6 +1156,9 @@ private:
     }
 
     void LoadCurrentIndex(bool deferGpuUpload = false,double startAt=0.0,bool paused=false) {
+        if (mini_.active && (currentIndex_>=folderFiles_.size() || !IsAudioFile(folderFiles_[currentIndex_])))
+            ToggleCompact();
+        advanceWhenReady_=false;
         CancelPercentZoom();
         zoomAnimActive_=false;
         photoUndo_.Clear();
@@ -1033,6 +1169,7 @@ private:
         flipH_ = false;
         currentFrame_ = 0;
         fullResRequested_ = false;
+        devicePending_=false;
         fullRes_.Cancel();
         loadFailed_ = false;
         loadErrorText_.clear();
@@ -1047,11 +1184,33 @@ private:
         }
 
         const std::wstring filePath = folderFiles_[currentIndex_];
-        if (IsVideoFile(filePath)) {
+        if (UsesPlayer(filePath)) {
+            if(IsAudioFile(filePath)){
+                if(audioQueue_.count!=folderFiles_.size()||!VideoActive()||!video_->IsAudio())
+                    audioQueue_.Reset(folderFiles_.size(),currentIndex_);
+                else audioQueue_.Pick(currentIndex_);
+            }
             LoadVideoCurrent(filePath,startAt,paused);
             return;
         }
         const bool fromVideo=VideoActive();
+        if (DevicePhotos::IsDevice(filePath)) {
+            // The phone may be locked or slow. Reuse the background decoder,
+            // which keeps only the latest request and drops obsolete results.
+            if (fromVideo) LeaveVideoForPhoto();
+            image_=LoadedImage{};
+            image_.path=filePath;
+            frameBitmaps_.clear();
+            infoSections_.clear();
+            devicePending_=true;
+            fullRes_.Request(filePath);
+            SyncThumbWorker();
+            CenterThumbStripOnCurrent();
+            RequestVisibleThumbnails();
+            UpdateWindowTitle();
+            InvalidateRect(hwnd_,nullptr,FALSE);
+            return;
+        }
         const LoadOptions opts = DisplayLoadOptions();
         LoadedImage loaded;
         // Use the background-prefetched decode if available (instant navigation)
@@ -1061,14 +1220,20 @@ private:
             ok = wicFactory_ && LoadImageFile(wicFactory_.Get(), filePath, loaded, opts);
         }
 
+        PresentPhoto(filePath,std::move(loaded),ok,fromVideo,deferGpuUpload);
+    }
+
+    void LeaveVideoForPhoto() {
+        const float shown=video_->StripPixels()*96.f/dpi_/STRIP_HEIGHT;
+        CloseVideo();
+        photoStrip_.Reset(std::clamp(shown,0.f,1.f));
+        AnimateStrip(settings_.showThumbnails && folderFiles_.size()>1);
+        if (settings_.showHud) hudAlpha_=winBtnsAlpha_=1.f;
+    }
+
+    void PresentPhoto(const std::wstring& filePath,LoadedImage&& loaded,bool ok,bool fromVideo,bool deferGpuUpload) {
         // Keep the previous controls on screen through the photo decode.
-        if (fromVideo) {
-            const float shown=video_->StripPixels()*96.f/dpi_/STRIP_HEIGHT;
-            CloseVideo();
-            photoStrip_.Reset(std::clamp(shown,0.f,1.f));
-            AnimateStrip(settings_.showThumbnails && folderFiles_.size()>1);
-            if (settings_.showHud) hudAlpha_=winBtnsAlpha_=1.f;
-        }
+        if (fromVideo) LeaveVideoForPhoto();
         SyncThumbWorker();
 
         if (ok) {
@@ -1089,7 +1254,7 @@ private:
             infoSections_.clear();
         }
 
-        PrefetchNextPhoto(opts);
+        if (!DevicePhotos::IsDevice(filePath)) PrefetchNextPhoto(DisplayLoadOptions());
         ResetViewFit();
         UpdateWindowTitle();
 
@@ -1112,10 +1277,57 @@ private:
         if (navDir_ == 0 || folderFiles_.size() <= 1) return;
         size_t n = folderFiles_.size();
         size_t nextIdx = (currentIndex_ + n + (size_t)(navDir_ > 0 ? 1 : n - 1)) % n;
-        if (!IsVideoFile(folderFiles_[nextIdx])) prefetcher_.Request(folderFiles_[nextIdx], opts);
+        if (!UsesPlayer(folderFiles_[nextIdx])) prefetcher_.Request(folderFiles_[nextIdx], opts);
     }
 
     bool VideoActive() const { return video_ && video_->IsActive(); }
+
+    // Hide the intermediate restore/resize geometry, including the normal
+    // window Windows creates temporarily when leaving maximized mode.
+    void FinishPlayerFade() {
+        KillTimer(hwnd_,TIMER_AUDIO_FADE);
+        if(!playerFade_)return;
+        playerFade_=false;
+        SetLayeredWindowAttributes(hwnd_,0,255,LWA_ALPHA);
+        SetWindowLongPtrW(hwnd_,GWL_EXSTYLE,GetWindowLongPtrW(hwnd_,GWL_EXSTYLE)&~WS_EX_LAYERED);
+        if(mini_.active)AudioMini::Window::Frame(hwnd_,true);
+        BOOL disabled=FALSE;
+        DwmSetWindowAttribute(hwnd_,DWMWA_TRANSITIONS_FORCEDISABLED,&disabled,sizeof(disabled));
+        RedrawWindow(hwnd_,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+    }
+
+    void ToggleCompact() {
+        if (!mini_.active && (!VideoActive() || !video_->IsAudio())) return;
+        if (video_) video_->CancelButtonPress();
+        const auto ex=GetWindowLongPtrW(hwnd_,GWL_EXSTYLE);
+        if(IsWindowVisible(hwnd_)&&(playerFade_||!(ex&WS_EX_LAYERED))){
+            if(!playerFade_)SetWindowLongPtrW(hwnd_,GWL_EXSTYLE,ex|WS_EX_LAYERED);
+            playerFade_=true;
+            BOOL disabled=TRUE;
+            DwmSetWindowAttribute(hwnd_,DWMWA_TRANSITIONS_FORCEDISABLED,&disabled,sizeof(disabled));
+            if(!SetLayeredWindowAttributes(hwnd_,0,0,LWA_ALPHA))FinishPlayerFade();
+        }
+        if (mini_.active) {
+            mini_.Leave(hwnd_);
+        } else {
+            if (fullscreen_) ToggleFullscreen();
+            RememberWindow();
+            AppSettings latest;
+            latest.Load();
+            if (!mini_.Enter(hwnd_,(UINT)dpi_,latest.miniPosition)) {
+                FinishPlayerFade();
+                ShowToast(L"No se pudo compactar la ventana");
+                return;
+            }
+        }
+        if (VideoActive()) video_->Layout();
+        InvalidateRect(hwnd_,nullptr,FALSE);
+        if(playerFade_){
+            RedrawWindow(hwnd_,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+            fadeStart_=ViewerBar::Milliseconds();
+            if(!SetTimer(hwnd_,TIMER_AUDIO_FADE,10,nullptr))FinishPlayerFade();
+        }
+    }
 
     void CloseVideo() {
         if (video_ && video_->IsActive()) {
@@ -1131,8 +1343,20 @@ private:
         pachiri_video::VideoMode::Host h;
         h.accent=&accent_;
         h.chooseAccent=[this](UINT cmd) { ChangeAccent(cmd); };
+        h.findingPhotos=[this] { return !!photoSearch_; };
+        h.photoFolders=[this](UINT cmd) { FolderCommand(cmd); };
         // Navigation and closing are posted: they may destroy the very control that was clicked
         h.navigate = [this](int d) { PostMessageW(hwnd_, WM_APP_VIDEO_NAV, (WPARAM)(d > 0 ? 1 : 0), 0); };
+        h.audioFiles=&folderFiles_;
+        h.audioQueue=&audioQueue_;
+        h.audioEvent=[this](WPARAM action,LPARAM value){PostMessageW(hwnd_,WM_APP_VIDEO_NAV,action,value);};
+        h.reorder=[this](size_t from,size_t to){
+            if(from>=folderFiles_.size()||to>=folderFiles_.size()||from==to)return;
+            auto path=std::move(folderFiles_[from]);folderFiles_.erase(folderFiles_.begin()+from);
+            folderFiles_.insert(folderFiles_.begin()+to,std::move(path));
+            audioQueue_.Reorder(from,to);currentIndex_=audioQueue_.current;
+            UpdateWindowTitle();video_->RefreshHeader();
+        };
         h.fileCount = [this]() { return (int)folderFiles_.size(); };
         h.indexText = [this]() {
             return folderFiles_.size() > 1
@@ -1162,11 +1386,13 @@ private:
             PaintThumbnails(canvas,ink,size,size.height,parentY);
             hoverKey_=ComputeHoverKey();
         };
-        h.thumbnailsOn = [this]() { return StripOn(); };
+        h.thumbnailsOn = [this]() { return VideoActive() && video_->IsAudio()? video_->ListVisible():StripOn(); };
         h.toggleThumbnails = [this]() { ToggleThumbnails(); };
-        h.recycle = [this]() {
-            pendingRecycle_ = video_->Path();
-            PostMessageW(hwnd_, WM_APP_VIDEO_RECYCLE, 0, 0);
+        h.mini = &mini_;
+        h.toggleCompact = [this]() { ToggleCompact(); };
+        h.rememberMini = [this]() {
+            settings_.miniPosition=mini_.position;
+            if (!settings_.Save(false,true)) ShowToast(L"No se pudo guardar la posición");
         };
         h.thumbnailPressed = [this]() { return buttonPress_.Active(); };
         h.copyVideo = [this]() { CopyVideoToClipboard(); };
@@ -1202,19 +1428,21 @@ private:
 
     // The video overlay handles its own buttons, but shares the main window's resize borders.
     int FrameHitTest(POINT pt, bool videoOverlay = false) const {
+        if (mini_.active) return HTCLIENT;
         RECT rc{};
         GetClientRect(hwnd_, &rc);
         int w = rc.right - rc.left;
         int h = rc.bottom - rc.top;
         if (fullscreen_ && videoOverlay) return HTCLIENT;
         if (!fullscreen_ && !IsZoomed(hwnd_)) {
-            int border = (int)(6.0f * dpi_ / 96.0f);
+            const int border=MulDiv(6,(int)dpi_,96);
+            const int corner=MulDiv(12,(int)dpi_,96);
             bool left = pt.x < border, right = pt.x >= w - border;
             bool top = pt.y < border, bottom = pt.y >= h - border;
-            if (top && left)     return HTTOPLEFT;
-            if (top && right)    return HTTOPRIGHT;
-            if (bottom && left)  return HTBOTTOMLEFT;
-            if (bottom && right) return HTBOTTOMRIGHT;
+            if (pt.y<corner && pt.x<corner)      return HTTOPLEFT;
+            if (pt.y<corner && pt.x>=w-corner)   return HTTOPRIGHT;
+            if (pt.y>=h-corner && pt.x<corner)   return HTBOTTOMLEFT;
+            if (pt.y>=h-corner && pt.x>=w-corner) return HTBOTTOMRIGHT;
             if (left)            return HTLEFT;
             if (right)           return HTRIGHT;
             if (top)             return HTTOP;
@@ -1232,6 +1460,7 @@ private:
     }
 
     void LoadVideoCurrent(const std::wstring& filePath, double startAt = 0.0, bool paused = false) {
+        if (mini_.active && !IsAudioFile(filePath)) ToggleCompact();
         const bool fromPhoto = !VideoActive() && !image_.frames.empty();
         StopFrameClock();
         image_ = LoadedImage{};
@@ -1245,9 +1474,10 @@ private:
         if (fromPhoto) video_->ContinueStrip(GetViewportBottomMargin() / STRIP_HEIGHT);
         std::wstring err;
         if (!video_->Open(hwnd_, filePath, dpi_, settings_.videoVolume, settings_.videoMuted, err, startAt, paused)) {
+            if (mini_.active) ToggleCompact();
             video_->Close();
             loadFailed_ = true;
-            loadErrorText_ = err.empty() ? L"No se pudo abrir el vídeo" : err;
+            loadErrorText_ = err.empty() ? L"No se pudo abrir el archivo" : err;
         }
         SyncThumbWorker();
         PrefetchNextPhoto(DisplayLoadOptions());
@@ -1361,7 +1591,7 @@ private:
         std::error_code error;
         const auto path=std::filesystem::absolute(video_->Path(),error);
         if (error || !std::filesystem::is_regular_file(path,error)) {
-            ShowToast(L"El archivo de vídeo no está disponible");
+            ShowToast(L"El archivo no está disponible");
             return;
         }
         // Explorer's file list contains one absolute UTF-16 path and two NULs.
@@ -1371,7 +1601,7 @@ private:
         auto* drop=data ? static_cast<DROPFILES*>(GlobalLock(data)) : nullptr;
         if (!drop) {
             if (data) GlobalFree(data);
-            ShowToast(L"No se pudo copiar el vídeo");
+            ShowToast(L"No se pudo copiar el archivo");
             return;
         }
         drop->pFiles=sizeof(DROPFILES);
@@ -1386,21 +1616,27 @@ private:
             } else { GlobalFree(effect); effect=nullptr; }
         }
         if (PublishClipboard({{CF_HDROP,data},{RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT),effect}}))
-            ShowToast(L"Archivo de vídeo copiado al portapapeles");
+            ShowToast(video_->IsAudio() ? L"Archivo de audio copiado al portapapeles" : L"Archivo de vídeo copiado al portapapeles");
     }
 
     std::wstring BuildTopHeaderText() const {
         if (image_.path.empty()) return ZENITH_TITLE;
         std::filesystem::path p(image_.path);
+        auto label=p.filename().wstring();
+        if (!photoRoot_.empty()) {
+            const auto folder=p.parent_path().filename().wstring();
+            if (!folder.empty()) label=folder+L"  ›  "+label;
+        }
+        if (photoSearch_) label=L"Buscando…   ·   "+label;
         if (image_.frames.empty()) {
-            std::wstring t = p.filename().wstring();
+            std::wstring t = label;
             if (folderFiles_.size() > 1) t += L"   ·   " + std::to_wstring(currentIndex_ + 1) + L" / " + std::to_wstring(folderFiles_.size());
             return t;
         }
         float iw = 0, ih = 0;
         GetDisplayedImageSize(iw, ih);
         std::wstringstream ss;
-        ss << p.filename().wstring()
+        ss << label
            << L"   ·   " << (int)iw << L" × " << (int)ih
            << L"   ·   " << (int)std::lround(PhysZoom() * 100.0f) << L"%";
         if (folderFiles_.size() > 1) {
@@ -1421,7 +1657,25 @@ private:
         SetWindowTextW(hwnd_, (p.filename().wstring() + L" — " ZENITH_TITLE).c_str());
     }
 
-    void Navigate(int delta) {
+    void Navigate(int delta,bool automatic=false) {
+        if(VideoActive() && video_->IsAudio() && currentIndex_<folderFiles_.size() &&
+           IsAudioFile(folderFiles_[currentIndex_])){
+            if(audioQueue_.count!=folderFiles_.size()||audioQueue_.current!=currentIndex_)
+                audioQueue_.Reset(folderFiles_.size(),currentIndex_);
+            if(!audioQueue_.Advance(delta,automatic))return;
+            if(audioQueue_.current==currentIndex_){video_->RestartAudio(automatic);return;}
+            currentIndex_=audioQueue_.current;
+            LoadCurrentIndex();
+            return;
+        }
+        // The last file discovered so far is not necessarily the last file
+        // in the tree. Honour one pending Next instead of wrapping to photo 1.
+        advanceWhenReady_=false;
+        if (delta>0 && photoSearch_ && pendingPhotoRoot_.empty() && currentIndex_+1==folderFiles_.size()) {
+            advanceWhenReady_=true;
+            ShowToast(L"Buscando más fotos…");
+            return;
+        }
         if (folderFiles_.size() <= 1) return;
         navDir_ = (delta > 0) ? 1 : -1;
         int n = (int)folderFiles_.size();
@@ -1524,7 +1778,14 @@ private:
         if (sh <= vpH + 0.5f) panY_ = 0.0f; else panY_ = std::clamp(panY_, -maxPanY, maxPanY);
     }
 
+    bool DeviceReadOnly() {
+        if (!DevicePhotos::IsDevice(image_.path)) return false;
+        ShowToast(L"Solo lectura · Copia la foto al ordenador para editarla");
+        return true;
+    }
+
     void AutoPhoto(int turns, bool mirror) {
+        if (DeviceReadOnly()) return;
         if (image_.frames.empty()) return;
         if (cropMode_) ExitCropMode();
         const auto path=image_.path;
@@ -1580,6 +1841,7 @@ private:
     }
 
     void UndoPhoto() {
+        if (DeviceReadOnly()) return;
         if (!photoUndo_.Restore(image_.path)) { ShowToast(L"No se puede deshacer este cambio"); return; }
         InvalidateThumbnailAt(currentIndex_);
         LoadCurrentIndex();
@@ -1629,6 +1891,7 @@ private:
     // Explicit copy/export and crop still use the original save choices.
     // Returns true when something was saved.
     bool DoSave(bool overwrite, bool withCrop) {
+        if (DeviceReadOnly()) return false;
         if (image_.frames.empty() || image_.path.empty()) return false;
         EnsureWicFactory();
 
@@ -1685,6 +1948,7 @@ private:
     }
 
     void EnterCropMode() {
+        if (DeviceReadOnly()) return;
         if (image_.frames.empty()) return;
         cropMode_ = true;
         cropAspect_ = 0.0f;
@@ -1742,6 +2006,23 @@ private:
     }
 
     void RefreshFolderKeepingCurrent(const std::wstring& newFile, bool jumpToNew) {
+        if (!photoRoot_.empty()) {
+            // A saved copy must not replace the gallery by a single directory.
+            auto match=std::find_if(folderFiles_.begin(),folderFiles_.end(),
+                [&](const auto& file) { return SamePathI(file,newFile); });
+            bool found=match!=folderFiles_.end();
+            auto index=(size_t)(match-folderFiles_.begin());
+            if (!found && PhotoFolders::Photo(std::filesystem::path(newFile).filename().wstring())) {
+                index=folderFiles_.size();
+                folderFiles_.push_back(newFile);
+                thumbWorker_.AppendPhotos(folderFiles_,index);
+                if (index==1 && settings_.showThumbnails) AnimateStrip(true);
+                found=true;
+            }
+            if (jumpToNew && found) { currentIndex_=index; LoadCurrentIndex(); }
+            else { RequestVisibleThumbnails(); InvalidateRect(hwnd_,nullptr,FALSE); }
+            return;
+        }
         std::wstring target = jumpToNew ? newFile : (currentIndex_ < folderFiles_.size() ? folderFiles_[currentIndex_] : newFile);
         folderFiles_ = ListImagesInDirectory(target);
         bool found = false;
@@ -1788,7 +2069,15 @@ private:
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
-    void ToggleThumbnails() { SetThumbnails(!StripOn(),true); }
+    void ToggleThumbnails() {
+        if(VideoActive() && video_->IsAudio()){
+            if(mini_.active){ToggleCompact();if(video_->ListVisible()){video_->RevealTrack();return;}}
+            video_->ToggleList();
+            return;
+        }
+        if (mini_.active) { ToggleCompact(); if (StripOn()) return; }
+        SetThumbnails(!StripOn(),true);
+    }
 
     void ToggleCheckerboard() {
         settings_.showCheckerboard = !settings_.showCheckerboard;
@@ -1798,6 +2087,7 @@ private:
     }
 
     void ToggleInfo() {
+        if (mini_.active) { ToggleCompact(); if (settings_.showInfo) return; }
         settings_.showInfo = !settings_.showInfo;
         settings_.Save();
         RefreshDetailsIfVisible();
@@ -1806,6 +2096,7 @@ private:
     }
 
     void ToggleFullscreen() {
+        if (mini_.active) ToggleCompact();
         if (!fullscreen_) {
             savedStyle_ = GetWindowLongW(hwnd_, GWL_STYLE);
             GetWindowPlacement(hwnd_, &savedPlacement_);
@@ -1813,7 +2104,7 @@ private:
             GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
             SetWindowLongW(hwnd_, GWL_STYLE, savedStyle_ & ~WS_OVERLAPPEDWINDOW);
             fullscreen_ = true;
-            SetWindowPos(hwnd_, HWND_TOP,
+            SetWindowPos(hwnd_, MediaMenu::Pinned(hwnd_) ? HWND_TOPMOST : HWND_TOP,
                 mi.rcMonitor.left, mi.rcMonitor.top,
                 mi.rcMonitor.right - mi.rcMonitor.left,
                 mi.rcMonitor.bottom - mi.rcMonitor.top,
@@ -1848,21 +2139,26 @@ private:
         HMENU menu=CreatePopupMenu();
         if (!menu) return nullptr;
         if (image_.frames.empty()) {
+            MediaMenu::AddPhotoFolders(menu,!!photoSearch_,!photoRoot_.empty());
             MediaMenu::AddColors(menu,accent_.accent,dpi_,swatches);
-            MediaMenu::AddUpdates(menu);
+            MediaMenu::AddWindowOptions(menu,hwnd_);
             return menu;
         }
-        MediaMenu::Append(menu,settings_.showInfo,flipH_,accent_.accent,dpi_,swatches);
+        MediaMenu::Append(menu,settings_.showInfo,flipH_,accent_.accent,dpi_,swatches,!DevicePhotos::IsDevice(image_.path));
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         AppendMenuW(menu,MF_STRING,1,L"Mostrar en el Explorador\tCtrl+E");
-        MediaMenu::AddUpdates(menu);
+        MediaMenu::AddPhotoFolders(menu,!!photoSearch_,!photoRoot_.empty());
+        MediaMenu::AddWindowOptions(menu,hwnd_);
         return menu;
     }
 
     void PhotoCommand(UINT id) {
-        if (MediaMenu::UpdateCommand(hwnd_,id)) return;
+        if (MediaMenu::WindowCommand(hwnd_,id)) return;
         if (MediaMenu::IsColor(id)) { ChangeAccent(id); return; }
         switch (id) {
+            case MediaMenu::PhotoFolders:
+            case MediaMenu::StopSearch:
+            case MediaMenu::ExitFolders: FolderCommand(id); break;
             case MediaMenu::Copy: ExecuteAction(ToolAction::CopyImage); break;
             case MediaMenu::Info: ExecuteAction(ToolAction::InfoToggle); break;
             case MediaMenu::Left: ExecuteAction(ToolAction::RotateLeft); break;
@@ -2001,15 +2297,53 @@ private:
             ShowToast(L"Imagen copiada al portapapeles");
     }
 
+    static const wchar_t* DeleteQuestion(const std::wstring& path) {
+        if (IsAudioFile(path)) return L"¿Deseas eliminar esta canción?";
+        return UsesPlayer(path) ? L"¿Deseas eliminar este vídeo?" : L"¿Deseas eliminar esta foto?";
+    }
+
+    bool ConfirmDelete(const std::wstring& path) {
+        const auto title=DeleteQuestion(path);
+        const auto name=std::filesystem::path(path).filename().wstring();
+        const auto detail=name+L"\n\nSi la unidad admite la Papelera de reciclaje, podrás recuperarlo allí.";
+        using TaskDialogFn=HRESULT(WINAPI*)(const TASKDIALOGCONFIG*,int*,int*,BOOL*);
+        auto module=GetModuleHandleW(L"comctl32.dll");
+        auto dialog=module?reinterpret_cast<TaskDialogFn>(GetProcAddress(module,"TaskDialogIndirect")):nullptr;
+        if (dialog) {
+            TASKDIALOG_BUTTON buttons[]={{100,L"Eliminar"},{IDCANCEL,L"Cancelar"}};
+            TASKDIALOGCONFIG cfg{sizeof(cfg)};
+            cfg.hwndParent=hwnd_;
+            cfg.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW;
+            cfg.pszWindowTitle=ZENITH_TITLE;
+            cfg.pszMainInstruction=title;
+            cfg.pszContent=detail.c_str();
+            cfg.cButtons=2;
+            cfg.pButtons=buttons;
+            cfg.nDefaultButton=IDCANCEL;
+            int pressed=IDCANCEL;
+            if(SUCCEEDED(dialog(&cfg,&pressed,nullptr,nullptr)))return pressed==100;
+        }
+        auto message=std::wstring(title)+L"\n\n"+detail;
+        return MessageBoxW(hwnd_,message.c_str(),ZENITH_TITLE,MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES;
+    }
+
     void DeleteCurrentToRecycleBin() {
         if (folderFiles_.empty() || currentIndex_ >= folderFiles_.size()) return;
+        if (DeviceReadOnly() || DevicePhotos::IsDevice(folderFiles_[currentIndex_])) return;
         std::wstring path = folderFiles_[currentIndex_];
+        if (confirmingDelete_ || path.empty() || (VideoActive() && video_->Path()!=path)) return;
+        confirmingDelete_=true;
+        const bool confirmed=ConfirmDelete(path);
+        confirmingDelete_=false;
+        if (!confirmed || currentIndex_>=folderFiles_.size() || folderFiles_[currentIndex_]!=path ||
+            (VideoActive() && video_->Path()!=path)) return;
 
         // A playing video keeps its file open: stop the player first (resumed below if nothing is deleted)
         bool wasVideo = VideoActive();
         double resumeAt = wasVideo ? video_->Position() : 0.0;
+        const bool paused=wasVideo && video_->Paused();
         if (wasVideo) CloseVideo();
-        auto resumeVideo = [&]() { if (wasVideo) LoadVideoCurrent(path, resumeAt); };
+        auto resumeVideo = [&]() { if (wasVideo) LoadVideoCurrent(path, resumeAt,paused); };
 
         ComPtr<IFileOperation> op;
         ComPtr<IShellItem> item;
@@ -2041,6 +2375,7 @@ private:
 
         prefetcher_.Clear();
         folderFiles_.erase(folderFiles_.begin() + currentIndex_);
+        if (folderFiles_.empty() && !photoSearch_) ClearPhotoFolders();
         if (currentIndex_ >= folderFiles_.size() && !folderFiles_.empty()) {
             currentIndex_ = folderFiles_.size() - 1;
         }
@@ -2056,12 +2391,19 @@ private:
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = hwnd_;
-        ofn.lpstrFilter =
-            L"Imágenes y vídeos\0*.jpg;*.jpeg;*.jfif;*.png;*.webp;*.gif;*.bmp;*.tif;*.tiff;*.ico;*.heic;*.heif;*.avif;"
-            L"*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.asf;*.flv;*.f4v;*.mpg;*.mpeg;*.m2v;*.ts;*.m2ts;*.mts;*.3gp;*.3g2;*.ogv;*.vob;*.divx\0"
-            L"Imágenes\0*.jpg;*.jpeg;*.jfif;*.png;*.webp;*.gif;*.bmp;*.tif;*.tiff;*.ico;*.heic;*.heif;*.avif\0"
-            L"Vídeos\0*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.asf;*.flv;*.f4v;*.mpg;*.mpeg;*.m2v;*.ts;*.m2ts;*.mts;*.3gp;*.3g2;*.ogv;*.vob;*.divx\0"
-            L"Todos los archivos\0*.*\0";
+        const std::wstring photos=L"*.jpg;*.jpeg;*.jfif;*.png;*.webp;*.gif;*.bmp;*.dib;*.tif;*.tiff;*.ico;*.heic;*.heif;*.avif;*.wdp;*.hdp;*.jxr";
+        const std::wstring videos=L"*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.asf;*.flv;*.f4v;*.mpg;*.mpeg;*.m2v;*.ts;*.m2ts;*.mts;*.3gp;*.3g2;*.ogv;*.vob;*.divx";
+        std::wstring audio,filters;
+        for (auto ext:AudioExtensions) { audio+=audio.empty()?L"*":L";*"; audio+=ext; }
+        auto filter=[&](const wchar_t* category,const std::wstring& patterns) {
+            filters+=category; filters+=L'\0'; filters+=patterns; filters+=L'\0';
+        };
+        filter(L"Imágenes, vídeos y audio",photos+L";"+videos+L";"+audio);
+        filter(L"Imágenes",photos);
+        filter(L"Vídeos",videos);
+        filter(L"Audio",audio);
+        filter(L"Todos los archivos",L"*.*");
+        ofn.lpstrFilter=filters.c_str();
         ofn.lpstrFile = buf;
         ofn.nMaxFile = (DWORD)(sizeof(buf) / sizeof(buf[0]));
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -2072,6 +2414,12 @@ private:
 
     void RevealInExplorer() {
         if (image_.path.empty()) return;
+        if (DevicePhotos::IsDevice(image_.path)) {
+            auto item=DevicePhotos::Lookup(image_.path);
+            if (!item || FAILED(SHOpenFolderAndSelectItems(item.get(),0,nullptr,0)))
+                ShowToast(L"No se pudo abrir la carpeta del dispositivo");
+            return;
+        }
         std::wstring arg = L"/select,\"" + image_.path + L"\"";
         ShellExecuteW(hwnd_, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
     }
@@ -2149,7 +2497,7 @@ private:
     }
 
     void RequestVisibleThumbnails() {
-        if (!StripOn() || folderFiles_.size() <= 1) return;
+        if (!StripOn() || folderFiles_.size() <= 1 || IsAudioFile(folderFiles_.front())) return;
         D2D1_SIZE_F sz = GetClientDips();
         size_t firstVis = (size_t)(std::max)(0.0f, std::floor((thumbScrollX_ - 12.0f) / THUMB_STEP));
         size_t visCount = (size_t)std::ceil(sz.width / THUMB_STEP) + 4;
@@ -2244,7 +2592,7 @@ private:
         D2D1_SIZE_F sz = GetClientDips();
         BuildWindowButtons(sz);
 
-        if (image_.frames.empty() && loadFailed_) {
+        if (image_.frames.empty() && (loadFailed_ || devicePending_)) {
             // Photo that could not be opened: browse on, or delete the broken file on purpose
             const float barH = 44.0f, btnS = 32.0f, gap = 3.0f, padX = 10.0f;
             float yCenter = sz.height - (GetViewportBottomMargin() + 18.0f) - barH * 0.5f;
@@ -2256,7 +2604,7 @@ private:
                 its.push_back({ ToolAction::None, 9.0f, L"", false });
             }
             its.push_back({ ToolAction::OpenFile, btnS, L"Abrir otro archivo (Ctrl+O)", false });
-            its.push_back({ ToolAction::Delete, btnS, L"Enviar este archivo a la Papelera (Supr)", true });
+            its.push_back({ToolAction::MoreOptions,btnS,L"Más opciones",false});
             float totalW = padX * 2.0f;
             for (size_t i = 0; i < its.size(); ++i) totalW += its[i].w + (i + 1 < its.size() ? gap : 0.0f);
             float x = (sz.width - totalW) * 0.5f;
@@ -2365,10 +2713,15 @@ private:
             b.rect = rc;
             b.tooltip = tip;
             b.toggled = toggled;
-            b.danger = action == ToolAction::Delete;
             b.isText = !text.empty();
             b.label = std::move(text);
             b.enabled = multi || (action != ToolAction::Prev && action != ToolAction::Next && action != ToolAction::ThumbsToggle);
+            if (DevicePhotos::IsDevice(image_.path) &&
+                (action==ToolAction::CropToggle || action==ToolAction::RotateLeft ||
+                 action==ToolAction::RotateRight || action==ToolAction::FlipH)) {
+                b.enabled=false;
+                b.tooltip=L"Solo lectura en el dispositivo";
+            }
             buttons_.push_back(b);
         };
         add(ToolAction::Prev, bar.Common(27), ViewerBar::PreviousTip);
@@ -2386,7 +2739,7 @@ private:
         add(ToolAction::InfoToggle, bar.Middle(431), L"Información (I)", settings_.showInfo);
         add(ToolAction::ThumbsToggle, bar.Common(484), L"Miniaturas (B)", multi && settings_.showThumbnails);
         add(ToolAction::Fullscreen, bar.Common(520), L"Pantalla completa (F)", fullscreen_);
-        add(ToolAction::Delete, bar.Common(569), L"Enviar a la Papelera (Supr)");
+        add(ToolAction::MoreOptions, bar.Common(569), L"Más opciones");
     }
 
     static bool PtInRectF(const D2D1_RECT_F& r, float x, float y) {
@@ -2474,8 +2827,8 @@ private:
             rt_->DrawRectangle(D2D1::RectF(cx - 7.0f, cy - 3.2f, cx + 7.0f, cy + 5.5f), brush_.Get(), 1.35f);
             break;
         }
-        case ToolAction::Delete: {
-            UiIcons::Delete(rt_.Get(), brush_.Get(), cx, cy);
+        case ToolAction::MoreOptions: {
+            ViewerBar::MoreVertical(rt_.Get(),brush_.Get(),cx,cy);
             break;
         }
         default: break;
@@ -2484,9 +2837,11 @@ private:
 
     // ---- Render ----
     void Render() {
-        if (!EnsureDeviceResources()) return;
         if (thumbsPending_) DrainReadyThumbnails();
+        // The player, thumbnail strip and controls have their own surfaces.
+        // Opening a video doesn't need the photo canvas until we switch to one.
         if (VideoActive()) { RenderUnderVideo(); return; }
+        if (!EnsureDeviceResources()) return;
         BuildButtons();
 
         D2D1_SIZE_F sz = rt_->GetSize();
@@ -2494,7 +2849,7 @@ private:
         rt_->SetTransform(D2D1::Matrix3x2F::Identity());
         rt_->Clear(Palette::CanvasBg());
 
-        if (image_.frames.empty() && loadFailed_) {
+        if (image_.frames.empty() && (loadFailed_ || devicePending_)) {
             DrawErrorState(sz);
             if (GetViewportBottomMargin() > 0) DrawThumbnailStrip(sz, GetViewportBottomMargin());
             DrawTopOverlay(sz, 1.0f, 1.0f);
@@ -2540,7 +2895,7 @@ private:
         hoverKey_ = ComputeHoverKey();
     }
 
-    bool VideoStripVisible() const { return StripOn() && folderFiles_.size() > 1; }
+    bool VideoStripVisible() const { return !mini_.active && !(VideoActive()&&video_->IsAudio()) && StripOn() && folderFiles_.size() > 1; }
 
     // Auto-hiding the video controls changes only the animated height.
     bool StripOn() const { return settings_.showThumbnails; }
@@ -2553,7 +2908,7 @@ private:
         float cy = (vp.top + vp.bottom) * 0.5f;
 
         brush_->SetColor(Palette::TextPrimary());
-        std::wstring title = L"No se puede mostrar esta imagen";
+        std::wstring title = devicePending_ ? L"Leyendo foto del dispositivo…" : L"No se puede mostrar esta imagen";
         D2D1_RECT_F titleRc = D2D1::RectF(24.0f, cy - 52.0f, sz.width - 24.0f, cy - 16.0f);
         rt_->DrawTextW(title.c_str(), (UINT32)title.size(), tfUiBold_.Get(), titleRc, brush_.Get());
 
@@ -2655,7 +3010,7 @@ private:
         const bool done = setup_ == Setup::Done;
         const std::wstring title = done ? ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado" : ZENITH_TITLE;
         const std::wstring sub = done ? L"Ya puedes abrirlo desde el menú Inicio."
-                                      : L"Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir";
+                                      : L"Arrastra una foto, un vídeo o un audio aquí, o pulsa Ctrl+O para abrir";
         std::wstring note = setupNote_;
         if (setup_ == Setup::Offer) note = L"Puedes probarlo sin instalar.\nLa instalación lo añade a Inicio y a «Abrir con».";
         if (setup_ == Setup::Incomplete) note = L"Para instalarlo y ver vídeos, descomprime antes todo el zip.";
@@ -2913,6 +3268,7 @@ private:
         size_t firstIdx = (size_t)(std::max)(0.0f, std::floor((0.0f - startOffset) / THUMB_STEP));
         size_t lastIdx = (std::min)(folderFiles_.size(), (size_t)std::ceil((sz.width - startOffset) / THUMB_STEP) + 1);
 
+        const bool audio=VideoActive() && video_->IsAudio() && EnsureTextFormats();
         for (size_t i = firstIdx; i < lastIdx; ++i) {
             float tx = startOffset + i * THUMB_STEP;
             D2D1_RECT_F slot = D2D1::RectF(tx, ty, tx + THUMB_W, ty + THUMB_H);
@@ -2925,6 +3281,16 @@ private:
             ink->SetColor(D2D1::ColorF(0.145f, 0.145f, 0.145f, 1.0f));
             canvas->FillRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), ink);
 
+            if (audio && tfUiBold_ && tfTopTitle_) {
+                const auto num=std::to_wstring(i+1);
+                const auto label=std::filesystem::path(folderFiles_[i]).stem().wstring();
+                ink->SetColor(D2D1::ColorF(accent_.edge?0xffffff:accent_.accent));
+                canvas->DrawTextW(num.c_str(),(UINT32)num.size(),tfUiBold_.Get(),
+                    D2D1::RectF(tx,ty+5,slot.right,ty+28),ink);
+                ink->SetColor(Palette::TextPrimary());
+                canvas->DrawTextW(label.c_str(),(UINT32)label.size(),tfTopTitle_.Get(),
+                    D2D1::RectF(tx+7,ty+28,slot.right-7,slot.bottom-4),ink,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
             if (auto raw=thumbPixels_.find(i); raw!=thumbPixels_.end() && !thumbBitmaps_.contains(i)) {
                 const auto& d=raw->second;
                 auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -3281,7 +3647,9 @@ private:
             case ToolAction::CheckerToggle: ToggleCheckerboard(); break;
             case ToolAction::InfoToggle: ToggleInfo(); break;
             case ToolAction::Fullscreen: ToggleFullscreen(); break;
-            case ToolAction::Delete: DeleteCurrentToRecycleBin(); break;
+            case ToolAction::MoreOptions: {
+                POINT pt{}; GetCursorPos(&pt); ShowPhotoMenu(pt); break;
+            }
             case ToolAction::OpenFile: OpenFileDialog(); break;
             case ToolAction::SetupInstall:
                 Updates::Show(hwnd_,setup_==Setup::Update ? Updates::State::Upgrade : Updates::State::Install);
@@ -3359,7 +3727,7 @@ private:
             std::error_code err;
             Updates::Resume resume;
             const auto path=VideoActive() ? video_->Path() : image_.path;
-            if (!path.empty()) resume.path=std::filesystem::absolute(path,err).wstring();
+            if (!path.empty() && !DevicePhotos::IsDevice(path)) resume.path=std::filesystem::absolute(path,err).wstring();
             if (VideoActive()) {
                 resume.seconds=video_->Position();
                 resume.paused=video_->Paused();
@@ -3368,11 +3736,30 @@ private:
             return 0;
         }
         case Updates::ShowPanel:
+            if (mini_.active) ToggleCompact();
             CancelButtonPress();
             if (!EnsureTextFormats() || !updatePanel_.Open(hwnd_,d2dFactory_.Get(),dwriteFactory_.Get(),
                                                             dpi_,accent_,(Updates::State)wp))
                 ShowToast(L"No se pudo abrir el panel de actualizaciones");
             return 0;
+        case WM_GETMINMAXINFO: {
+            if(mini_.active) {
+                auto mm=reinterpret_cast<MINMAXINFO*>(lp);
+                const auto bounds=AudioMini::Window::Bounds(mini_.work,(UINT)dpi_,mini_.position);
+                mm->ptMinTrackSize=mm->ptMaxTrackSize=POINT{bounds.right-bounds.left,bounds.bottom-bounds.top};
+                return 0;
+            }
+            if (fullscreen_) break;
+            auto& track=reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize;
+            const auto minimum=ViewerBar::MinimumWindow((UINT)dpi_);
+            track.x=(std::max)(track.x,minimum.cx);
+            track.y=(std::max)(track.y,minimum.cy);
+            return 0;
+        }
+        case WM_SYSCOMMAND:
+            if (mini_.active && ((wp&0xfff0)==SC_MAXIMIZE || (wp&0xfff0)==SC_MOVE || (wp&0xfff0)==SC_SIZE))
+                return 0;
+            break;
         case WM_NCCALCSIZE: {
             if (wp == TRUE && !fullscreen_) {
                 auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
@@ -3426,6 +3813,7 @@ private:
         case WM_CREATE:
         case WM_SETTINGCHANGE:
         case WM_SHOWWINDOW:
+            if(msg==WM_SETTINGCHANGE && wp==SPI_SETWORKAREA && mini_.active) mini_.Place(hwnd_,(UINT)dpi_);
             if (msg==WM_SHOWWINDOW && !wp) KillTimer(hwnd_,TIMER_WELCOME);
             else {
                 SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&welcomeMotion_,0);
@@ -3434,12 +3822,13 @@ private:
             break;
         case WM_DISPLAYCHANGE:
             GetLargestMonitorSize(previewMaxW_, previewMaxH_);
+            if(mini_.active) mini_.Place(hwnd_,(UINT)dpi_);
             break;
 
         // Tell the shell where our self-drawn caption buttons are (Snap Layouts uses this to place its menu)
         case WM_GETTITLEBARINFOEX: {
             auto* ti = reinterpret_cast<TITLEBARINFOEX*>(lp);
-            if (!ti || ti->cbSize < sizeof(TITLEBARINFOEX) || fullscreen_) break;
+            if (!ti || ti->cbSize < sizeof(TITLEBARINFOEX) || fullscreen_ || mini_.active) break;
             RECT cr{};
             GetClientRect(hwnd_, &cr);
             POINT o{ 0, 0 };
@@ -3520,7 +3909,10 @@ private:
             dpi_ = (float)HIWORD(wp);
             if (rt_) rt_->SetDpi(dpi_, dpi_);
             auto* prc = reinterpret_cast<RECT*>(lp);
-            SetWindowPos(hwnd_, nullptr, prc->left, prc->top, prc->right - prc->left, prc->bottom - prc->top,
+            const auto minimum=fullscreen_ || IsZoomed(hwnd_) ? SIZE{} : ViewerBar::MinimumWindow((UINT)dpi_);
+            if (mini_.active) mini_.Place(hwnd_,(UINT)dpi_);
+            else SetWindowPos(hwnd_, nullptr, prc->left, prc->top,
+                (std::max)(minimum.cx,prc->right-prc->left),(std::max)(minimum.cy,prc->bottom-prc->top),
                 SWP_NOZORDER | SWP_NOACTIVATE);
             if (fitMode_) ResetViewFit();
             SetWindowIcons();
@@ -3537,16 +3929,15 @@ private:
             return 0;
 
         case WM_APP_VIDEO_NAV:
-            Navigate(wp ? 1 : -1);
+            if(wp==2){
+                if(VideoActive()&&video_->AudioEnded(lp))Navigate(1,true);
+            }else if(wp==3){
+                if(VideoActive()&&video_->IsAudio()&&size_t(lp)<folderFiles_.size()){
+                    currentIndex_=size_t(lp);LoadCurrentIndex();
+                }
+            }else Navigate(wp ? 1 : -1);
             return 0;
 
-        case WM_APP_VIDEO_RECYCLE: {
-            std::wstring path;
-            path.swap(pendingRecycle_);
-            if (VideoActive() && currentIndex_ < folderFiles_.size() && folderFiles_[currentIndex_] == path
-                && video_->Path() == path) DeleteCurrentToRecycleBin();
-            return 0;
-        }
 
         case WM_APP_SETUP_DONE:
             OnSetupDone(wp != 0);
@@ -3569,6 +3960,13 @@ private:
             return 0;
 
         case WM_TIMER: {
+            if(wp==TIMER_AUDIO_FADE){
+                const double t=double(ViewerBar::Milliseconds()-fadeStart_)/100.;
+                if(!playerFade_||t>=1.)FinishPlayerFade();
+                else SetLayeredWindowAttributes(hwnd_,0,BYTE(255*t*t*(3-2*t)),LWA_ALPHA);
+                return 0;
+            }
+            if (wp==TIMER_PHOTO_SEARCH) { PollPhotoSearch(); return 0; }
             if (wp==TIMER_WELCOME) {
                 KillTimer(hwnd_,TIMER_WELCOME);
                 if (AnimateWelcome()) InvalidateRect(hwnd_,nullptr,FALSE);
@@ -3576,8 +3974,9 @@ private:
             }
             if (wp==Updates::DailyTimer) { updatePanel_.Automatic(hwnd_); return 0; }
             if (wp==Updates::BackgroundTimer) {
-                updatePanel_.PollBackground(hwnd_,!cropMode_ && setup_!=Setup::Working && !GetCapture() &&
-                                              IsWindowEnabled(hwnd_) && !IsIconic(hwnd_));
+                if (updatePanel_.PollBackground(hwnd_,!cropMode_ && setup_!=Setup::Working && !GetCapture() &&
+                                                IsWindowEnabled(hwnd_) && !IsIconic(hwnd_)))
+                    ShowToast(L"Actualización lista · Se instalará al cerrar");
                 return 0;
             }
             if (wp == TIMER_ANIM_GIF && image_.isAnimated && !image_.frames.empty()) {
@@ -3873,8 +4272,11 @@ private:
         }
 
         case WM_KEYDOWN: {
+            if(wp==VK_DELETE && ((lp&(1L<<30)) || GetCapture() || confirmingDelete_))return 0;
             // Holding Esc after cancelling a press must not also close the viewer.
             if (wp == VK_ESCAPE && (CancelButtonPress() || (lp & (1L << 30)))) return 0;
+            if (wp==VK_ESCAPE && mini_.active) { ToggleCompact(); return 0; }
+            if (wp==VK_ESCAPE && photoSearch_ && !cropMode_) { FolderCommand(MediaMenu::StopSearch); return 0; }
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if ((lp & (1L<<30)) && (wp=='L' || wp=='R' || wp=='H' || wp=='B' || (ctrl && wp=='Z'))) return 0;
@@ -3892,7 +4294,8 @@ private:
                     case 'E': if (ctrl) RevealInExplorer(); break;
                     case VK_DELETE: DeleteCurrentToRecycleBin(); break;
                     case VK_ESCAPE:
-                        if (fullscreen_) ToggleFullscreen();
+                        if(video_->IsAudio()&&video_->ListVisible())video_->ToggleList();
+                        else if (fullscreen_) ToggleFullscreen();
                         else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
                         break;
                 }
@@ -3978,6 +4381,7 @@ private:
         }
 
         case WM_DESTROY:
+            StopPhotoSearch();
             KillTimer(hwnd_,TIMER_WELCOME);
             KillTimer(hwnd_,Updates::DailyTimer);
             KillTimer(hwnd_,Updates::BackgroundTimer);
@@ -4013,10 +4417,18 @@ private:
 
     // Performance helpers
     std::thread folderScanThread_;
+    std::shared_ptr<PhotoFolders::Search> photoSearch_;
+    bool advanceWhenReady_=false;
+    bool devicePending_=false;
+    std::wstring pendingPhotoRoot_,photoRoot_;
     ImagePrefetcher prefetcher_;
     FullResLoader fullRes_;
     std::unique_ptr<pachiri_video::VideoMode> video_; // created the first time a video is opened
-    std::wstring pendingRecycle_;
+    AudioMini::Window mini_;
+    bool playerFade_=false;
+    ULONGLONG fadeStart_=0;
+    AudioView::Queue audioQueue_;
+    bool confirmingDelete_=false;
     ViewerBar::StripMotion photoStrip_;
     HANDLE frameClock_=nullptr;
     bool thumbsPending_=false;

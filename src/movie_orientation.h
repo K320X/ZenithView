@@ -13,6 +13,7 @@ struct Movie {
     Matrix raw{};
     UINT orientation=1;
     uint32_t width=0, height=0;
+    bool truncated=false;
     bool Valid() const { return offset!=0; }
     static bool IsReflection(UINT o) { return o==2 || o==4 || o==5 || o==7; }
     bool Reflected() const { return IsReflection(orientation); }
@@ -40,6 +41,7 @@ struct Movie {
     struct Reader {
         HANDLE h;
         int remaining=8192;
+        bool shortMediaBox=false;
         bool Next(Box& range,Box& box,char (&tag)[5]) {
             uint8_t head[16]{};
             const auto start=range.pos, bytes=range.end-start;
@@ -53,7 +55,11 @@ struct Movie {
                 header=16;
                 size=(uint64_t(U32(head+8))<<32)|U32(head+12);
             }
-            if (size<header || size>bytes) return false;
+            if (size<header) return false;
+            if (size>bytes) {
+                shortMediaBox=!memcmp(tag,"mdat",4) || !memcmp(tag,"moov",4);
+                return false;
+            }
             box={start+header,start+size};
             range.pos=box.end;
             return true;
@@ -107,7 +113,13 @@ struct Movie {
         result.stamp=Stamp::Read(f.h);
         Reader r{f.h};
         Box moov,mvhd;
-        if (!r.Find({0,result.stamp.size},"moov",moov) || !r.Find(moov,"mvhd",mvhd)) return {};
+        if (!r.Find({0,result.stamp.size},"moov",moov)) {
+            // Only a top-level media box extending beyond EOF is evidence
+            // of missing bytes. Unsupported track layouts are not enough.
+            result.truncated=r.shortMediaBox;
+            return result;
+        }
+        if (!r.Find(moov,"mvhd",mvhd)) return {};
         const auto global=r.HeaderMatrix(mvhd,false);
         Matrix identity{};
         if (!global || !Read(f.h,global,identity.data(),36) || identity!=result.Encode(1)) return {};

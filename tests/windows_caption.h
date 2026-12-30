@@ -17,6 +17,7 @@ struct CaptionTests {
         HWND root = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
                                     123, 87, 1000, 660, nullptr, nullptr, inst, nullptr);
         check(root != nullptr, "hidden test parent");
+        PinWindowChecks(root);
         WNDCLASSW cls{};
         cls.hInstance = inst;
         cls.lpfnWndProc = PachiriApp::StaticWndProc;
@@ -39,6 +40,30 @@ struct CaptionTests {
 
         for (int dpi : {96, 120, 144, 192}) {
             app.dpi_ = player.dpi_ = (float)dpi;
+            MINMAXINFO limits{};
+            SendMessageW(photo,WM_GETMINMAXINFO,0,reinterpret_cast<LPARAM>(&limits));
+            const auto min=limits.ptMinTrackSize;
+            const ViewerBar::Layout compact(player.Dip(min.x),player.Dip(min.y));
+            check(min.x==MulDiv(528,dpi,96) && min.y==MulDiv(297,dpi,96) && !compact.stacked &&
+                  compact.Common(27).top==compact.Middle(130).top && compact.Common(569).right<player.Dip(min.x),
+                  "minimum fits one complete 16:9 toolbar at the monitor DPI");
+            RECT area{};
+            GetClientRect(photo,&area);
+            const int grip=MulDiv(8,dpi,96);
+            auto corner=[&](int x,int y,int expected) {
+                POINT sp{x,y};
+                ClientToScreen(photo,&sp);
+                const auto point=MAKELPARAM(sp.x,sp.y);
+                check(SendMessageW(photo,WM_NCHITTEST,0,point)==expected,"photo resize corner");
+                check(SendMessageW(player.topWnd_,WM_NCHITTEST,0,point)==HTTRANSPARENT &&
+                      player.host_.frameHitTest({x,y})==expected,"video overlay leaves corner to resize");
+            };
+            corner(grip,grip,HTTOPLEFT);
+            corner(area.right-grip,grip,HTTOPRIGHT);
+            corner(grip,area.bottom-grip,HTBOTTOMLEFT);
+            corner(area.right-grip,area.bottom-grip,HTBOTTOMRIGHT);
+            check(player.HitItem(Player::Part::Top,player.Dip(area.right-grip),player.Dip(grip))==Player::ItemNone,
+                  "the corner cannot start a Close press");
             for (HWND h : { photo, player.topWnd_ }) {
                 auto point = [&](int right, int y = 17) {
                     RECT rc{};
@@ -88,6 +113,11 @@ struct CaptionTests {
                     return 0;
                 };
                 for (int button : { 22, 66, 110, 154 }) {
+                    if (button==22) {
+                        down(button);
+                        SendMessageW(h,WM_LBUTTONUP,0,point(8,8));
+                        idle();
+                    }
                     for (auto off : { point(22, 100), point(-1), point(button, -1), point(button == 22 ? 66 : 22) }) {
                         down(button);
                         SendMessageW(h, WM_LBUTTONUP, 0, off);
@@ -184,8 +214,70 @@ struct CaptionTests {
         PhotoMenu(app,photoPath);
         Playback(app,player,clip,mobile);
         SharedStrip(app,player,photoPath,clip);
+        AudioPlayback(app,player,photoPath,clip);
+        PhotoTree(app,photoPath,clip);
         app.video_.reset();
         DestroyWindow(root);
+    }
+
+    static void PinWindowChecks(HWND root) {
+        // Use a real hidden top-level window. A child cannot become topmost.
+        PachiriApp sample;
+        sample.hwnd_=root;
+        video::VideoMode video(sample.MakeVideoHost());
+        video.parent_=root;
+        auto marked=[](HMENU menu) {
+            const auto state=GetMenuState(menu,MediaMenu::PinWindow,MF_BYCOMMAND);
+            DestroyMenu(menu);
+            check(state!=UINT(-1),"pin command present");
+            return (state&MF_CHECKED)!=0;
+        };
+        RECT before{},after{};
+        GetWindowRect(root,&before);
+        check(!marked(sample.BuildPhotoMenu()),"welcome starts unpinned");
+        sample.image_.frames.emplace_back();
+        sample.PhotoCommand(MediaMenu::PinWindow);
+        check(MediaMenu::Pinned(root) && marked(sample.BuildPhotoMenu()) && marked(video.BuildContextMenu()),
+              "Windows topmost shared from photo to video");
+        video.MediaCommand(MediaMenu::PinWindow);
+        GetWindowRect(root,&after);
+        check(!MediaMenu::Pinned(root) && !marked(sample.BuildPhotoMenu()) &&
+              EqualRect(&before,&after) && !IsWindowVisible(root),"unpin in video without moving or showing");
+        AudioMini::Window mini;
+        const auto bounds=AudioMini::Window::Bounds({-1920,40,0,1080},144,5000);
+        check(bounds.left==-1213 && bounds.right==-706 && bounds.top==40 && bounds.bottom==88,
+              "compact centre on monitor with a negative horizontal origin and top taskbar");
+        check(mini.Enter(root,96,5000) && MediaMenu::Pinned(root),"compact pins the existing window");
+        const auto expected=AudioMini::Window::Bounds(mini.work,96,5000);
+        GetWindowRect(root,&after);
+        check(EqualRect(&after,&expected),"first compact opening centred at top");
+        HRGN outline=CreateRectRgn(0,0,1,1);
+        check(outline && GetWindowRgn(root,outline)==COMPLEXREGION &&
+              !PtInRegion(outline,0,0) && PtInRegion(outline,169,31),"compact draws its own rounded outline");
+        RECT outer{};
+        GetRgnBox(outline,&outer);
+        check(outer.left==0&&outer.top==0&&outer.right==338&&outer.bottom==32,"compact outline stays inside 338x32");
+        BOOL nativeFrame=FALSE;
+        if(SUCCEEDED(DwmGetWindowAttribute(root,DWMWA_NCRENDERING_ENABLED,&nativeFrame,sizeof(nativeFrame))))
+            check(!nativeFrame,"no full Windows frame in compact mode");
+        mini.Slide(root,mini.work.left-100);
+        GetWindowRect(root,&after);
+        check(after.left==mini.work.left && after.top==mini.work.top && mini.position==0,"compact left edge");
+        mini.Slide(root,mini.work.right+100);
+        GetWindowRect(root,&after);
+        check(after.right==mini.work.right && after.top==mini.work.top && mini.position==10000,"compact right edge");
+        mini.Leave(root);
+        check(GetWindowRgn(root,outline)==ERROR,"normal window has no compact clipping");
+        DeleteObject(outline);
+        GetWindowRect(root,&after);
+        check(EqualRect(&before,&after) && !MediaMenu::Pinned(root) && !IsWindowVisible(root),
+              "compact exit restores placement and pin state");
+        check(std::wstring(PachiriApp::DeleteQuestion(L"one.jpg"))==L"¿Deseas eliminar esta foto?" &&
+              std::wstring(PachiriApp::DeleteQuestion(L"two.mp4"))==L"¿Deseas eliminar este vídeo?" &&
+              std::wstring(PachiriApp::DeleteQuestion(L"three.wav"))==L"¿Deseas eliminar esta canción?",
+              "media-specific delete confirmation");
+        video.parent_=sample.hwnd_=nullptr;
+        std::cout << "OK: pin and unpin the same window from photo and video menus\n";
     }
 
     template<class T>
@@ -288,7 +380,7 @@ struct CaptionTests {
         std::vector<Player::Item> actions;
         p.testCommands_ = &actions;
         for (auto id : {Player::ItemPrev, Player::ItemPlay, Player::ItemNext, Player::ItemVolume, Player::ItemSubs,
-                        Player::ItemAudio, Player::ItemSpeed, Player::ItemFullscreen, Player::ItemThumbs, Player::ItemDelete}) {
+                        Player::ItemAudio, Player::ItemSpeed, Player::ItemFullscreen, Player::ItemThumbs, Player::ItemOptions}) {
             const auto other = id == Player::ItemPlay ? Player::ItemVolume : Player::ItemPlay;
             Gesture(p.bottomWnd_, Control(p, id), Control(p, other), id, actions);
         }
@@ -362,7 +454,7 @@ struct CaptionTests {
     static void Alignment(PachiriApp& app, Player& p) {
         for (auto [act,id] : {std::pair{ToolAction::Prev, Player::ItemPrev}, {ToolAction::Next, Player::ItemNext},
                 {ToolAction::InfoToggle, Player::ItemSpeed}, {ToolAction::ThumbsToggle, Player::ItemThumbs},
-                {ToolAction::Fullscreen, Player::ItemFullscreen}, {ToolAction::Delete, Player::ItemDelete}}) {
+                {ToolAction::Fullscreen, Player::ItemFullscreen}, {ToolAction::MoreOptions, Player::ItemOptions}}) {
             auto b = std::find_if(app.buttons_.begin(),app.buttons_.end(),[&](const UiButton& v){return v.action==act;});
             check(b!=app.buttons_.end(), "missing common photo control");
             if (act==ToolAction::Prev || act==ToolAction::Next) {
@@ -489,6 +581,38 @@ struct CaptionTests {
         std::cout << "OK: exact #141414 in Direct2D, photo and video erase handlers and loading layer\n";
     }
 
+    static void SliderPixels(Player& p) {
+        const auto dpi=p.dpi_;
+        const auto volume=p.volume_;
+        const bool muted=p.muted_;
+        p.volume_=60;
+        p.muted_=false;
+        for (int scale : {96,120,144,192}) {
+            p.dpi_=(float)scale;
+            p.Layout();
+            const auto bar=p.Bar();
+            const auto slider=bar.Middle(210,74);
+            const auto ink=0xff000000u|p.AccentStyle().accent;
+            // Count fully covered rows away from the rounded ends and thumbs.
+            auto rows=[&](const auto& layer,float x,int center) {
+                const int col=p.Px(x);
+                check(layer.bits && col>=0 && col<layer.w,"slider surface available");
+                const auto pixels=static_cast<const unsigned*>(layer.bits);
+                int n=0;
+                for(int y=center-p.Px(4);y<=center+p.Px(4);++y)
+                    if(y>=0 && y<layer.h && pixels[y*layer.w+col]==ink) ++n;
+                return n;
+            };
+            const int seekRows=rows(p.timeline_,bar.Seek().left+24,p.timeline_.h/2);
+            const int volRows=rows(p.bottom_,slider.left+14,p.Px((slider.top+slider.bottom)/2));
+            std::cout << "Slider rows at " << scale << " dpi: seek=" << seekRows << ", volume=" << volRows << std::endl;
+            check(volRows==seekRows && seekRows==p.Px(3),"same full accent thickness on volume and timeline");
+        }
+        p.volume_=volume;
+        p.muted_=muted;
+        p.dpi_=dpi;
+    }
+
     static void Overlay(PachiriApp& app, Player& p) {
         p.DestroyWindows();
         check(p.CreateDeviceIndependent(),"create Direct2D resources");
@@ -498,6 +622,7 @@ struct CaptionTests {
         p.loaded_=p.paused_=true;
         p.duration_=13; p.timePos_=4;
         p.hudMotion_.Reset(1); p.hudAlpha_=1;
+        SliderPixels(p);
         p.ContinueStrip(1);
         p.Layout();
         check(p.StripPixels()==p.Px(STRIP_HEIGHT), "strip shown");
@@ -664,6 +789,7 @@ struct CaptionTests {
 
     static void CommonMenu(HMENU menu, bool info, bool mirrored) {
         check(menu!=nullptr, "native context menu");
+        check(GetMenuState(menu,MediaMenu::PhotoFolders,MF_BYCOMMAND)==MF_ENABLED,"subfolders on photo and video menus");
         const auto updates=GetSubMenu(menu,GetMenuItemCount(menu)-1);
         check(updates && GetMenuItemID(updates,1)==MediaMenu::CheckUpdates &&
               GetMenuItemID(updates,2)==MediaMenu::AutoUpdates,"same update controls");
@@ -810,6 +936,22 @@ struct CaptionTests {
         check(panel.detail_==L"Error de prueba" && panel.Choice(),"visible setup failure with retry");
         click(2,true);
         check(!panel.Active(),"continue using the portable after a failure");
+        auto& notice=app.VideoActive() ? app.video_->toastText_ : app.toastText_;
+        notice.clear();
+        MSG msg{};
+        {
+            Edit::Handle out(INVALID_HANDLE_VALUE),in(INVALID_HANDLE_VALUE);
+            check(CreatePipe(&panel.background_.status,&out.h,nullptr,0) &&
+                  CreatePipe(&in.h,&panel.background_.answer,nullptr,0),"current background pipes");
+            panel.backgroundAuto_=true;
+            panel.backgroundState_=S::Checking;
+            char current[20]="U";
+            check(WriteFile(out.h,current,20,&bytes,nullptr) && bytes==20,"background up to date");
+            SendMessageW(h,WM_TIMER,Updates::BackgroundTimer,0);
+            check(!panel.Active() && notice.empty() && !panel.pending_.answer &&
+                  !PeekMessageW(&msg,h,Updates::ShowPanel,Updates::ShowPanel,PM_REMOVE),
+                  "up to date stays silent");
+        }
         Edit::Handle autoOut(INVALID_HANDLE_VALUE),autoIn(INVALID_HANDLE_VALUE);
         check(CreatePipe(&panel.background_.status,&autoOut.h,nullptr,0) &&
               CreatePipe(&autoIn.h,&panel.background_.answer,nullptr,0),"background pipes");
@@ -817,17 +959,620 @@ struct CaptionTests {
         panel.backgroundState_=S::Checking;
         char ready[20]="R1.4.0";
         check(WriteFile(autoOut.h,ready,20,&bytes,nullptr) && bytes==20,"background ready");
-        panel.PollBackground(h,false);
-        check(!panel.Active() && panel.pending_.answer,"defer automatic notice during an edit");
-        panel.PollBackground(h,true);
-        MSG msg{};
-        check(PeekMessageW(&msg,h,Updates::ShowPanel,Updates::ShowPanel,PM_REMOVE),"automatic notification");
-        DispatchMessageW(&msg);
-        check(panel.Active() && panel.state_==S::Ready && panel.pendingVersion_==L"1.4.0","automatic ready screen");
+        check(!panel.PollBackground(h,false) && !panel.Active() && panel.pending_.answer,
+              "defer automatic notice during an edit");
+        SendMessageW(h,WM_TIMER,Updates::BackgroundTimer,0);
+        check(!panel.Active() && notice.find(L"al cerrar")!=notice.npos &&
+              !PeekMessageW(&msg,h,Updates::ShowPanel,Updates::ShowPanel,PM_REMOVE),
+              "one non-blocking notice for a verified automatic download");
+        notice.clear();
+        SendMessageW(h,WM_TIMER,Updates::BackgroundTimer,0);
+        check(notice.empty(),"late timer cannot repeat the notice");
+        SendMessageW(h,Updates::ShowPanel,(WPARAM)S::Checking,0);
+        check(panel.Active() && panel.state_==S::Ready && panel.pendingVersion_==L"1.4.0",
+              "manual check can still restart after an automatic notice");
         click(2,true);
         panel.pending_.Close();
         std::cout << "OK: integrated " << (app.VideoActive() ? "video" : "photo")
                   << " update panel, DPI, motion, consent, progress and keyboard\n";
+    }
+
+    static void PhotoTree(PachiriApp& app,const fs::path& jpg,const fs::path& mp4) {
+        const auto root=jpg.parent_path()/L"Móvil con fechas";
+        const auto blank=root/L"Vacía";
+        fs::create_directories(blank);
+        // No photos at the root. Each subfolder reuses the same ten names.
+        for (int i=1;i<=100;++i) {
+            auto dir=root/(L"Mes "+std::to_wstring(i));
+            if (i==2) dir/=L"Día 31";
+            fs::create_directories(dir);
+            for (int k=1;k<=10;++k) {
+                const auto dst=dir/(L"Foto "+std::to_wstring(k)+L".JPG");
+                std::error_code ec;
+                fs::create_hard_link(jpg,dst,ec);
+                if (ec) fs::copy_file(jpg,dst);
+            }
+        }
+        fs::copy_file(mp4,root/L"Mes 1"/L"video.mp4");
+        fs::copy_file(jpg,root/L"._residuo.jpg");
+        fs::copy_file(jpg,root/L"oculta.jpg");
+        check(SetFileAttributesW((root/L"oculta.jpg").c_str(),FILE_ATTRIBUTE_HIDDEN),"hidden test photo");
+        auto shell=[](const fs::path& path) {
+            ComPtr<IShellItem> item;
+            check(SUCCEEDED(SHCreateItemFromParsingName(path.c_str(),nullptr,IID_PPV_ARGS(&item))),"synthetic Shell item");
+            return item;
+        };
+        auto pump=[&] {
+            auto until=GetTickCount64()+8000;
+            while (app.photoSearch_ && GetTickCount64()<until) {
+                SendMessageW(app.hwnd_,WM_TIMER,TIMER_PHOTO_SEARCH,0);
+                Sleep(4);
+            }
+            check(!app.photoSearch_,"complete asynchronous folder scan");
+        };
+        auto select=[&](const fs::path& path) {
+            auto folder=shell(path);
+            PhotoFolders::testSelection=folder.Get();
+            app.PhotoCommand(MediaMenu::PhotoFolders);
+            PhotoFolders::testSelection=nullptr;
+            check(!!app.photoSearch_,"picker started folder search");
+        };
+        ComPtr<IFileOpenDialog> picker;
+        FILEOPENDIALOGOPTIONS flags{};
+        check(SUCCEEDED(PhotoFolders::CreatePicker(picker)) && SUCCEEDED(picker->GetOptions(&flags)) &&
+              (flags&FOS_PICKFOLDERS) && !(flags&FOS_FORCEFILESYSTEM),"folder picker accepts storage without drive letters");
+        app.folderFiles_.clear();
+        app.LoadCurrentIndex();
+        auto menu=app.BuildPhotoMenu();
+        check(GetMenuState(menu,MediaMenu::PhotoFolders,MF_BYCOMMAND)==MF_ENABLED,"subfolders on welcome screen");
+        DestroyMenu(menu);
+        select(root);
+        pump();
+        auto& list=app.folderFiles_;
+        const auto one=root/L"Mes 1"/L"Foto 1.JPG";
+        const auto two=root/L"Mes 2"/L"Día 31"/L"Foto 1.JPG";
+        check(app.photoRoot_==root.wstring() && list.size()==1000 && app.image_.path==one.wstring() &&
+              !app.image_.frames.empty() && list[9]==(root/L"Mes 1"/L"Foto 10.JPG").wstring() &&
+              list[10]==two.wstring() && list.back()==(root/L"Mes 100"/L"Foto 10.JPG").wstring(),
+              "1000 photos, natural order, nested paths and repeated names, excluding videos");
+        for (int i=0;i<10;++i) SendMessageW(app.hwnd_,WM_KEYDOWN,VK_NEXT,0);
+        check(app.image_.path==two.wstring() && app.BuildTopHeaderText().find(L"Día 31")!=std::wstring::npos,
+              "Page Down crosses folders with source label");
+        SendMessageW(app.hwnd_,WM_KEYDOWN,VK_PRIOR,0);
+        check(app.currentIndex_==9 && app.image_.path==list[9],"Page Up returns across boundary");
+        auto stayed=app.image_.path;
+        app.PhotoCommand(MediaMenu::PhotoFolders);
+        check(!app.photoSearch_ && list.size()==1000 && app.image_.path==stayed,"dismiss picker without losing position");
+        select(blank);
+        pump();
+        check(list.size()==1000 && app.image_.path==stayed && app.toastText_.find(L"No se encontraron")!=std::wstring::npos,
+              "empty tree retains the current view");
+        select(root);
+        SendMessageW(app.hwnd_,WM_KEYDOWN,VK_ESCAPE,0);
+        check(!app.photoSearch_ && app.image_.path==stayed,"cancel in-flight scan");
+        app.PhotoCommand(MediaMenu::ExitFolders);
+        check(app.photoRoot_.empty() && app.image_.path==stayed && app.folderScanThread_.joinable(),"leave gallery in current folder");
+        app.folderScanThread_.join();
+        app.OnFolderScanReady();
+        check(list.size()==11 && list[app.currentIndex_]==stayed,"ordinary folder includes video again");
+        select(root);
+        app.OpenPathFast(two.parent_path().wstring());
+        SendMessageW(app.hwnd_,WM_TIMER,TIMER_PHOTO_SEARCH,0);
+        check(list.size()==10 && !app.photoSearch_ && app.photoRoot_.empty(),"ordinary open cancels search and ignores late replies");
+        app.OpenPathFast(root.wstring());
+        check(list.size()==10 && app.photoRoot_.empty(),"ordinary opening of an empty parent never descends");
+
+        // Simulate a slow share. The next batch is available to the worker
+        // but the UI has not yet consumed it when Next is pressed.
+        fs::copy_file(jpg,blank/L"principal.jpg");
+        fs::create_directory(blank/L"nested");
+        fs::copy_file(jpg,blank/L"nested"/L"otra.jpg");
+        select(blank);
+        pump();
+        check(list.size()==2 && list.front()==(blank/L"principal.jpg").wstring() &&
+              list.back()==(blank/L"nested"/L"otra.jpg").wstring(),"include photos in the root and its children");
+        app.Navigate(1);
+        const auto previous=app.image_.path;
+        app.photoSearch_=PhotoFolders::Search::Start({(root/L"Mes 1").wstring(),{}});
+        check(!!app.photoSearch_,"start delayed batch");
+        app.Navigate(1);
+        check(app.image_.path==previous && app.advanceWhenReady_,"no wrap while discovery is running");
+        pump();
+        check(list.size()==12 && app.currentIndex_==2 && app.image_.path==one.wstring(),
+              "apply pending Next exactly once when more photos arrive");
+
+        // Exercise the same cross-apartment PIDL + stream route with a local
+        // Shell item. A real portable device remains a separate hardware test.
+        auto id=DevicePhotos::Identify(shell(one).Get());
+        check(!!id,"Shell identity");
+        auto key=DevicePhotos::Register(L"Teléfono\\202601\\Foto 1.JPG",id);
+        app.fullRes_.Start(app.hwnd_,WM_APP_FULLRES_READY);
+        app.photoRoot_=L"Teléfono";
+        list={key};
+        app.currentIndex_=0;
+        app.LoadCurrentIndex();
+        const auto until=GetTickCount64()+4000;
+        while (app.devicePending_ && GetTickCount64()<until) { app.OnFullResReady(); Sleep(5); }
+        check(!app.devicePending_ && !app.image_.frames.empty() &&
+              app.BuildTopHeaderText().find(L"202601")!=std::wstring::npos,"read an ID-backed photo without importing it");
+        menu=app.BuildPhotoMenu();
+        check(GetMenuState(menu,MediaMenu::Mirror,MF_BYCOMMAND)&MF_GRAYED,"device originals are read-only");
+        DestroyMenu(menu);
+        app.PhotoCommand(MediaMenu::ExitFolders);
+        check(list.empty() && app.image_.path.empty() && !DevicePhotos::Lookup(key),"forget device IDs on exit");
+        std::cout << "OK: opt-in 100 folders x 10 photos, picker, order, navigation, cancel, ordinary open and Shell stream\n";
+    }
+
+    static void CompactAudio(PachiriApp& app,Player& p) {
+        // Use the real audio layers on the hidden child without changing its parent.
+        // PinWindowChecks exercises the native frame on a top-level test window.
+        RECT normal{};
+        GetClientRect(app.hwnd_,&normal);
+        const auto dpi=p.dpi_;
+        AppSettings stale;
+        stale.Load();
+        app.mini_.active=true;
+        app.mini_.position=7345;
+        p.host_.rememberMini();
+        check(stale.Save(),"save unrelated settings from a stale window");
+        AppSettings fresh;
+        fresh.Load();
+        check(fresh.miniPosition==7345,"compact position survives restart and unrelated saves");
+        auto menu=p.BuildContextMenu();
+        for (auto id : {9,10,11,12,13,14,15,16,20,24})
+            check(GetMenuState(menu,id,MF_BYCOMMAND)!=UINT(-1),"compact restore, centre, list, close, rates");
+        DestroyMenu(menu);
+        for (int scale : {96,120,144,192}) {
+            app.dpi_=p.dpi_=(float)scale;
+            SetWindowPos(app.hwnd_,nullptr,0,0,p.Px(AudioMini::Width),p.Px(AudioMini::Height),
+                         SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);
+            p.Layout();
+            const auto bar=p.Bar();
+            const auto controls=p.BottomItems();
+            check(bar.compact && controls.size()==7 && !p.controlsInset_ && !p.stripPx_,
+                  "compact has only basic controls and no strip");
+            for (const auto& it:controls) {
+                if (it.id==Player::ItemSeek) continue;
+                check(std::abs((it.r.top-bar.box.top)-(bar.box.bottom-it.r.bottom))<.01f &&
+                      it.r.top>=bar.Seek().bottom-.01f,"buttons centred between rail and lower border");
+            }
+            auto options=Control(p,Player::ItemOptions);
+            SendMessageW(p.bottomWnd_,WM_MOUSEMOVE,0,options);
+            p.DrawBottom();
+            const auto pixels=static_cast<const unsigned*>(p.bottom_.bits);
+            const int column=GET_X_LPARAM(options)-p.Px(6);
+            int first=p.bottom_.h, last=-1;
+            for(int y=0;y<p.bottom_.h;++y) {
+                if(pixels[y*p.bottom_.w+column]!=0xff42454a) continue;
+                first=(std::min)(y,first); last=y;
+            }
+            const int upper=first-p.Px(bar.box.top), lower=p.Px(bar.box.bottom)-last-1;
+            check(last>first && upper>0 && std::abs(upper-lower)<=1,"rendered hover margins balanced");
+            bool opened=false;
+            MediaMenu::testSelection=[&](HMENU,POINT pt,bool anchored)->UINT {
+                RECT window{};
+                GetWindowRect(app.hwnd_,&window);
+                opened=anchored && pt.y>window.bottom && pt.x<window.right && pt.x>window.right-p.Px(12);
+                return 0;
+            };
+            SendMessageW(p.bottomWnd_,WM_LBUTTONDOWN,MK_LBUTTON,options);
+            check(!opened && p.miniGrab_,"compact button can still start a drag");
+            SendMessageW(p.bottomWnd_,WM_LBUTTONUP,0,options);
+            MediaMenu::testSelection=nullptr;
+            p.menuDismissTick_=0;
+            check(opened,"compact More opens below the player on release");
+            // Return to the original button before releasing. This is still a drag.
+            RECT here{};
+            GetWindowRect(app.hwnd_,&here);
+            app.mini_.work={here.left,here.top,here.right,here.bottom};
+            const auto play=Control(p,Player::ItemPlay);
+            const auto moved=MAKELPARAM(GET_X_LPARAM(play)+p.Px(38),GET_Y_LPARAM(play));
+            const bool beforeMove=p.paused_;
+            SendMessageW(p.bottomWnd_,WM_LBUTTONDOWN,MK_LBUTTON,play);
+            SendMessageW(p.bottomWnd_,WM_MOUSEMOVE,MK_LBUTTON,moved);
+            check(p.miniMoved_,"compact motion crosses drag threshold");
+            SendMessageW(p.bottomWnd_,WM_LBUTTONUP,0,play);
+            check(!p.miniGrab_&&p.Compact()&&beforeMove==p.paused_,"releasing a compact drag never restores or pauses");
+            auto thin=[&] {
+                const auto& rail=p.timeline_;
+                const auto ink=static_cast<const unsigned*>(rail.bits);
+                int rows=0;
+                for(int y=0;y<rail.h;++y) {
+                    bool solid=false;
+                    for(int x=0;x<rail.w;++x) if((ink[y*rail.w+x]>>24)>4) {solid=true;break;}
+                    if(solid) ++rows;
+                }
+                check(rows==p.Px(2),"compact seek stays thin without a thumb or glow during drag");
+            };
+            thin();
+            const auto start=Control(p,Player::ItemSeek);
+            const auto end=MAKELPARAM(p.Px(250),p.Px(2));
+            // Freeze the playback clock so any pixel change comes from the pointer.
+            const bool paused=p.paused_;
+            p.paused_=true;
+            p.DrawBottom();
+            const auto& rail=p.timeline_;
+            const auto* data=static_cast<const unsigned*>(rail.bits);
+            const std::vector<unsigned> idle(data,data+rail.w*rail.h);
+            SendMessageW(p.bottomWnd_,WM_MOUSEMOVE,0,start);
+            check(p.hoverItem_==Player::ItemSeek &&
+                  std::equal(idle.begin(),idle.end(),static_cast<const unsigned*>(rail.bits)),
+                  "hover leaves all compact timeline pixels unchanged");
+            p.paused_=paused;
+            SendMessageW(p.bottomWnd_,WM_LBUTTONDOWN,MK_LBUTTON,start);
+            thin();
+            SendMessageW(p.bottomWnd_,WM_MOUSEMOVE,MK_LBUTTON,end);
+            check(p.draggingSeek_ && !p.miniGrab_ && p.timePos_>p.duration_*.7,"compact seek tracks pointer");
+            thin();
+            SendMessageW(p.bottomWnd_,WM_LBUTTONUP,0,end);
+            std::cout << "OK: compact hover gaps " << upper << "/" << lower << " px at " << scale << " dpi\n";
+        }
+        app.mini_.active=false;
+        app.dpi_=p.dpi_=dpi;
+        SetWindowPos(app.hwnd_,nullptr,0,0,normal.right,normal.bottom,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);
+        p.Layout();
+        check(stale.Save(false,true),"restore test compact preference");
+    }
+
+    static void QueueChecks() {
+        using namespace AudioView;
+        ListMotion motion;
+        motion.Aim(true,100);
+        for(int i=101;i<=500;++i){
+            double before=motion.value;
+            motion.Tick(i);
+            check(motion.value>before && motion.value<=1,"monotone list easing");
+        }
+        check(motion.value==1 && ListMotion::Curve(.95)>.999,"slow logarithmic landing in 400ms");
+        motion.Aim(false,510);motion.Tick(567);
+        double before=motion.value;
+        motion.Aim(true,567);
+        check(motion.value==before && before>0 && before<1,"reverse the closing list in place");
+        motion.Tick(605);motion.Aim(false,605);
+        check(motion.value>before && motion.to==0,"reverse again in mid-flight");
+        motion.Tick(1005);
+        check(!motion.Moving()&&!motion.value,"list settles exactly");
+        Scene scene;
+        for(const auto dims:{SIZE{528,297},SIZE{640,360},SIZE{880,535},SIZE{1920,1080}}){
+            scene.motion={};
+            scene.motion.Aim(true,100);
+            scene.motion.Tick(500);
+            scene.Measure(float(dims.cx),float(dims.cy));
+            check(scene.capacity>=3*Scene::Row && std::fmod(scene.capacity,Scene::Row)==0 &&
+                  scene.bottom<=scene.Limit() && scene.first+scene.capacity==scene.bottom,
+                  "only complete rows at rest, controls unobscured");
+            check(scene.closeY-15>=Scene::Head && scene.closeY+15<scene.top &&
+                  scene.Hit(dims.cx-32,scene.closeY,10)==Scene::Close,"list close clear of window controls");
+            scene.motion.Aim(false,500);
+            auto prev=scene.top;
+            for(int ms=1;ms<=400;++ms){
+                scene.motion.Tick(500+ms);
+                scene.Measure(float(dims.cx),float(dims.cy));
+                check(scene.top>=prev && scene.bottom<=scene.Limit() &&
+                      scene.Hit(dims.cx-32,scene.Limit()+1,10)==-1,"sheet descends without touching the player");
+                prev=scene.top;
+            }
+            check(!scene.SheetVisible() && scene.top-scene.hero>=scene.Limit() && scene.closeY-15>scene.Limit(),
+                  "entire heading, close button and sheet park below clip");
+        }
+        std::cout << "OK: full rows and clear toolbar throughout 400 closing samples at four window sizes\n";
+        Queue q;
+        q.Reset(1,0);
+        check(!q.Advance(1,true),"single song stops by default");
+        q.Cycle();
+        check(q.Advance(1,true)&&q.current==0,"repeat all in a single-track folder");
+        q.Reset(4,3);
+        check(q.Advance(1,true)&&q.current==0,"wrap on repeat all");
+        q.Cycle();
+        check(q.Advance(1,true)&&q.current==0&&q.Advance(1,false)&&q.current==1,"manual skip overrides repeat one");
+        q.Cycle();q.Reset(10,4);q.Mix();
+        for(int round=0;round<100;++round){
+            bool seen[10]={};
+            seen[q.current]=true;
+            for(int i=1;i<10;++i){
+                auto prev=q.current;
+                check(q.Advance(1,true)&&!seen[q.current],"no duplicates in shuffle round");
+                auto chosen=q.current;
+                seen[chosen]=true;
+                check(q.Advance(-1,false)&&q.current==prev&&q.Advance(1,false)&&q.current==chosen,
+                      "previous and next retrace shuffled history");
+            }
+            auto prev=q.current;
+            check(!q.Advance(1,true)&&q.Advance(1,false)&&q.current!=prev,"stop or continue into another shuffled round");
+        }
+        check(q.history.size()<=20,"bounded shuffle history");
+        std::cout << "OK: reversible 400 ms list, repeat off/all/one, single song, 100 shuffle rounds and history\n";
+    }
+
+    static void AudioPlayback(PachiriApp& app,Player& p,const fs::path& photo,const fs::path& clip) {
+        QueueChecks();
+        const auto dir=clip.parent_path()/L"audio";
+        const auto cover=dir/L"cover.jpg";
+        fs::copy_file(photo,cover);
+        const auto movie=dir/L"movie.mp4";
+        fs::copy_file(clip,movie);
+        auto tracks=ListImagesInDirectory((dir/L"Sonido de prueba.MP3").wstring());
+        const auto gallery=ListImagesInDirectory(cover.wstring());
+        check(tracks.size()==4 && gallery.size()==2 && gallery.front()==cover.wstring() &&
+              gallery.back()==movie.wstring() && ListImagesInDirectory(movie.wstring())==gallery &&
+              std::all_of(tracks.begin(),tracks.end(),IsAudioFile),
+              "opening a track does not mix songs into the photo gallery");
+        app.folderFiles_=tracks;
+        app.currentIndex_=0;
+        app.settings_.videoMuted=true;
+        app.settings_.showThumbnails=true;
+        app.SetupThumbnailsForFolder();
+        auto waitFor=[&](auto ready,const char* why) {
+            const auto deadline=GetTickCount64()+5000;
+            while (!ready() && p.errorText_.empty() && GetTickCount64()<deadline) {
+                p.ProcessEvents(); Sleep(5);
+            }
+            check(ready() && p.errorText_.empty(),why);
+        };
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> reflection;
+        for (size_t i=0;i<tracks.size();++i) {
+            app.currentIndex_=i;
+            app.LoadCurrentIndex();
+            check(app.VideoActive() && p.IsAudio() && p.Path()==tracks[i],"route audio to the player");
+            waitFor([&]{return p.loaded_ && p.duration_>2.9 && p.Position()>.08 &&
+                               p.Integer("audio-params/samplerate")==44100;},"decode real stereo audio and advance playback");
+            check(!p.CanZoom() && p.HudWanted(p.lastActivity_+4000) && InputAlpha(p)==255,
+                  "audio uses an opaque backdrop and persistent controls");
+            auto m=p.BuildContextMenu();
+            check(GetMenuState(m,MediaMenu::Mirror,MF_BYCOMMAND)==UINT(-1) &&
+                  GetMenuState(m,MediaMenu::PinWindow,MF_BYCOMMAND)!=UINT(-1) &&
+                  GetMenuState(m,MediaMenu::Info,MF_BYCOMMAND)!=UINT(-1),"audio menu excludes video edits");
+            DestroyMenu(m);
+            check(!p.Details().empty() && !p.audioTitle_.empty(),"audio details");
+            HDC dc=GetDC(p.inputWnd_);
+            const bool painted=dc && p.PaintAudio(dc);
+            if (dc) ReleaseDC(p.inputWnd_,dc);
+            check(painted,"draw audio backdrop");
+            check(p.scene_.vinyl.light&&p.scene_.vinyl.cut&&p.scene_.vinyl.halo&&
+                  p.scene_.vinyl.grooves&&p.scene_.vinyl.sleeve,"native vinyl highlights, grooves and default cover");
+            if(!i)reflection=p.scene_.vinyl.light;
+            else check(reflection.Get()==p.scene_.vinyl.light.Get(),"reuse the vinyl across tracks");
+            const auto point=Control(p,Player::ItemSeek);
+            SendMessageW(p.bottomWnd_,WM_MOUSEMOVE,0,point);
+            check(!p.hoverArmed_ && p.hoverItem_==Player::ItemSeek,"no video preview decoder for audio");
+            SendMessageW(p.bottomWnd_,WM_LBUTTONDOWN,MK_LBUTTON,point);
+            check(p.paused_ && std::abs(p.timePos_-p.duration_*.5)<.02,"audio seeks on press");
+            SendMessageW(p.bottomWnd_,WM_LBUTTONUP,0,point);
+            waitFor([&]{return !p.paused_ && p.Position()>p.duration_*.5+.03;},"resume audio after the click");
+            SendMessageW(p.bottomWnd_,WM_MOUSELEAVE,0,0);
+            if (!i) {
+                CompactAudio(app,p);
+                auto click=[&](Player::Item id){
+                    const auto pt=Control(p,id);
+                    SendMessageW(p.bottomWnd_,WM_LBUTTONDOWN,MK_LBUTTON,pt);
+                    SendMessageW(p.bottomWnd_,WM_LBUTTONUP,0,pt);
+                };
+                click(Player::ItemShuffle);check(app.audioQueue_.shuffle,"activate shuffle via audio button");
+                click(Player::ItemShuffle);
+                click(Player::ItemRepeat);click(Player::ItemRepeat);
+                check(!app.audioQueue_.shuffle&&app.audioQueue_.repeat==AudioView::Repeat::One,"repeat one via audio button");
+                click(Player::ItemThumbs);
+                check(p.ListVisible() && app.settings_.showThumbnails,"playlist independent from the photo strip");
+                p.scene_.motion.Tick(ViewerBar::Milliseconds()+401);
+                auto canvas=GetDC(p.inputWnd_);
+                check(canvas&&p.PaintAudio(canvas),"paint open playlist with real audio metadata");
+                ReleaseDC(p.inputWnd_,canvas);
+                auto coord=[&](float x,float y){return MAKELPARAM(p.Px(x),p.Px(y));};
+                auto row=[&](int i){return coord(110,p.scene_.first+18+36*i);};
+                auto drag=[&](LPARAM a,LPARAM b){
+                    SendMessageW(p.inputWnd_,WM_LBUTTONDOWN,MK_LBUTTON,a);
+                    SendMessageW(p.inputWnd_,WM_MOUSEMOVE,MK_LBUTTON,b);
+                    SendMessageW(p.inputWnd_,WM_LBUTTONUP,0,b);
+                };
+                drag(row(0),row(1));
+                check(app.currentIndex_==1&&app.folderFiles_[1]==tracks[0]&&p.Path()==tracks[0],"drag a row without changing song");
+                drag(row(1),row(0));
+                check(app.currentIndex_==0&&app.folderFiles_==tracks,"restore row order");
+                auto& s=p.scene_;
+                const auto edge=coord(s.cx+s.radius*.7f,s.cy);
+                SendMessageW(p.inputWnd_,WM_LBUTTONDOWN,MK_LBUTTON,edge);
+                const auto initial=p.Position();
+                check(s.grabbing&&p.Paused(),"grab disc pauses playback");
+                const auto quarter=coord(s.cx,s.cy-s.radius*.7f);
+                SendMessageW(p.inputWnd_,WM_MOUSEMOVE,MK_LBUTTON,quarter);
+                check(std::abs(p.Position()-(initial-AudioView::Scene::Period*.25))<.08,"quarter turn backwards follows pointer");
+                SendMessageW(p.inputWnd_,WM_LBUTTONUP,0,quarter);
+                waitFor([&]{return !s.grabbing&&!p.Paused()&&p.Position()>.1;},"release the disc resumes playback");
+                SendMessageW(app.hwnd_,WM_KEYDOWN,'B',0);
+                check(!p.ListVisible() && app.settings_.showThumbnails,"B closes playlist without changing the photo strip");
+            }
+        }
+        auto finish=[&]{
+            MSG msg{};
+            while(PeekMessageW(&msg,app.hwnd_,WM_APP_VIDEO_NAV,WM_APP_VIDEO_NAV,PM_REMOVE)){}
+            p.seekSent_=-1;p.SeekAbsolute(p.duration_-.24);
+            waitFor([&]{return p.eof_;},"reach the natural end through mpv");
+            check(PeekMessageW(&msg,app.hwnd_,WM_APP_VIDEO_NAV,WM_APP_VIDEO_NAV,PM_REMOVE)&&
+                  msg.wParam==2&&p.AudioEnded(msg.lParam),"end posts a single matching navigation event");
+            DispatchMessageW(&msg);
+            check(!PeekMessageW(&msg,app.hwnd_,WM_APP_VIDEO_NAV,WM_APP_VIDEO_NAV,PM_REMOVE),"no duplicate navigation");
+        };
+        finish();
+        waitFor([&]{return !p.eof_&&!p.Paused()&&p.Position()>.04&&p.Position()<1&&p.Path()==tracks.back();},"repeat current song");
+        p.ClickItem(Player::ItemRepeat);
+        finish();
+        check(p.eof_&&p.Path()==tracks.back(),"off stops on the last song");
+        SendMessageW(app.hwnd_,WM_KEYDOWN,VK_NEXT,0);
+        MSG msg{};
+        check(PeekMessageW(&msg,app.hwnd_,WM_APP_VIDEO_NAV,WM_APP_VIDEO_NAV,PM_REMOVE)&&msg.wParam==1,"Av Pag on audio");
+        DispatchMessageW(&msg);
+        waitFor([&]{return p.loaded_ && p.Path()==tracks.front() && p.Position()>.05;},"manual navigation wraps to first audio");
+        finish();
+        waitFor([&]{return p.loaded_ && p.Path()==tracks[1] && p.Position()>.05;},"advance automatically to the next song");
+        std::cout << "OK: compact drag without click, list reorder, vinyl seek, mpv repeat, stop, Av Pag and automatic next\n";
+        app.folderFiles_=gallery;
+        app.currentIndex_=1;
+        app.LoadCurrentIndex(false,0,true);
+        waitFor([&]{return p.loaded_ && !p.IsAudio() && InputAlpha(p)==1;},"switch back from audio to video");
+        check(!p.scene_.vinyl.light&&!p.audioTarget_,"release audio drawing resources for video");
+        app.Navigate(1);
+        check(!app.VideoActive() && !app.image_.frames.empty() && app.image_.path==cover.wstring(),"video wraps to photo past audio");
+        app.Navigate(1);
+        waitFor([&]{return p.loaded_ && !p.IsAudio() && p.Path()==movie.wstring();},"photo advances only to video");
+        app.Navigate(-1);
+        check(!app.VideoActive() && app.image_.path==cover.wstring(),"previous also skips all music");
+        std::cout << "OK: MP3 WAV AIFF FLAC, details, playback, seek, audio gallery isolation, back to video and photo\n";
+    }
+
+    static void TimelineHover(Player& p) {
+        auto& api=video::Api();
+        check(api.set_property_string(p.mpv_,"pause","yes")>=0,"pause for hover test");
+        p.ProcessEvents();
+        p.ShowFileControls();
+        // The hidden window has no animation pump. Settle the open strip
+        // before aiming at the timeline it displaces.
+        p.ContinueStrip(1.f);
+        p.Layout();
+        auto point=[&](float f) {
+            const auto bar=p.Bar();
+            const auto t=bar.Seek();
+            return MAKELPARAM(p.Px(t.left+(t.right-t.left)*f),p.Px(bar.box.top-1.5f));
+        };
+        auto hover=[&](float f) { SendMessageW(p.bottomWnd_,WM_MOUSEMOVE,0,point(f)); };
+        auto leave=[&] { SendMessageW(p.bottomWnd_,WM_MOUSELEAVE,0,0); };
+        auto timeVisible=[&] {
+            const auto& bar=p.bottom_;
+            const auto pixels=static_cast<const unsigned*>(bar.bits);
+            const int cx=p.Px(p.mouseDipX_), cy=p.Px(p.Bar().box.top-42.f);
+            int bright=0;
+            for (int y=cy-p.Px(9); y<=cy+p.Px(9); ++y)
+                for (int x=cx-p.Px(23); x<=cx+p.Px(23); ++x)
+                    if (x>=0 && x<bar.w && y>=0 && y<bar.h &&
+                        (pixels[y*bar.w+x]&255)>160) ++bright;
+            return bar.presentedAlpha==255 && bright>10;
+        };
+        auto above=[](HWND front,HWND back) {
+            for (auto h=GetWindow(front,GW_HWNDNEXT);h;h=GetWindow(h,GW_HWNDNEXT))
+                if (h==back) return true;
+            return false;
+        };
+        auto position=[&] {
+            double sec=-1;
+            check(api.get_property(p.mpv_,"time-pos",MPV_FORMAT_DOUBLE,&sec)>=0,"time before and after hover");
+            return sec;
+        };
+        auto waitFrame=[&] {
+            auto ready=[&] {
+                return p.previewShown_ && !p.previewFade_ && p.previewFrame_ &&
+                       std::abs(p.previewFrame_->seconds-p.TrackTime(p.mouseDipX_))<.002;
+            };
+            const auto timeout=GetTickCount64()+5000;
+            while (!ready() && !p.previewFailed_ && GetTickCount64()<timeout) {
+                MSG m{};
+                while (PeekMessageW(&m,p.bottomWnd_,WM_TIMER,WM_TIMER,PM_REMOVE)) DispatchMessageW(&m);
+                check(timeVisible(),"timestamp stays visible during decoding and fade");
+                Sleep(4);
+            }
+            check(ready() && p.preview_.presentedAlpha==255,"render frame at latest pointer position");
+            // Drawing pixels into a hidden or occluded window is not enough.
+            const auto image=p.preview_.hwnd;
+            check((GetWindowLongPtrW(image,GWL_STYLE)&WS_VISIBLE) && above(p.bottomWnd_,image) &&
+                  above(image,p.inputWnd_) && above(image,p.hostWnd_),"real window order: time, image, input, video");
+            check(timeVisible(),"time stays above the decoded frame");
+        };
+        const auto start=position();
+        const auto& line=p.timeline_;
+        const int row=p.ControlsHeight()-p.Px(p.kBotH)+p.Px(p.Bar().box.top)-p.lastRailY_-p.Px(1.5f);
+        auto pixel=[&](int x,int y) {
+            check(x>=0 && x<line.w && y>=0 && y<line.h,"timeline sample inside surface");
+            return static_cast<const unsigned*>(line.bits)[y*line.w+x];
+        };
+        auto checkLight=[&](float f) {
+            const int cx=GET_X_LPARAM(point(f));
+            auto light=[&](int dx) {
+                const auto rgb=pixel(cx+p.Px(float(dx)),row);
+                return (rgb&255)+((rgb>>8)&255)+((rgb>>16)&255);
+            };
+            for (int side : {-1,1})
+                check(light(0)>light(side*16) && light(side*16)>light(side*40),
+                      "hover light fades along both sides of the rail");
+            check((pixel(cx,row-p.Px(3))>>24)<50 && (pixel(cx,row+p.Px(3))>>24)<50,
+                  "no vertical marker at the pointer");
+        };
+        // Sample a uniform stretch of track away from the real playhead.
+        const float probe=start<p.duration_*.5 ? .68f : .32f;
+        const int cx=GET_X_LPARAM(point(probe));
+        const auto original=pixel(cx,row);
+        hover(probe);
+        check(p.hoverItem_==Player::ItemSeek && p.CanPreview(),"hover reaches visible timeline");
+        check(p.hoverArmed_ && p.previewTarget_<0 && !p.previewShown_,"brief pass does not decode");
+        check(timeVisible(),"show time before even starting the decoder");
+        checkLight(probe);
+        leave();
+        check(!timeVisible(),"remove time on leave");
+        check(pixel(cx,row)==original,"leaving the rail restores its original pixels");
+        SendMessageW(p.bottomWnd_,WM_TIMER,Player::kTimerHover,0);
+        check(!p.hoverArmed_ && !p.previewFrame_,"ignore stale timer on leave");
+        hover(probe);
+        check(p.hoverArmed_ && timeVisible(),"re-enter at the same coordinate");
+        // Simulate an unavailable frame without relying on codec-specific EOF behaviour.
+        KillTimer(p.bottomWnd_,Player::kTimerHover);
+        p.previewTarget_=p.PreviewSeconds();
+        p.previewFailed_=true;
+        p.DrawBottom();
+        check(timeVisible(),"time remains usable when no frame can be decoded");
+        hover(.12f);
+        check(p.hoverArmed_ && !p.previewFailed_,"recover on a new position without leaving the line");
+        waitFrame();
+        const bool pausedBefore=p.paused_;
+        p.paused_=false;
+        check(p.HudWanted(p.lastActivity_+4000),"keep timeline open when reading a stationary preview");
+        p.paused_=pausedBefore;
+        if (probe<.5f) checkLight(.12f);
+        const auto before=p.previewFrame_;
+        check(before->width>before->height && (GetWindowLongPtrW(p.preview_.hwnd,GWL_EXSTYLE)&WS_EX_TRANSPARENT),
+              "landscape preview passes clicks through");
+        for (auto f : {.69f,.22f,.81f,.15f,.91f}) {
+            hover(f);
+            RECT box{};
+            GetWindowRect(p.preview_.hwnd,&box);
+            MapWindowPoints(nullptr,p.parent_,reinterpret_cast<POINT*>(&box),2);
+            check(p.previewShown_ && !p.previewFade_ && p.previewFrame_ && timeVisible() &&
+                  (GetWindowLongPtrW(p.preview_.hwnd,GWL_STYLE)&WS_VISIBLE) &&
+                  std::abs((box.left+box.right)/2-GET_X_LPARAM(point(f)))<=1,
+                  "preview follows rapid reversals immediately without hiding or fading");
+        }
+        waitFrame();
+        if (probe>.5f) checkLight(.91f);
+        int paused=0;
+        check(api.get_property(p.mpv_,"pause",MPV_FORMAT_FLAG,&paused)>=0 && paused &&
+              std::abs(position()-start)<.001 && before->pixels!=p.previewFrame_->pixels,
+              "different preview frames without a seek on the player");
+        hover(.42f);
+        SendMessageW(p.bottomWnd_,WM_LBUTTONDOWN,MK_LBUTTON,point(.42f));
+        SendMessageW(p.bottomWnd_,WM_TIMER,Player::kTimerHover,0);
+        check(p.buttonPress_.Pressed(Player::ItemSeek) && !p.hoverArmed_ && !p.previewShown_ &&
+              !p.previewFrame_ && !(GetWindowLongPtrW(p.preview_.hwnd,GWL_STYLE)&WS_VISIBLE),
+              "scrub takes priority over pending hover");
+        auto checkThumb=[&](float f,bool pressed) {
+            const int center=GET_X_LPARAM(point(f));
+            check(std::abs(p.lastFillPx_-center)<1,"thumb at pointer on press and drag");
+            const auto ink=0xff000000u|p.AccentStyle().accent;
+            int height=0;
+            for(int y=0;y<line.h;++y) if(pixel(center,y)==ink) ++height;
+            const auto diameter=p.Px(pressed?11.f:9.f);
+            check(height>=diameter-2 && height<=diameter,"same active and resting thumb diameters as volume");
+            check((pixel(center+p.Px(12),row)&255)>(pixel(center+p.Px(40),row)&255),
+                  "glow remains next to the thumb without the thumbnail");
+        };
+        checkThumb(.42f,true);
+        SendMessageW(p.bottomWnd_,WM_MOUSEMOVE,MK_LBUTTON,point(.65f));
+        checkThumb(.65f,true);
+        SendMessageW(p.bottomWnd_,WM_LBUTTONUP,0,point(.65f));
+        checkThumb(.65f,false);
+        leave();
+        const int right=GET_X_LPARAM(point(.65f));
+        check(pixel(right+p.Px(12),row)==pixel(right+p.Px(40),row),"glow disappears on leave");
+        hover(.42f);
+        SendMessageW(p.bottomWnd_,WM_LBUTTONDOWN,MK_LBUTTON,point(.42f));
+        p.CancelButtonPress();
+        leave();
+        std::cout << "OK: timeline hover, Windows stacking, persistent timestamp, rapid movement, leave and scrub\n";
     }
 
     static void SharedStrip(PachiriApp& app, Player& p,const fs::path& photo,const fs::path& clip) {
@@ -845,6 +1590,10 @@ struct CaptionTests {
         const auto until=GetTickCount64()+4000;
         while (InputAlpha(p)!=1 && GetTickCount64()<until) { p.ProcessEvents(); Sleep(5); }
         check(InputAlpha(p)==1,"actual playback removes the cover");
+        check(!app.rt_,"no photo canvas allocated for direct video");
+        app.Render();
+        check(!app.rt_,"video paints on its own surfaces");
+        TimelineHover(p);
         UpdatePanelChecks(app);
         SendMessageW(app.hwnd_,WM_KEYDOWN,'B',0);
         SendMessageW(app.hwnd_,WM_KEYDOWN,'B',1L<<30);
@@ -854,7 +1603,8 @@ struct CaptionTests {
         fresh.Load();
         check(!fresh.showThumbnails,"stale window cannot undo video preference");
         app.Navigate(-1);
-        check(!app.VideoActive() && !app.StripOn() && !app.image_.frames.empty(),"photo follows video");
+        check(!app.VideoActive() && !app.StripOn() && !app.image_.frames.empty() &&
+              app.rt_ && !app.frameBitmaps_.empty(),"photo after video creates and fills the photo canvas");
         UpdatePanelChecks(app);
         SendMessageW(app.hwnd_,WM_KEYDOWN,'B',0);
         fresh.Load();
@@ -1171,9 +1921,19 @@ struct CaptionTests {
         up(Player::ItemVolSlider);
         check(std::abs(p.volume_ - 50) < 1, "volume on up");
         down(Player::ItemSeek);
-        check(p.timePos_ == 0, "seek waits");
+        check(std::abs(p.timePos_-.5)<.01 && std::abs(p.seekSent_-.5)<.01 && paused(),
+              "timeline jumps immediately on down");
+        const auto firstSeek=p.lastSeekTick_;
+        double selected=-1;
+        const auto seekLimit=GetTickCount64()+2000;
+        do {
+            Sleep(5);
+            if (get(p.mpv_,"time-pos",MPV_FORMAT_DOUBLE,&selected)>=0 && std::abs(selected-.5)<.09) break;
+        } while (GetTickCount64()<seekLimit);
+        check(std::abs(selected-.5)<.09,"decoder reaches the clicked position before mouse up");
         up(Player::ItemSeek);
-        check(std::abs(p.timePos_ - .5) < .01, "seek on up");
+        check(std::abs(p.timePos_-.5)<.01 && p.lastSeekTick_==firstSeek,
+              "release does not seek a second time");
         for (auto slider : {Player::ItemVolSlider, Player::ItemSeek}) {
             down(slider);
             auto xy = Control(p, slider);
@@ -1227,12 +1987,16 @@ struct CaptionTests {
             Sleep(5);
         }
         check(position()>=.47 && position()<.72 && !p.settlingUntil_,"decoder advances from release, not last preview");
+        const auto origin=p.timePos_;
         down(Player::ItemSeek);
         check(paused(),"second press also freezes playback");
-        const auto origin=p.timePos_;
         move(.15);
         SendMessageW(p.bottomWnd_,WM_CANCELMODE,0,0);
         check(!paused() && !GetCapture() && std::abs(p.timePos_-origin)<.005,"cancel restores playback");
+        SendMessageW(p.bottomWnd_,WM_LBUTTONDOWN,MK_LBUTTON,track(.8));
+        check(std::abs(p.timePos_-.8)<.005 && paused(),"new click selects a distant point immediately");
+        SendMessageW(app.hwnd_,WM_KEYDOWN,VK_ESCAPE,0);
+        check(!paused() && !GetCapture() && std::abs(p.timePos_-origin)<.005,"cancel even before the first move");
         down(Player::ItemSeek);
         move(.2);
         SendMessageW(app.hwnd_,WM_KEYDOWN,VK_ESCAPE,0);
@@ -1259,7 +2023,7 @@ struct CaptionTests {
               "delayed preview cannot undo a paused release");
         down(Player::ItemPlay);
         up(Player::ItemPlay);
-        std::cout << "OK: timeline pauses on press, holds preview, commits exact release, restores pause and handles cancellation\n";
+        std::cout << "OK: timeline jumps and pauses on press, exact drag, no duplicate seek, pause and cancel\n";
         std::cout << "OK: playback, mute, seek, volume and dragging using the test MP4\n";
         // Simulate older files with a reflected display matrix.
         for (const auto& source : {clip,mobile}) {
@@ -1311,6 +2075,21 @@ struct CaptionTests {
             p.ResetFileState();
             p.loaded_=false;
         }
+        // A missing index alone is ambiguous. The top-level media box of
+        // this fixture actually extends past the end of the shortened file.
+        const auto shortFile=clip.parent_path()/L"incomplete.mov";
+        fs::copy_file(clip,shortFile);
+        fs::resize_file(shortFile,fs::file_size(clip)/2);
+        std::wstring error;
+        check(!Edit::Movie::Open(clip.wstring()).truncated &&
+              p.Open(p.parent_,shortFile.wstring(),p.dpi_,0,true,error,0,true),"read shortened MOV");
+        const auto errorDeadline=GetTickCount64()+4000;
+        while (p.errorText_.empty() && GetTickCount64()<errorDeadline) { p.ProcessEvents(); Sleep(5); }
+        check(!p.loaded_ && !p.movie_.Valid() && p.movie_.truncated &&
+              p.errorText_==L"Vídeo incompleto. Falta parte del archivo.","explain truncated media on playback failure");
+        p.ResetFileState();
+        check(!p.movie_.truncated && p.errorText_.empty(),"clear failure before opening another video");
+        std::cout << "OK: truncated MOV reported on playback failure\n";
         std::cout << "OK: persistent movie matrix, no changes to audio or video samples, exact undo\n";
         std::cout << "OK: mirror, reopen, unmirror, H.264 and lossless HEVC copies, cancellation and collisions\n";
     }
@@ -1362,6 +2141,7 @@ struct CaptionTests {
         // The headless player is created by Playback instead of InitMpv.
         // Subscribe to the same time and pause notifications as the real player.
         check(video::Api().observe_property(p.mpv_,1,"time-pos",MPV_FORMAT_DOUBLE)>=0 &&
+              video::Api().observe_property(p.mpv_,2,"duration",MPV_FORMAT_DOUBLE)>=0 &&
               video::Api().observe_property(p.mpv_,3,"pause",MPV_FORMAT_FLAG)>=0,"observe restored playback");
         const auto src=(clip.parent_path()/L"legacy.mp4").wstring();
         fs::copy_file(clip,src);

@@ -10,20 +10,36 @@
 namespace MediaMenu {
 // Leave the low IDs to each viewer's own playback and navigation commands.
 enum Command : UINT { Copy = 101, Info, Left, Right, Mirror, CopyH264, CopyLossless, CheckUpdates, AutoUpdates,
-                      FixMirror, ColorBase=120, CustomColor=140 };
+                      FixMirror, PhotoFolders, StopSearch, ExitFolders, PinWindow, ColorBase=120, CustomColor=140 };
 
-inline void AddUpdates(HMENU menu) {
+inline void AddPhotoFolders(HMENU menu,bool scanning,bool active) {
+    AppendMenuW(menu,MF_STRING,PhotoFolders,L"Ver fotos de subcarpetas…");
+    if (scanning) AppendMenuW(menu,MF_STRING,StopSearch,L"Cancelar búsqueda\tEsc");
+    if (active) AppendMenuW(menu,MF_STRING,ExitFolders,L"Salir de la vista de subcarpetas");
+}
+
+// The top-level HWND survives photo/video switches. Read the actual Windows
+// flag on every menu open so even changes made by another tool are reflected.
+inline bool Pinned(HWND owner) {
+    return (GetWindowLongPtrW(owner,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
+}
+
+inline void AddWindowOptions(HMENU menu,HWND owner) {
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING|(Pinned(owner) ? MF_CHECKED : 0),PinWindow,L"Fijar siempre encima");
     HMENU sub=CreatePopupMenu();
     if (!sub) return;
     AppendMenuW(sub,MF_GRAYED,0,ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION));
     AppendMenuW(sub,MF_STRING,CheckUpdates,L"Buscar actualizaciones…");
     AppendMenuW(sub,MF_STRING|(Updates::Enabled() ? MF_CHECKED : 0),AutoUpdates,L"Actualizar automáticamente al cerrar");
-    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     if (!AppendMenuW(menu,MF_POPUP,(UINT_PTR)sub,L"Actualizaciones")) DestroyMenu(sub);
 }
 
-inline bool UpdateCommand(HWND owner,UINT cmd) {
-    if (cmd==CheckUpdates) Updates::Check(owner,true);
+inline bool WindowCommand(HWND owner,UINT cmd) {
+    if (cmd==PinWindow) {
+        SetWindowPos(owner,Pinned(owner) ? HWND_NOTOPMOST : HWND_TOPMOST,0,0,0,0,
+                     SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+    } else if (cmd==CheckUpdates) Updates::Check(owner,true);
     else if (cmd==AutoUpdates) {
         const bool enable=!Updates::Enabled();
         if (!Updates::Write(L"Automatic",enable ? L"1" : L"0"))
@@ -138,14 +154,16 @@ inline UINT Shortcut(WPARAM key, bool ctrl) {
 }
 
 inline void Append(HMENU menu, bool info, bool mirrored, unsigned rgb, float dpi,
-                   Appearance::Swatches* swatches, bool canTransform = true) {
+                   Appearance::Swatches* swatches, bool canTransform = true, bool showTransforms = true) {
     const UINT enabled = canTransform ? MF_STRING : MF_STRING | MF_GRAYED;
     AppendMenuW(menu, MF_STRING, Copy, L"Copiar\tCtrl+C");
     AppendMenuW(menu, MF_STRING | (info ? MF_CHECKED : 0), Info, L"Información\tI");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, enabled, Left, L"Girar 90° a la izquierda\tL");
-    AppendMenuW(menu, enabled, Right, L"Girar 90° a la derecha\tR");
-    AppendMenuW(menu, enabled | (mirrored ? MF_CHECKED : 0), Mirror, L"Voltear horizontalmente\tH");
+    if (showTransforms) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, enabled, Left, L"Girar 90° a la izquierda\tL");
+        AppendMenuW(menu, enabled, Right, L"Girar 90° a la derecha\tR");
+        AppendMenuW(menu, enabled | (mirrored ? MF_CHECKED : 0), Mirror, L"Voltear horizontalmente\tH");
+    }
     AddColors(menu,rgb,dpi,swatches);
 }
 }

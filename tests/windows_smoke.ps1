@@ -50,7 +50,16 @@ try {
     if ($LASTEXITCODE) { throw 'Failed to generate MP4' }
     & $ffmpeg -nostdin -v error -display_rotation 90 -i $mp4 -c copy -movflags use_metadata_tags -metadata 'com.apple.quicktime.model=Zenith Test Camera' $mobile
     if ($LASTEXITCODE) { throw 'Failed to generate rotated MP4' }
-    $hashes = (Get-FileHash -LiteralPath $jpg,$mp4,$mobile).Hash
+    $audio = Join-Path $scratch 'audio'
+    $null = New-Item -ItemType Directory -Path $audio
+    $sources = @($jpg,$mp4,$mobile)
+    foreach ($extension in 'MP3','wav','AIFF','flac') {
+        $track = Join-Path $audio ("Sonido de prueba." + $extension)
+        & $ffmpeg -nostdin -v error -f lavfi -i 'anullsrc=r=44100:cl=stereo' -t 3 -metadata 'title=Prueba' -metadata 'artist=ZenithView' $track
+        if ($LASTEXITCODE) { throw "Failed to generate $extension" }
+        $sources += $track
+    }
+    $hashes = (Get-FileHash -LiteralPath $sources).Hash
     & $exe $homeDir $jpg $mp4 $mobile
     if ($LASTEXITCODE) { throw "Windows checks failed ($LASTEXITCODE)" }
     # The MP4 fixture was rotated clockwise before pressing H. Compare the
@@ -72,7 +81,7 @@ try {
     $after = & $ffmpeg -nostdin -v error -i $mirrored @sound
     if ($LASTEXITCODE -or $after -cne $before) { throw 'Audio changed after replacing mirrored video' }
     Write-Host 'OK: exact mirror across every decoded frame without rotation metadata and identical audio'
-    if (Compare-Object $hashes (Get-FileHash -LiteralPath $jpg,$mp4,$mobile).Hash) { throw 'Source media changed' }
+    if (Compare-Object $hashes (Get-FileHash -LiteralPath $sources).Hash) { throw 'Source media changed' }
     Write-Host 'OK: source files intact'
 } finally {
     $dir = Get-Item -LiteralPath $scratch -Force -ErrorAction SilentlyContinue

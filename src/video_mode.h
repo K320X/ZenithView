@@ -9,7 +9,9 @@
 //   input   - solid canvas during loading, then alpha 1/255 to catch mouse input over the video, so mpv's
 //             window never takes the keyboard focus from Pachiri
 //   strip   - a single, full-height thumbnail surface clipped by the parent
-//   bottom  - floating controls with a separate transparent progress layer
+//   preview - click-through thumbnail, created on hover
+//   bottom  - floating controls and the time badge over the thumbnail
+//   timeline - transparent progress layer above the controls
 //   top     - layered window with the title, window buttons and messages
 //   info    - optional side panel, shared with the photo viewer
 
@@ -38,10 +40,12 @@
 #include "button_press.h"
 #include "ui_draw.h"
 #include "viewer_bar.h"
+#include "audio_mini.h"
 #include "media_menu.h"
 #include "image_props.h"
 #include "movie_orientation.h"
 #include "movie_copy.h"
+#include "audio_view.h"
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
 
@@ -85,6 +89,8 @@ struct MpvApi {
     decltype(&mpv_terminate_destroy) terminate_destroy = nullptr;
     decltype(&mpv_set_option_string) set_option_string = nullptr;
     decltype(&mpv_command) command = nullptr;
+    decltype(&mpv_command_ret) command_ret = nullptr;
+    decltype(&mpv_free_node_contents) free_node_contents = nullptr;
     decltype(&mpv_get_property) get_property = nullptr;
     decltype(&mpv_get_property_string) get_property_string = nullptr;
     decltype(&mpv_free) free_data = nullptr;
@@ -139,6 +145,9 @@ struct MpvApi {
         get(terminate_destroy, "mpv_terminate_destroy");
         get(set_option_string, "mpv_set_option_string");
         get(command, "mpv_command");
+        // Optional. Even an older engine must still be able to play a file.
+        command_ret=reinterpret_cast<decltype(command_ret)>(GetProcAddress(dll,"mpv_command_ret"));
+        free_node_contents=reinterpret_cast<decltype(free_node_contents)>(GetProcAddress(dll,"mpv_free_node_contents"));
         get(get_property, "mpv_get_property");
         get(get_property_string, "mpv_get_property_string");
         get(free_data, "mpv_free");
@@ -162,6 +171,10 @@ inline MpvApi& Api() {
     return api;
 }
 
+} // namespace pachiri_video
+#include "video_preview.h"
+namespace pachiri_video {
+
 // ---------------------------------------------------------------------------------------------
 // A layered (per-pixel alpha) child window drawn with Direct2D into a DIB
 // ---------------------------------------------------------------------------------------------
@@ -175,6 +188,7 @@ struct LayeredSurface {
     ComPtr<ID2D1DCRenderTarget> rt;
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<ID2D1LinearGradientBrush> scrim;
+    ComPtr<ID2D1RadialGradientBrush> seekLight;
     bool scrimFromBottom = false;
 
     void ReleaseBitmap() {
@@ -185,11 +199,15 @@ struct LayeredSurface {
         if (bmp) DeleteObject(bmp);
         memDC = nullptr; bmp = nullptr; oldBmp = nullptr; bits = nullptr; w = h = 0;
     }
-    void Release() {
-        ReleaseBitmap();
+    void ReleaseTarget() {
+        seekLight.Reset();
         scrim.Reset();
         brush.Reset();
         rt.Reset();
+    }
+    void Release() {
+        ReleaseBitmap();
+        ReleaseTarget();
     }
 
     bool Begin(ID2D1Factory* f, int width, int height, float dpi, float scrimDips) {
@@ -247,19 +265,50 @@ struct LayeredSurface {
         return true;
     }
 
+    // A soft patch of light on the existing rail, independent of the frame
+    // decoder. Reuse the brush while the pointer and playhead move.
+    void LightTrack(float x, D2D1_RECT_F rail) {
+        using namespace D2D1;
+        constexpr float radius=38.f;
+        const auto center=Point2F(x,(rail.top+rail.bottom)*.5f);
+        if (!seekLight) {
+            const D2D1_GRADIENT_STOP stops[]{
+                {0.f,ColorF(0xffffff)}, {.23f,ColorF(0xffffff,.79f)},
+                {.52f,ColorF(0xffffff,.34f)}, {.80f,ColorF(0xffffff,.055f)}, {1.f,ColorF(0xffffff,0.f)}
+            };
+            ComPtr<ID2D1GradientStopCollection> shades;
+            if (FAILED(rt->CreateGradientStopCollection(stops,(UINT)std::size(stops),&shades)) ||
+                FAILED(rt->CreateRadialGradientBrush(RadialGradientBrushProperties(
+                    center,Point2F(),radius,6.5f),shades.Get(),&seekLight))) return;
+        }
+        rail.left=(std::max)(rail.left,x-radius);
+        rail.right=(std::min)(rail.right,x+radius);
+        seekLight->SetCenter(center);
+        seekLight->SetRadiusY(6.5f);
+        seekLight->SetOpacity(.13f);
+        rt->FillRectangle(RectF(rail.left,center.y-6.5f,rail.right,center.y+6.5f),seekLight.Get());
+        seekLight->SetRadiusY(16.f);
+        seekLight->SetOpacity(.31f);
+        rt->FillRectangle(rail,seekLight.Get());
+    }
+
 #ifdef ZENITH_SMOKE_TESTS
     int presentedAlpha = -1;
 #endif
-    void EndAndPresent(BYTE opacity = 255) {
+    bool EndAndPresent(BYTE opacity = 255) {
         HRESULT hr = rt->EndDraw();
-        if (hr == D2DERR_RECREATE_TARGET) { scrim.Reset(); brush.Reset(); rt.Reset(); return; }
+        if (FAILED(hr)) {
+            if (hr == D2DERR_RECREATE_TARGET) ReleaseTarget();
+            return false;
+        }
         SIZE sz{ w, h };
         POINT src{ 0, 0 };
         BLENDFUNCTION bf{ AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA };
-        [[maybe_unused]] const BOOL ok = UpdateLayeredWindow(hwnd, nullptr, nullptr, &sz, memDC, &src, 0, &bf, ULW_ALPHA);
+        const BOOL ok = UpdateLayeredWindow(hwnd, nullptr, nullptr, &sz, memDC, &src, 0, &bf, ULW_ALPHA);
 #ifdef ZENITH_SMOKE_TESTS
         presentedAlpha = ok ? bf.SourceConstantAlpha : -1;
 #endif
+        return ok!=FALSE;
     }
 };
 
@@ -282,6 +331,8 @@ public:
     struct Host {
         const Appearance::Style* accent=nullptr;
         std::function<void(UINT)> chooseAccent;
+        std::function<void(UINT)> photoFolders;
+        std::function<bool()> findingPhotos;
         std::function<void(int)> navigate;              // previous (-1) / next (+1) file of the folder
         std::function<int()> fileCount;
         std::function<std::wstring()> indexText;        // "3 / 10" (empty for a single file)
@@ -300,7 +351,12 @@ public:
         std::function<bool()> stripScheduled;
         std::function<bool()> thumbnailsOn;
         std::function<void()> toggleThumbnails;
-        std::function<void()> recycle;
+        AudioMini::Window* mini=nullptr;
+        const std::vector<std::wstring>* audioFiles=nullptr;
+        AudioView::Queue* audioQueue=nullptr;
+        std::function<void(WPARAM,LPARAM)> audioEvent;
+        std::function<void(size_t,size_t)> reorder;
+        std::function<void()> toggleCompact,rememberMini;
         std::function<bool()> thumbnailPressed;
         std::function<void()> copyVideo;
         std::function<void()> orientationSaved;
@@ -317,6 +373,33 @@ public:
     VideoMode& operator=(const VideoMode&) = delete;
 
     bool IsActive() const { return mpv_ != nullptr; }
+    bool IsAudio() const { return audioOnly_; }
+    bool ListVisible() const { return scene_.motion.to>0; }
+    void RevealTrack(){
+        if(!audioOnly_||!host_.audioQueue||Compact())return;
+        RECT r{};GetClientRect(inputWnd_,&r);
+        scene_.Measure(Dip(r.right),Dip(r.bottom));
+        scene_.Reveal(host_.audioQueue->count,host_.audioQueue->current);
+        InvalidateRect(inputWnd_,nullptr,FALSE);
+    }
+    void ToggleList(){
+        if(!audioOnly_)return;
+        scene_.motion.Aim(!ListVisible(),ViewerBar::Milliseconds());
+        if(ListVisible())RevealTrack();
+        StartAnim();DrawBottom();
+    }
+    bool AudioEnded(LPARAM serial) const {
+        return audioOnly_ && loaded_ && serial==audioSerial_ && eof_ && !scene_.grabbing &&
+               !buttonPress_.Pressed(ItemSeek) && errorText_.empty();
+    }
+    void RestartAudio(bool automatic){
+        if(!audioOnly_||!loaded_)return;
+        const bool play=automatic||!Paused();
+        seekSent_=-1;SeekAbsolute(0);eof_=false;
+        if(play){Api().set_property_string(mpv_,"pause","no");paused_=false;}
+        StartAnim();DrawBottom();
+    }
+    bool Compact() const { return host_.mini && host_.mini->active; }
     int StripPixels() const { return stripPx_; }
     void AdvanceStripFrame() { OnAnimTimer(); }
     void RefreshStrip() {
@@ -326,6 +409,7 @@ public:
     void StripChanged() {
         Activity();
         UpdateStrip(true);
+        if (audioOnly_) InvalidateRect(inputWnd_,nullptr,FALSE);
         DrawBottom();
         DrawInfo();
     }
@@ -341,8 +425,15 @@ public:
         return true;
     }
     const std::wstring& Path() const { return path_; }
+    bool MenuOpen() const { return menuOpen_; }
 
     bool CancelButtonPress() {
+        HidePreview();
+        if(scene_.press!=-1){EndAudioGesture(false,-1);return true;}
+        if (miniGrab_) {
+            if (Compact() && miniMoved_) host_.mini->Slide(parent_,miniStartLeft_);
+            miniGrab_=miniMoved_=false;
+        }
         if (!buttonPress_.Active()) return false;
         const bool top = buttonPress_.Owns(topWnd_);
         const bool seek = buttonPress_.Pressed(ItemSeek);
@@ -365,8 +456,18 @@ public:
             if (!StartMpv(volume, muted, error)) { DestroyWindows(); return false; }
         }
         SetWaitingForFrame(true);
-        ResetFileState();
+        const bool nextAudio=IsAudioFile(path);
+        ResetFileState(audioOnly_ && nextAudio);
         path_ = path;
+        audioOnly_=nextAudio;
+        if (audioOnly_) {
+            audioTitle_=std::filesystem::path(path).stem().wstring();
+            audioFormat_=AudioView::Format(path);
+            stripMotion_.Reset(0);
+        }else{
+            scene_.library.Clear();
+        }
+        InvalidateRect(inputWnd_,nullptr,FALSE);
         movie_=Edit::Movie::Open(path);
         // A reflected track can look like a 180-degree rotation to mpv.
         // Decide before the first frame and keep that policy until unload.
@@ -380,7 +481,7 @@ public:
         std::string u = ToUtf8(path);
         const char* cmd[] = { "loadfile", u.c_str(), "replace", nullptr };
         if (Api().command(mpv_, cmd) < 0) {
-            error = L"No se pudo abrir el vídeo";
+            error = audioOnly_ ? L"No se pudo abrir el audio" : L"No se pudo abrir el vídeo";
             return false;
         }
         Api().set_property_string(mpv_, "pause", startPaused ? "yes" : "no");
@@ -391,6 +492,7 @@ public:
         ShowFileControls();
         Activity();
         Layout();
+        if(audioOnly_)RevealTrack();
         // The first frame of the controls is already presented before a
         // newly created player can cover the photo underneath.
         constexpr UINT reveal=SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
@@ -402,6 +504,8 @@ public:
 
     // Destroys the player and its windows: back to zero cost for photos.
     void Close() {
+        HidePreview();
+        scene_.library.Clear();
         if (mpv_) {
             mpv_handle* h = mpv_;
             mpv_ = nullptr;
@@ -424,6 +528,14 @@ public:
 
     void Layout() {
         if (!parent_ || !hostWnd_) return;
+        HidePreview();
+        if (Compact()) {
+            speedMenu_=false;
+            ShowFileControls();
+            ContinueStrip(0);
+            UpdateStrip(true);
+            if (topWnd_) ShowWindow(topWnd_,SW_HIDE);
+        }
         RECT rc{};
         GetClientRect(parent_, &rc);
         int cw = rc.right, ch = ControlsHeight();
@@ -435,6 +547,7 @@ public:
         dwp = DeferWindowPos(dwp, topWnd_, nullptr, 0, 0, cw, topH, SWP_NOACTIVATE | SWP_NOZORDER);
         if (dwp) EndDeferWindowPos(dwp);
         UpdateStrip(true);
+        if (audioOnly_) InvalidateRect(inputWnd_,nullptr,FALSE);
         ClampPan();
         PushZoom();
         UpdateSubtitleMargin(true);
@@ -456,7 +569,7 @@ public:
     void RefreshHeader() { RedrawAll(); }
 
     void DrawInfo(bool refresh = false) {
-        if (!loaded_ || !host_.showInfo || !host_.showInfo() || !host_.paintInfo) {
+        if (Compact() || !loaded_ || !host_.showInfo || !host_.showInfo() || !host_.paintInfo) {
             if (info_.hwnd) {
                 ShowWindow(info_.hwnd,SW_HIDE);
                 info_.Release();
@@ -499,7 +612,7 @@ public:
         if (display != original) add(video, L"En pantalla", display);
         double duration=0, fps=0;
         if (Api().get_property(mpv_, "duration", MPV_FORMAT_DOUBLE, &duration)>=0 && duration>0)
-            add(video, L"Duración", FormatTime(duration));
+            add(audioOnly_ ? audio : video, L"Duración", FormatTime(duration));
         if (Api().get_property(mpv_, "container-fps", MPV_FORMAT_DOUBLE, &fps)>=0 && fps>0) {
             std::wostringstream rate;
             rate << std::setprecision(5) << fps << L" fps";
@@ -513,8 +626,14 @@ public:
         if (sourceRotation) add(video, L"Giro de origen", std::to_wstring(sourceRotation)+L"°");
         if (rotation_ && !movie_.Valid()) add(video, L"Giro del visor", std::to_wstring(rotation_)+L"°");
         if (mirrored_) add(video, L"Espejo", L"Horizontal");
+        if (audioOnly_) {
+            video.rows.clear();
+            add(audio,L"Título",audioTitle_);
+            add(audio,L"Artista",audioArtist_);
+            add(audio,L"Álbum",Property("metadata/by-key/album"));
+        }
         add(audio, L"Códec", Property("audio-codec-name"));
-        add(audio, L"Canales", Property("audio-params/hr-channels"));
+        add(audio, L"Canales", AudioView::Channels(Property("audio-params/hr-channels")));
         const auto hz = Integer("audio-params/samplerate");
         if (hz>0) add(audio, L"Muestreo", std::to_wstring(hz)+L" Hz");
         auto metadata = [&](const char* key, const char* alternative) {
@@ -564,17 +683,17 @@ public:
             case VK_PRIOR: if (host_.navigate) host_.navigate(-1); return true;
             case VK_NEXT:  if (host_.navigate) host_.navigate(+1); return true;
             case VK_OEM_COMMA:
-                if (shift) StepSpeed(-1); else { Command({ "frame-back-step" }); Activity(); }
+                if (shift) StepSpeed(-1); else if (!audioOnly_) { Command({ "frame-back-step" }); Activity(); }
                 return true;
             case VK_OEM_PERIOD:
-                if (shift) StepSpeed(1); else { Command({ "frame-step" }); Activity(); }
+                if (shift) StepSpeed(1); else if (!audioOnly_) { Command({ "frame-step" }); Activity(); }
                 return true;
             // Zoom, same keys as photos
             case VK_ADD: case VK_OEM_PLUS: ZoomBy(1.25, 0.0, 0.0); return true;
             case VK_SUBTRACT: case VK_OEM_MINUS: ZoomBy(1.0 / 1.25, 0.0, 0.0); return true;
             case '0': case VK_NUMPAD0: ZoomFit(); return true;
             case '1': case VK_NUMPAD1: Zoom100(); return true;
-            case 'S': if (!ctrl) { CycleTrack("sub", L"Subtítulos"); return true; } return false;
+            case 'S': if (!ctrl && !audioOnly_) { CycleTrack("sub", L"Subtítulos"); return true; } return false;
             case 'A': if (!ctrl) { CycleTrack("audio", L"Audio"); return true; } return false;
             default: return false;
         }
@@ -590,6 +709,17 @@ public:
             const auto bar = Bar();
             overBar = screenPt.x >= br.left + Px(bar.box.left) && screenPt.x < br.left + Px(bar.box.right) &&
                       screenPt.y >= br.top + Px(bar.Seek().top) && screenPt.y < br.top + Px(bar.box.bottom);
+        }
+        if(!overBar && audioOnly_ && ListVisible() && !Compact() && host_.audioQueue){
+            POINT pc=screenPt;
+            ScreenToClient(inputWnd_,&pc);
+            if(Dip(pc.y)>=scene_.top && Dip(pc.y)<scene_.bottom){
+                scene_.scroll-=delta*AudioView::Scene::Row*3.f/WHEEL_DELTA;
+                scene_.Clamp(host_.audioQueue->count);
+                scene_.hover=AudioHit(pc);
+                InvalidateRect(inputWnd_,nullptr,FALSE);
+                return;
+            }
         }
         if (overBar || !CanZoom()) {
             ChangeVolume(delta > 0 ? 5.0 : -5.0);
@@ -615,9 +745,10 @@ private:
     static constexpr float kWinBtnH = 34.0f;
     static constexpr UINT_PTR kTimerAnim = 1;
     static constexpr UINT_PTR kTimerPreview = 2;
+    static constexpr UINT_PTR kTimerHover = 3;
 
     enum Item { ItemNone, ItemPrev, ItemPlay, ItemNext, ItemVolume, ItemVolSlider, ItemSeek, ItemSubs,
-                ItemAudio, ItemSpeed, ItemFullscreen, ItemThumbs, ItemDelete, ItemWinMore, ItemWinMin, ItemWinMax, ItemWinClose,
+                ItemAudio, ItemInfo, ItemShuffle, ItemRepeat, ItemSpeed, ItemFullscreen, ItemCompact, ItemThumbs, ItemOptions, ItemWinMore, ItemWinMin, ItemWinMax, ItemWinClose,
                 ItemRate0, ItemRate1, ItemRate2, ItemRate3, ItemRate4 };
     static_assert(ItemRate4 - ItemRate0 + 1 == std::size(kSpeeds));
     struct HudItem { Item id; D2D1_RECT_F r; const wchar_t* tip; };
@@ -662,6 +793,9 @@ private:
         opt("ytdl", "no");
         opt("osd-level", "0");
         opt("audio-client-name", ZENITH_NAME);
+#ifdef ZENITH_SMOKE_TESTS
+        opt("ao","null"); // Decode and advance normally even on a CI worker without speakers.
+#endif
         opt("title", "${?media-title:${media-title} - }" ZENITH_NAME);
         opt("hwdec", "auto-safe");           // GPU decoding when it is reliable
         char canvas[8]{};
@@ -742,7 +876,7 @@ private:
                 auto* p = static_cast<mpv_event_property*>(e->data);
                 switch (e->reply_userdata) {
                 case 1: {
-                    if (buttonPress_.Pressed(ItemSeek) || GetTickCount64()<settlingUntil_) break;
+                    if (scene_.grabbing || buttonPress_.Pressed(ItemSeek) || GetTickCount64()<settlingUntil_) break;
                     double v = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0;
                     double old = timePos_;
                     Sample(v,GetTickCount64());
@@ -751,14 +885,19 @@ private:
                 }
                 case 2: duration_ = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0; redrawBottom = true; StartAnim(); break;
                 case 3:
-                    if (buttonPress_.Pressed(ItemSeek)) break;
+                    if (scene_.grabbing || buttonPress_.Pressed(ItemSeek)) break;
                     paused_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data);
                     clockPos_ = timePos_;
                     clockTick_ = GetTickCount64();
                     redrawBottom = true;
                     Activity();
                     break;
-                case 4: eof_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data); redrawBottom = true; if (eof_) Activity(); break;
+                case 4: {
+                    const bool ended=(p->format==MPV_FORMAT_FLAG)&&*static_cast<int*>(p->data);
+                    if(ended&&!eof_&&loaded_&&audioOnly_&&host_.audioEvent&&!scene_.grabbing&&!buttonPress_.Pressed(ItemSeek))
+                        host_.audioEvent(2,audioSerial_);
+                    eof_=ended;redrawBottom=true;if(eof_)Activity();break;
+                }
                 case 5: if (p->format == MPV_FORMAT_DOUBLE) volume_ = *static_cast<double*>(p->data); redrawBottom = true; break;
                 case 6: muted_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data); redrawBottom = true; break;
                 case 7: ParseTracks(p); redrawBottom = refreshInfo = true; break;
@@ -769,6 +908,7 @@ private:
                 break;
             }
             case MPV_EVENT_START_FILE:
+                eof_=false;
                 // Rapid navigation can leave a restart event for the previous
                 // file in the queue. Cover the new entry until its own frame.
                 loaded_=false;
@@ -792,7 +932,7 @@ private:
                 if (loaded_) SetWaitingForFrame(false);
                 // Discard position events queued by earlier previews. A restart
                 // for a superseded frame must not unlock the final seek.
-                if (settlingUntil_ && loaded_ && !buttonPress_.Pressed(ItemSeek)) {
+                if (settlingUntil_ && loaded_) {
                     int seeking=0;
                     if (api.get_property(mpv_,"seeking",MPV_FORMAT_FLAG,&seeking)>=0 && !seeking) {
                         settlingUntil_=0;
@@ -810,9 +950,15 @@ private:
                 auto* ef = static_cast<mpv_event_end_file*>(e->data);
                 if (ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
                     SetWaitingForFrame(true);
-                    errorText_ = L"No se pudo reproducir este vídeo";
-                    const char* why = api.error_string(ef->error);
-                    if (why && *why) errorText_ += L" (" + FromUtf8(why) + L")";
+                    if (audioOnly_) {
+                        errorText_ = L"No se pudo reproducir este archivo de audio";
+                    } else if (movie_.truncated) {
+                        errorText_ = L"Vídeo incompleto. Falta parte del archivo.";
+                    } else {
+                        errorText_ = L"No se pudo reproducir este vídeo";
+                        const char* why = api.error_string(ef->error);
+                        if (why && *why) errorText_ += L" (" + FromUtf8(why) + L")";
+                    }
                     loaded_ = false;
                     refreshInfo = true;
                     Activity();
@@ -825,7 +971,10 @@ private:
         }
         if (redrawTop) DrawTop();
         if (redrawBottom) DrawBottom();
-        if (refreshInfo) DrawInfo(true);
+        if (refreshInfo) {
+            if (audioOnly_ && loaded_) RefreshAudio();
+            DrawInfo(true);
+        }
     }
 
     void ParseTracks(mpv_event_property* p) {
@@ -882,12 +1031,19 @@ private:
     void SeekAbsolute(double sec) {
         if (!mpv_ || !loaded_ || duration_ <= 0.0) return;
         sec = std::clamp(sec, 0.0, duration_);
+        timePos_=sec;
+        // A click already sought on press. Releasing at the same position
+        // must not make the decoder seek a second time and restart playback.
+        if (sec==seekSent_) return;
+        seekSent_=sec;
         char buf[32];
         snprintf(buf, sizeof(buf), "%.3f", sec);
         Command({ "seek", buf, "absolute+exact" });
-        timePos_ = sec;
         clockPos_ = sec;
-        clockTick_ = GetTickCount64();
+        clockTick_ = lastSeekTick_ = GetTickCount64();
+        // Clear on PLAYBACK_RESTART, including while held. Limit the guard
+        // for formats that never notify for an already displayed frame.
+        settlingUntil_=clockTick_+750;
     }
 
     void SetVolume(double v, bool notify) {
@@ -938,7 +1094,7 @@ private:
 
     // ---- Zoom and pan (mpv's video-zoom / video-pan-x / video-pan-y) ----
     // zoom_ is relative to "fit in the window" (1 = fit); pan is a fraction of the zoomed video size.
-    bool CanZoom() const { return loaded_ && width_ > 0 && height_ > 0 && hostWnd_; }
+    bool CanZoom() const { return !audioOnly_ && loaded_ && width_ > 0 && height_ > 0 && hostWnd_; }
     bool IsZoomed() const { return CanZoom() && std::fabs(zoom_ - 1.0) > 0.001; }
 
     double FitScale() const { // screen px per video px when the video fits the area
@@ -1157,6 +1313,7 @@ private:
     }
 
     void ApplyMovieEdit(UINT cmd,bool undo=false) {
+        HidePreview();
         const bool flip=cmd==MediaMenu::Mirror;
         const int turns=flip ? 0 : cmd==MediaMenu::Right ? 1 : -1;
         const int oldAngle=rotation_;
@@ -1198,6 +1355,7 @@ private:
     }
 
     void MirrorVideo(bool undo=false,bool keepCurrent=false) {
+        HidePreview();
         const auto source=path_;
         auto track=movie_;
         if (!track.stamp.Matches(source)) {
@@ -1287,15 +1445,21 @@ private:
 
     void MediaCommand(UINT cmd) {
         Activity();
-        if (MediaMenu::UpdateCommand(parent_,cmd)) return;
+        if (cmd==MediaMenu::PhotoFolders || cmd==MediaMenu::StopSearch) {
+            if (host_.photoFolders) host_.photoFolders(cmd);
+            return;
+        }
+        if (MediaMenu::WindowCommand(parent_,cmd)) return;
         if (MediaMenu::IsColor(cmd)) {
             if (host_.chooseAccent) host_.chooseAccent(cmd);
+            if (audioOnly_) InvalidateRect(inputWnd_,nullptr,FALSE);
             Activity();
             DrawBottom();
             return;
         }
         if (cmd==MediaMenu::Copy) { if (host_.copyVideo) host_.copyVideo(); return; }
         if (cmd==MediaMenu::Info) { if (host_.toggleInfo) host_.toggleInfo(); return; }
+        if (audioOnly_) return;
         if (!loaded_ || !mpv_) {
             if (cmd==MediaMenu::Mirror) ShowToast(L"Espera a que se abra el vídeo y vuelve a pulsar H");
             return;
@@ -1315,7 +1479,23 @@ private:
         if (cmd==MediaMenu::Mirror || cmd==MediaMenu::Left || cmd==MediaMenu::Right) ApplyMovieEdit(cmd);
     }
 
-    void ResetFileState() {
+    void ResetFileState(bool keepAudioDrawing=false) {
+        HidePreview();
+        ++audioSerial_;
+        if(scene_.press!=-1)EndAudioGesture(false,-1);
+        scene_.hover=-1;
+        // Consecutive tracks share the same window and device. Avoid rebuilding
+        // the conic highlights, covers and brush collection for every skip.
+        if(!keepAudioDrawing){
+            scene_.ResetDrawing();
+            audioTarget_.Reset();
+            scene_.waves.clear();
+            scene_.wasRunning=false;
+        }
+        audioOnly_=false;
+        audioTitle_.clear();
+        audioArtist_.clear();
+        audioFormat_.clear();
         if (bottomWnd_) KillTimer(bottomWnd_,kTimerPreview);
         if (buttonPress_.Pressed(ItemSeek)) buttonPress_.Cancel();
         resumeAfterSeek_=false;
@@ -1351,13 +1531,46 @@ private:
     }
 
     // ---------------------------------------------------------------------------------------
+    void RefreshAudio() {
+        auto title=Property("metadata/by-key/title");
+        if (!title.empty()) audioTitle_=std::move(title);
+        audioArtist_=Property("metadata/by-key/artist");
+        audioFormat_=AudioView::Format(path_,Integer("audio-params/samplerate"),Property("audio-params/hr-channels"));
+        if (inputWnd_) InvalidateRect(inputWnd_,nullptr,FALSE);
+    }
+
+    bool PaintAudio(HDC dc) {
+        RECT area{};
+        if (!factory_ || !dwrite_ || !GetClientRect(inputWnd_,&area) || !area.right || !area.bottom) return false;
+        if(Compact()){Palette::FillCanvas(dc,area);return true;}
+        if(!host_.audioFiles||!host_.audioQueue)return false;
+        if (!audioTarget_) {
+            const auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE));
+            if (FAILED(factory_->CreateDCRenderTarget(&props,&audioTarget_))) return false;
+        }
+        audioTarget_->SetDpi(dpi_,dpi_);
+        if (FAILED(audioTarget_->BindDC(dc,&area))) return false;
+        ComPtr<ID2D1SolidColorBrush> ink;
+        if (FAILED(audioTarget_->CreateSolidColorBrush(Palette::TextPrimary(),&ink))) return false;
+        audioTarget_->BeginDraw();
+        const auto now=ViewerBar::Milliseconds();
+        scene_.Draw(audioTarget_.Get(),factory_.Get(),dwrite_.Get(),ink.Get(),AccentStyle(),
+            *host_.audioFiles,host_.audioQueue->current,audioTitle_,audioArtist_,duration_,
+            scene_.grabbing?timePos_:DisplayTime(GetTickCount64()),
+            loaded_&&!Paused()&&!scene_.grabbing&&!buttonPress_.Pressed(ItemSeek),now,speed_);
+        const auto result=audioTarget_->EndDraw();
+        if (FAILED(result)){scene_.ResetDrawing();audioTarget_.Reset();}
+        return SUCCEEDED(result);
+    }
+
     // Windows
     // ---------------------------------------------------------------------------------------
     // Keep the controls and thumbnail strip interactive above the existing
     // input layer. Only the player below it is hidden during file switches.
     void SetWaitingForFrame(bool waiting) {
         if (inputWnd_ && waiting!=waitingForFrame_ &&
-            SetLayeredWindowAttributes(inputWnd_,0,waiting ? 255 : 1,LWA_ALPHA))
+            SetLayeredWindowAttributes(inputWnd_,0,waiting || audioOnly_ ? 255 : 1,LWA_ALPHA))
             waitingForFrame_=waiting;
     }
 
@@ -1432,6 +1645,10 @@ private:
     }
 
     void DestroyWindows() {
+        HidePreview();
+        preview_.Release();
+        if (preview_.hwnd) DestroyWindow(preview_.hwnd);
+        preview_.hwnd=nullptr;
         buttonPress_.Cancel();
         if (inputWnd_) KillTimer(inputWnd_, kTimerAnim);
         animTimer_ = false;
@@ -1445,6 +1662,8 @@ private:
         info_.hwnd = nullptr;
         topWnd_ = bottomWnd_ = timelineWnd_ = inputWnd_ = hostWnd_ = nullptr;
         waitingForFrame_=false;
+        scene_.ResetDrawing();
+        audioTarget_.Reset();
         for (HWND w : wnds) if (w) DestroyWindow(w);
         top_.hwnd = bottom_.hwnd = timeline_.hwnd = nullptr;
         lastRailY_ = -1;
@@ -1525,6 +1744,13 @@ private:
     ViewerBar::Layout Bar() const {
         const float h = Dip((std::min)(Px(kBotH), ControlsHeight()));
         ViewerBar::Layout bar(HudW(), h);
+        if (Compact()) {
+            // Centre every control in the gap between the rail and the lower hairline.
+            bar.compact=true;
+            bar.box=D2D1::RectF(0,Dip(Px(3)),HudW(),h-Dip(Px(1)));
+            bar.stacked=false;
+            return bar;
+        }
         const float shift = (h - bar.box.top)*(1.f-CurrentFrame().extension);
         bar.box.top += shift;
         bar.box.bottom += shift;
@@ -1532,6 +1758,8 @@ private:
     }
 
     bool Enabled(Item item) const {
+        if(audioOnly_&&item==ItemThumbs)return true;
+        if(item==ItemShuffle)return host_.fileCount&&host_.fileCount()>1;
         return (item != ItemPrev && item != ItemNext && item != ItemThumbs) ||
             (host_.fileCount && host_.fileCount() > 1);
     }
@@ -1544,18 +1772,30 @@ private:
 
     std::vector<HudItem> BottomItems() const {
         const auto bar = Bar();
+        if(Compact()){
+            const float edge=duration_>=3600 ? 183.f : 213.f;
+            return {
+                {ItemSeek,bar.Seek(),nullptr},
+                {ItemPrev,bar.CompactRow(7,35),ViewerBar::PreviousTip},
+                {ItemNext,bar.CompactRow(38,66),ViewerBar::NextTip},
+                {ItemPlay,bar.CompactRow(80,108),L"Reproducir o pausar"},
+                {ItemVolume,bar.CompactRow(111,139),L"Silenciar"},
+                {ItemVolSlider,bar.CompactRow(142,edge),L"Volumen"},
+                {ItemOptions,bar.CompactRow(bar.box.right-35,bar.box.right-7),L"Más opciones"}
+            };
+        }
         std::vector<HudItem> items{
             {ItemPrev, bar.Common(27), ViewerBar::PreviousTip},
             {ItemNext, bar.Common(63), ViewerBar::NextTip},
             {ItemPlay, bar.Middle(116), paused_ || eof_ ? L"Reproducir (Espacio)" : L"Pausa (Espacio)"},
             {ItemVolume, bar.Middle(154), muted_ ? L"Activar sonido (M)" : L"Silenciar (M)"},
             {ItemVolSlider, duration_ >= 3600 ? bar.Middle(195,44) : bar.Middle(210,74), L"Volumen (↑ ↓, rueda)"},
-            {ItemAudio, bar.Middle(354), L"Pista de audio (A)"},
-            {ItemSubs, bar.Middle(393), L"Subtítulos (S)"},
+            {audioOnly_ ? ItemShuffle : ItemAudio, bar.Middle(354), audioOnly_ ? L"Aleatorio" : L"Pista de audio (A)"},
+            {audioOnly_ ? ItemRepeat : ItemSubs, bar.Middle(393), audioOnly_ ? RepeatTip() : L"Subtítulos (S)"},
             {ItemSpeed, bar.Middle(431), L"Velocidad"},
-            {ItemThumbs, bar.Common(484), L"Miniaturas (B)"},
-            {ItemFullscreen, bar.Common(520), L"Pantalla completa (F)"},
-            {ItemDelete, bar.Common(569), L"Enviar a la Papelera (Supr)"}
+            {ItemThumbs, bar.Common(484), audioOnly_?L"Lista de reproducción (B)":L"Miniaturas (B)"},
+            {audioOnly_ ? ItemCompact : ItemFullscreen, bar.Common(520), audioOnly_ ? L"Compactar" : L"Pantalla completa (F)"},
+            {ItemOptions, bar.Common(569), L"Más opciones"}
         };
         if (speedMenu_) {
             const auto r = SpeedBox(bar);
@@ -1600,6 +1840,11 @@ private:
         timePos_ = pos;
     }
 
+    static constexpr float SliderRadius(bool active) { return active ? 5.5f : 4.5f; }
+    // Both rails must cover the same whole device rows. A 3-DIP bar centred
+    // on an integer pixel otherwise has two dark, half-covered edges at 96 dpi.
+    float SliderThickness() const { return Dip(Px(3.f)); }
+
     void DrawTimeline(BarFrame frame, bool force = true) {
         if (!timelineWnd_ || !factory_) return;
         if (!loaded_ || duration_ <= 0.) {
@@ -1621,7 +1866,7 @@ private:
         const int areaHeight = (std::max)(1,(int)rc.bottom-controlsInset_);
         const int edge = areaHeight - (std::min)(Px(kBotH),areaHeight) + Px(bar.box.top);
         const int y = edge - Px(7) - Px(1.5f);
-        const int origin = (std::min)(y, (int)rc.bottom-h);
+        const int origin = bar.compact ? 0 : (std::min)(y, (int)rc.bottom-h);
         if (origin != lastRailY_ || timeline_.w!=rc.right || timeline_.h!=h) {
             // A timer tick can skip the fully transparent frame. Never move
             // the old full-width bitmap into the toolbar before repainting.
@@ -1633,23 +1878,25 @@ private:
         auto t = timeline_.rt.Get();
         auto b = timeline_.brush.Get();
         const float bottom = Dip(edge-origin);
-        const float top = bottom-3.f;
+        const float top = bottom-(Compact() ? Dip(Px(2.f)) : SliderThickness());
         b->SetColor(D2D1::ColorF(0x171a20,.64f));
         t->FillRectangle(D2D1::RectF(left,top,right,bottom),b);
         b->SetColor(D2D1::ColorF(0xb5bfcc,.50f*a));
         t->FillRectangle(D2D1::RectF(left,top,right,bottom),b);
         const auto& style=AccentStyle();
-        const float radius = (hoverItem_==ItemSeek || draggingSeek_ ? 5.f : 3.5f)*a;
-        const auto center=D2D1::Point2F(x,bottom-1.5f);
+        const float radius = SliderRadius(buttonPress_.Pressed(ItemSeek))*a;
+        const auto center=D2D1::Point2F(x,(top+bottom)*.5f);
         // The idle line can be superimposed on *any* video frame.
-        if (a<=.01f || style.accent!=Appearance::Sky) {
+        if (!Compact() && (a<=.01f || style.accent!=Appearance::Sky)) {
             b->SetColor(D2D1::ColorF(style.accentText,.8f));
             if (x>left) t->FillRectangle(D2D1::RectF(left,top-1.f,x,bottom),b);
             if (a>.01f) t->FillEllipse(D2D1::Ellipse(center,radius+a,radius+a),b);
         }
         b->SetColor(D2D1::ColorF(style.accent));
         t->FillRectangle(D2D1::RectF(left,top,x,bottom),b);
-        if (a>.01f) t->FillEllipse(D2D1::Ellipse(center,radius,radius),b);
+        if (!bar.compact && hoverPart_==Part::Bottom && hoverItem_==ItemSeek && !speedMenu_ && !menuOpen_ && a>.95f)
+            timeline_.LightTrack(mouseDipX_,D2D1::RectF(left,top,right,bottom));
+        if (!Compact() && a>.01f) t->FillEllipse(D2D1::Ellipse(center,radius,radius),b);
         timeline_.EndAndPresent(frame.opacity);
         if (!IsWindowVisible(timelineWnd_)) ShowWindow(timelineWnd_, SW_SHOWNA);
     }
@@ -1657,6 +1904,7 @@ private:
     void RedrawAll() { DrawTop(); DrawBottom(); }
 
     void DrawTop() {
+        if(Compact())return;
         if (!topWnd_) return;
         float a = hudAlpha_;
         float ta = toastAlpha_;
@@ -1669,7 +1917,7 @@ private:
         if (a >= 0.01f) {
             if (top_.scrim) { top_.scrim->SetOpacity(a); t->FillRectangle(D2D1::RectF(0, 0, W, 58.0f), top_.scrim.Get()); }
             std::wstring header = std::filesystem::path(path_).filename().wstring();
-            if (width_ > 0 && height_ > 0) header += L"   ·   " + std::to_wstring(width_) + L" × " + std::to_wstring(height_);
+            if (!audioOnly_ && width_ > 0 && height_ > 0) header += L"   ·   " + std::to_wstring(width_) + L" × " + std::to_wstring(height_);
             if (IsZoomed()) header += L"   ·   " + std::to_wstring(ZoomPercent(zoom_)) + L" %";
             std::wstring idx = host_.indexText ? host_.indexText() : L"";
             if (!idx.empty()) header += L"   ·   " + idx;
@@ -1721,6 +1969,7 @@ private:
 
     void DrawBottom() {
         const auto frame = CurrentFrame();
+        if (hoverArmed_ && !CanPreview()) HidePreview();
         DrawTimeline(frame);
         if (!bottomWnd_ || !factory_) return;
         const float a = frame.extension;
@@ -1733,8 +1982,18 @@ private:
         const auto bar = Bar();
         const float W = Dip(rc.right);
         auto col = [&](D2D1_COLOR_F c) { c.a *= a; b->SetColor(c); };
-        ViewerBar::Frame(t,b,bar.box,a);
-        ViewerBar::Dividers(t,b,bar,false,a);
+        if (bar.compact) {
+            t->Clear(D2D1::ColorF(0x202124));
+            col(D2D1::ColorF(0x424348));
+            const float edge=Dip(1)*.5f;
+            t->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(edge,edge,W-edge,Dip(rc.bottom)-edge),6,6),b,2*edge);
+            col(D2D1::ColorF(0x3c3d41));
+            const float cy=bar.CompactCenter();
+            for(float dx : {73.f,W-42.f})t->DrawLine({dx,cy-7},{dx,cy+7},b,1.f);
+        }else{
+            ViewerBar::Frame(t,b,bar.box,a);
+            ViewerBar::Dividers(t,b,bar,false,a);
+        }
         // Keep the entire hit area responsive above the border, even though
         // the coloured line itself lives on a separate, click-through layer.
         b->SetColor(Palette::CanvasBg(1.f/255.f));
@@ -1753,14 +2012,16 @@ private:
             if (it.id == ItemVolSlider) {
                 const float start = it.r.left+4, end = it.r.right-4;
                 const float x = start + (end-start)*(float)std::clamp(volume_/100.,0.,1.);
+                const float half=SliderThickness()*.5f;
+                const float mid=Dip(Px(cy-half))+half;
                 col(D2D1::ColorF(quiet ? 0x474a50 : 0x56595f));
-                t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,cy-1.5f,end,cy+1.5f),1.5f,1.5f),b);
-                const float radius = hov || draggingVolume_ ? 5.5f : 4.5f;
+                t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,mid-half,end,mid+half),half,half),b);
+                const float radius = SliderRadius(hov || draggingVolume_);
                 auto level=[&](unsigned rgb, float pad) {
                     col(D2D1::ColorF(rgb));
-                    const float h=1.5f+pad;
-                    if (x>start) t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start-pad,cy-h,x,cy+h),h,h),b);
-                    t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,cy),radius+pad,radius+pad),b);
+                    const float h=half+pad;
+                    if (x>start) t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start-pad,mid-h,x,mid+h),h,h),b);
+                    t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,mid),radius+pad,radius+pad),b);
                 };
                 if (!quiet && style.railEdge) level(style.accentText,1.f);
                 level(quiet ? 0x696d74 : style.accent,0.f);
@@ -1768,14 +2029,16 @@ private:
             }
             const bool rate = it.id >= ItemRate0 && it.id <= ItemRate4;
             const bool active = (it.id == ItemSubs && SubtitlesOn()) ||
+                (it.id == ItemShuffle && host_.audioQueue && host_.audioQueue->shuffle) ||
+                (it.id == ItemRepeat && host_.audioQueue && host_.audioQueue->repeat!=AudioView::Repeat::Off) ||
+                (it.id == ItemInfo && host_.showInfo && host_.showInfo()) ||
                 (it.id == ItemThumbs && enabled && host_.thumbnailsOn && host_.thumbnailsOn()) ||
                 (it.id == ItemSpeed && speedMenu_) || (rate && std::abs(speed_-kSpeeds[it.id-ItemRate0]) < .01);
             const bool silent = it.id == ItemVolume && quiet;
             if (active) {
                 ViewerBar::Highlight(t,b,it.r,style,a,hov);
             } else if (hov || silent) {
-                col(silent ? D2D1::ColorF(hov ? 0x582b30 : 0x402529) :
-                    it.id==ItemDelete ? Palette::DangerHover() : ViewerBar::Hover());
+                col(silent ? D2D1::ColorF(hov ? 0x582b30 : 0x402529) : ViewerBar::Hover());
                 t->FillRoundedRectangle(D2D1::RoundedRect(it.r,6,6),b);
             }
             col(!enabled ? Palette::IconDisabled() : active ? D2D1::ColorF(style.selectedText) :
@@ -1786,17 +2049,29 @@ private:
             } else DrawItemIcon(t,b,it.id,cx,cy);
         }
         col(D2D1::ColorF(0xd4d8dc));
-        const auto timeBox = duration_ >= 3600 ? bar.Middle(273,106) : bar.Middle(288,76);
+        const auto timeBox = bar.compact ? bar.CompactRow(duration_>=3600 ? 185.f : 215.f,W-45) :
+            duration_ >= 3600 ? bar.Middle(273,106) : bar.Middle(288,76);
         ViewerBar::Digits(t,b,dwrite_.Get(),tfTime_.Get(),
-            FormatTime(eof_ ? duration_ : timePos_) + L" / " + FormatTime(duration_),timeBox);
+            FormatTime(eof_ && !buttonPress_.Pressed(ItemSeek) ? duration_ : timePos_) + L" / " + FormatTime(duration_),timeBox);
 
-        if (!speedMenu_ && !hudMotion_.Moving() && !stripMotion_.Moving() && a > .7f && !draggingVolume_ && (hovered || draggingSeek_)) {
+        if (!Compact() && !speedMenu_ && !hudMotion_.Moving() && !stripMotion_.Moving() && a > .7f && !draggingVolume_ && (hovered || draggingSeek_)) {
             std::wstring tip;
             float cx = mouseDipX_;
-            if (draggingSeek_ || hovered->id == ItemSeek) {
-                const auto seek = bar.Seek();
-                const double frac = std::clamp((cx-seek.left)/(std::max)(1.f,seek.right-seek.left),0.f,1.f);
-                tip = FormatTime(draggingSeek_ ? timePos_ : duration_*frac);
+            if (draggingSeek_) {
+                tip = FormatTime(timePos_);
+            } else if (hovered->id == ItemSeek && W>20) {
+                // The time always belongs to the controls. It follows the pointer
+                // even while a frame is decoding, fading in or being discarded.
+                const auto text=FormatTime(TrackTime(cx));
+                const float half=(std::min)(W/2-6,(std::max)(24.f,7.f+text.size()*3.65f));
+                const float margin=(std::max)(half+6,PreviewMargin(W));
+                cx=std::clamp(cx,margin,W-margin);
+                const float y=(std::max)(1.f,bar.box.top-53.f);
+                const auto label=D2D1::RectF(cx-half,y,cx+half,y+21);
+                col(D2D1::ColorF(0x0b0b0d,.86f));
+                t->FillRoundedRectangle(D2D1::RoundedRect(label,6,6),b);
+                col(D2D1::ColorF(0xffffff));
+                t->DrawTextW(text.c_str(),(UINT32)text.size(),tfUiBold_.Get(),label,b,D2D1_DRAW_TEXT_OPTIONS_CLIP);
             } else if (hovered->tip) {
                 tip = hovered->tip;
                 cx = (hovered->r.left+hovered->r.right)*.5f;
@@ -1822,6 +2097,32 @@ private:
         return false;
     }
 
+    const wchar_t* RepeatTip()const{
+        if(!host_.audioQueue)return L"Repetir";
+        switch(host_.audioQueue->repeat){
+            case AudioView::Repeat::One:return L"Repetir una canción";
+            case AudioView::Repeat::All:return L"Repetir toda la lista";
+            default:return L"Repetición desactivada";
+        }
+    }
+    void DrawPlayMode(ID2D1RenderTarget* t,ID2D1SolidColorBrush* b,float x,float y,bool mix){
+        auto line=[&](float a,float c,float d,float e){UiIcons::Line(t,b,x+a,y+c,x+d,y+e,1.35f);};
+        auto arrow=[&](float a,float c,int dir){
+            line(a-2.5f*dir,c-2.5f,a,c);line(a,c,a-2.5f*dir,c+2.5f);
+        };
+        if(mix){
+            for(int d:{-1,1}){line(-7,4*d,-4,4*d);line(4,4*d,7,4*d);arrow(7,4*d,1);}
+            line(-4,4,4,-4);line(-4,-4,-1.7f,-1.7f);line(1.7f,1.7f,4,4);
+        }else{
+            for(int d:{-1,1}){
+                line(-7*d,0,-7*d,-3*d);line(-7*d,-3*d,-5*d,-5*d);
+                line(-5*d,-5*d,6*d,-5*d);arrow(6*d,-5*d,d);
+            }
+            if(host_.audioQueue&&host_.audioQueue->repeat==AudioView::Repeat::One){
+                line(-1.3f,-1.f,.5f,-2.4f);line(.5f,-2.4f,.5f,2.4f);
+            }
+        }
+    }
     void DrawItemIcon(ID2D1RenderTarget* t, ID2D1SolidColorBrush* b, Item id, float cx, float cy) {
         auto fillGeo = [&](ID2D1Geometry* g) {
             if (!g) return;
@@ -1865,6 +2166,11 @@ private:
             }
             break;
         }
+        case ItemInfo:
+            t->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx,cy),6.5f,6.5f),b,1.35f);
+            t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx,cy-2.8f),1.f,1.f),b);
+            UiIcons::Line(t,b,cx,cy-.5f,cx,cy+3.8f,1.5f);
+            break;
         case ItemSubs: {
             D2D1_RECT_F r = D2D1::RectF(cx - 8.0f, cy - 6.0f, cx + 8.0f, cy + 6.0f);
             t->DrawRoundedRectangle(D2D1::RoundedRect(r, 2.5f, 2.5f), b, 1.4f);
@@ -1883,9 +2189,18 @@ private:
                 t->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x,cy+.5f,x+3,cy+6),1,1),b,1.4f);
             break;
         }
-        case ItemDelete: UiIcons::Delete(t,b,cx,cy); break;
+        case ItemOptions: ViewerBar::MoreVertical(t,b,cx,cy); break;
+        case ItemShuffle:
+        case ItemRepeat:
+            DrawPlayMode(t,b,cx,cy,id==ItemShuffle);break;
+        case ItemCompact: ViewerBar::CompactIcon(t,b,cx,cy); break;
         case ItemThumbs:
-            UiIcons::Thumbs(t, b, cx, cy);
+            if(audioOnly_){
+                for(int d:{-5,0,5}){
+                    t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx-6,cy+d),1.2f,1.2f),b);
+                    UiIcons::Line(t,b,cx-2,cy+d,cx+7,cy+d,1.5f);
+                }
+            }else UiIcons::Thumbs(t, b, cx, cy);
             break;
         case ItemFullscreen:
             UiIcons::Fullscreen(t, b, cx, cy, host_.isFullscreen && host_.isFullscreen());
@@ -1929,8 +2244,9 @@ private:
     }
 
     bool HudWanted(ULONGLONG now = ViewerBar::Milliseconds()) const {
-        return !loaded_ || paused_ || eof_ || menuOpen_ || speedMenu_ || draggingSeek_ || draggingVolume_ ||
+        return audioOnly_ || !loaded_ || paused_ || eof_ || menuOpen_ || speedMenu_ || draggingSeek_ || draggingVolume_ ||
                !errorText_.empty() || videoPressed_ || buttonPress_.Active() ||
+               (hoverPart_==Part::Bottom && hoverItem_==ItemSeek) ||
                (host_.thumbnailPressed && host_.thumbnailPressed()) || (now - lastActivity_ < kIdleMs);
     }
 
@@ -1968,7 +2284,7 @@ private:
 
     bool UpdateStrip(bool layout = false, ULONGLONG now = ViewerBar::Milliseconds()) {
         if (!parent_ || !inputWnd_ || !hostWnd_) return false;
-        const int requested = host_.bottomInset ? host_.bottomInset() : 0;
+        const int requested = !audioOnly_ && !Compact() && host_.bottomInset ? host_.bottomInset() : 0;
         if (requested) stripFullPx_ = requested;
         const float target = requested && HudWanted(now) ? 1.f : 0.f;
         stripMotion_.Aim(target,now);
@@ -2032,19 +2348,32 @@ private:
         const bool changed = hudMotion_.value != hudAlpha_;
         hudAlpha_ = hudMotion_.value;
         const bool moved = UpdateStrip(false,now);
+        // A pointer that stopped on the line during the reveal may not send
+        // another move. Test its position against the settled controls.
+        const bool settleHover=(changed || moved) && show && !hoverArmed_ && CanPreview();
+        if (settleHover) {
+            float x,y;
+            PartCoords(Part::Bottom,lastMouse_,x,y);
+            hoverItem_=HitItem(Part::Bottom,x,y);
+            if (hoverItem_==ItemSeek) { mouseDipX_=x; HoverTimeline(); }
+        }
         const bool toastFade = toastAlpha_ > 0 && now - toastTick_ > 1300;
         if (toastFade) {
             toastAlpha_ = (std::max)(0.f,toastAlpha_-.06f);
             if (toastAlpha_ <= 0) toastText_.clear();
         }
         if (changed || toastFade) DrawTop();
-        if (changed || (moved && bottom_.h!=(std::min)(ControlsHeight(),Px(kBotH)))) DrawBottom();
+        if (changed || settleHover || (moved && bottom_.h!=(std::min)(ControlsHeight(),Px(kBotH)))) DrawBottom();
         else if (moved) DrawTimeline(CurrentFrame());
         else if (loaded_ && !paused_ && !eof_) DrawTimeline(CurrentFrame(),false);
         if (changed) UpdateCursor();
 
-        if (zoomAnim_ || hudMotion_.Moving() || stripMotion_.Moving() || toastFade) {
+        const bool audioVisible=audioOnly_&&!Compact()&&!IsIconic(parent_)&&IsWindowVisible(inputWnd_);
+        if(audioVisible)InvalidateRect(inputWnd_,nullptr,FALSE);
+        if (zoomAnim_ || hudMotion_.Moving() || stripMotion_.Moving() || toastFade || (audioVisible&&scene_.motion.Moving())) {
             SetAnimInterval(15);
+        } else if(audioVisible){
+            SetAnimInterval(!Paused()||scene_.grabbing||!scene_.waves.empty()?30:70);
         } else if (loaded_ && !paused_ && !eof_ && duration_ > 0.) {
             // Aim for subpixel steps. Long clips with a nearly stationary line
             // don't need to wake up at the display refresh rate.
@@ -2075,8 +2404,15 @@ private:
         return p;
     }
 
+    bool OnResizeBorder(POINT pc) const {
+        const int hit=host_.frameHitTest ? host_.frameHitTest(pc) : HTCLIENT;
+        return hit>=HTLEFT && hit<=HTBOTTOMRIGHT;
+    }
+
     Item HitItem(Part part, float x, float y) const {
         if (part == Part::Top) {
+            // Mouse capture can deliver the release here even over the frame.
+            if (OnResizeBorder({Px(x),Px(y)})) return ItemNone;
             for (auto& it : TopItems()) if (InButton(it.r, x, y)) return it.id;
         } else if (part == Part::Bottom) {
             for (auto& it : BottomItems()) if (Enabled(it.id) && InButton(it.r, x, y)) return it.id;
@@ -2123,7 +2459,166 @@ private:
         return duration_*std::clamp(double(x-track.left)/(std::max)(1.f,track.right-track.left),0.,1.);
     }
 
-    void BeginScrub() {
+    bool CanPreview() const {
+        return !audioOnly_ && hoverPart_==Part::Bottom && hoverItem_==ItemSeek && !buttonPress_.Active() &&
+               mpv_ && loaded_ && duration_>0 && std::isfinite(duration_) && !path_.empty() &&
+               !speedMenu_ && !menuOpen_ && !hudMotion_.Moving() && !stripMotion_.Moving() &&
+               hudAlpha_>.95f && !IsIconic(parent_) && ControlsHeight()>Px(182) && HudW()>148;
+    }
+
+    void HidePreview() {
+        if (!hoverArmed_) return;
+        if (bottomWnd_) KillTimer(bottomWnd_,kTimerHover);
+        if (preview_.hwnd) ShowWindow(preview_.hwnd,SW_HIDE);
+        previewReader_.Reset();
+        previewFrame_.reset();
+        hoverArmed_=previewShown_=previewFailed_=false;
+        previewTarget_=-1;
+        previewFade_=0;
+        lastFillPx_=-1;
+    }
+
+    int PreviewLeft(int pixels) const {
+        return std::clamp(Px(mouseDipX_)-pixels/2,0,(std::max)(0,Px(HudW())-pixels));
+    }
+
+    void HoverTimeline() {
+        // A failed seek (e.g. at the last frame) must not disable the rest
+        // of the line until the pointer leaves it. Debounce the next attempt.
+        if (previewFailed_ && PreviewSeconds()!=previewTarget_) HidePreview();
+        // Move the existing surface at pointer speed, independently of the
+        // decoder. A new bitmap is uploaded only when it is ready.
+        if (previewShown_) {
+            const int left=PreviewLeft(preview_.w);
+            if (left!=previewOrigin_.x && SetWindowPos(preview_.hwnd,nullptr,left,previewOrigin_.y,
+                0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOZORDER))
+                previewOrigin_.x=left;
+        }
+        if (!hoverArmed_) {
+            // Passing over the line on the way to a button is free.
+            previewStart_=GetTickCount64();
+            hoverArmed_=SetTimer(bottomWnd_,kTimerHover,110,nullptr)!=0;
+        } else if (previewFrame_ && !previewFailed_ && previewFrame_->seconds==previewTarget_) {
+            // A stationary preview has no polling timer. Re-arm it only
+            // when the pointer moves, without resetting a running timer.
+            if (!previewFade_) PreviewTick();
+        }
+    }
+
+    double PreviewSeconds() const {
+        return (std::min)(TrackTime(mouseDipX_),(std::max)(0.,duration_-.04));
+    }
+
+    void PreviewTick() {
+        if (!hoverArmed_) return;
+        if (!CanPreview()) { HidePreview(); return; }
+        const auto now=GetTickCount64();
+        if (now-previewStart_<100) return;
+        const double seconds=PreviewSeconds();
+        const bool changed=seconds!=previewTarget_;
+        if (previewTarget_<0) {
+            previewOrientation_=movie_.orientation;
+            if (!movie_.Valid()) {
+                const int angle=rotation_+(int)Integer("video-dec-params/rotate");
+                previewOrientation_=ComposeOrientation(1,(angle/90+4)%4,mirrored_);
+            }
+        }
+        auto fresh=previewReader_.Take();
+        if (changed) {
+            previewReader_.Request(path_,previewOrientation_,seconds);
+            previewTarget_=seconds;
+        }
+        // Keep the last frame visible across large jumps. A late result after
+        // reversing direction must not replace a better match. Only the first
+        // frame after entering the track fades in.
+        bool repaint=previewFade_!=0;
+        if (fresh) {
+            if (fresh->pixels.empty()) {
+                previewFailed_=!changed;
+            } else if (!previewFrame_ ||
+                       std::abs(fresh->seconds-seconds)<=std::abs(previewFrame_->seconds-seconds)) {
+                if (!previewFrame_) previewFade_=now;
+                previewFrame_=std::move(fresh);
+                repaint=true;
+            }
+        }
+        const bool was=previewShown_;
+        if (previewFrame_ && repaint && !previewFailed_) {
+            const float p=previewFade_ ? (std::min)(1.f,(now-previewFade_+12)/105.f) : 1.f;
+            if (p>=1.f) previewFade_=0;
+            previewShown_=PaintPreview((BYTE)std::lround(255*p*(2.f-p)));
+            if (!previewShown_) previewFailed_=true;
+        }
+        if (previewFailed_) {
+            if (preview_.hwnd) ShowWindow(preview_.hwnd,SW_HIDE);
+            previewShown_=false;
+        }
+        if (was!=previewShown_) DrawBottom();
+        if (previewFailed_ || (previewFrame_ && previewFrame_->seconds==previewTarget_ && !previewFade_))
+            KillTimer(bottomWnd_,kTimerHover);
+        else SetTimer(bottomWnd_,kTimerHover,previewFade_ ? 15 : 30,nullptr);
+    }
+
+    float PreviewMargin(float width) const {
+        if (!hoverArmed_) return 0.f;
+        // Reserve the frame's half-width at either end before it arrives.
+        if (previewShown_) return (std::min)(width/2,Dip(preview_.w)/2);
+        const float aspect=height_>0 ? float(width_)/height_ : 16.f/9.f;
+        return (std::min)({width/2-8,110.f,10.f+74.f*aspect});
+    }
+
+    bool PaintPreview(BYTE opacity) {
+        const auto& f=*previewFrame_;
+        const float width=HudW();
+        const float rail=Dip(ControlsHeight()-(std::min)(Px(kBotH),ControlsHeight()))+Bar().box.top;
+        const float maxW=(std::min)(200.f,width-36.f);
+        const float maxH=(std::min)(148.f,rail-44.f);
+        if (maxW<88 || maxH<48) return false;
+        const float scale=(std::min)(maxW/f.width,maxH/f.height);
+        const float w=std::round(f.width*scale), h=std::round(f.height*scale);
+        if (w<56 || h<44) return false;
+        constexpr float pad=10.f;
+        const float boxW=w+2*pad,boxH=h+2*pad+4;
+        previewOrigin_={PreviewLeft(Px(boxW)),Px(rail-12.f-boxH)};
+        if (!preview_.hwnd)
+            preview_.hwnd=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_NOPARENTNOTIFY,
+                L"STATIC",L"",WS_CHILD|WS_CLIPSIBLINGS,0,0,1,1,parent_,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if (!preview_.hwnd) return false;
+        // Newly created child windows start behind the video. Keep this
+        // click-through image below the time badge but above the video host.
+        if (!SetWindowPos(preview_.hwnd,bottomWnd_,previewOrigin_.x,previewOrigin_.y,Px(boxW),Px(boxH),SWP_NOACTIVATE))
+            return false;
+        if (!preview_.Begin(factory_.Get(),Px(boxW),Px(boxH),dpi_,0)) return false;
+        auto t=preview_.rt.Get();
+        auto b=preview_.brush.Get();
+        ComPtr<ID2D1Bitmap> bitmap;
+        ComPtr<ID2D1BitmapBrush> image;
+        const auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),96,96);
+        if (FAILED(t->CreateBitmap(D2D1::SizeU(f.width,f.height),f.pixels.data(),4*f.width,props,&bitmap)) ||
+            FAILED(t->CreateBitmapBrush(bitmap.Get(),&image))) {
+            t->EndDraw();
+            return false;
+        }
+        image->SetTransform(D2D1::Matrix3x2F::Scale(w/f.width,h/f.height)*D2D1::Matrix3x2F::Translation(pad,pad));
+        auto shape=[&](float inset,float offset=0.f) {
+            return D2D1::RoundedRect(D2D1::RectF(pad-inset,pad-inset+offset,
+                pad+w+inset,pad+h+inset+offset),7+inset,7+inset);
+        };
+        for (int i=9;i>=3;--i) {
+            b->SetColor(D2D1::ColorF(0x000000,.015f*(10-i)));
+            t->FillRoundedRectangle(shape((float)i,2),b);
+        }
+        b->SetColor(D2D1::ColorF(0x202022));
+        t->FillRoundedRectangle(shape(3),b);
+        b->SetColor(D2D1::ColorF(0xffffff,.30f));
+        t->DrawRoundedRectangle(shape(3),b,1);
+        t->FillRoundedRectangle(shape(0),image.Get());
+        if (!preview_.EndAndPresent(opacity)) return false;
+        if (!(GetWindowLongPtrW(preview_.hwnd,GWL_STYLE)&WS_VISIBLE)) ShowWindow(preview_.hwnd,SW_SHOWNA);
+        return true;
+    }
+
+    void BeginScrub(float x) {
         // The last pause notification can predate a click on Play.
         int stopped=paused_;
         Api().get_property(mpv_,"pause",MPV_FORMAT_FLAG,&stopped);
@@ -2134,14 +2629,17 @@ private:
         resumeAfterSeek_=!stopped && !eof_;
         paused_=true;
         seekStart_=timePos_;
-        lastSeekTick_=settlingUntil_=0;
+        seekSent_=-1;
+        hoverPart_=Part::Bottom;
+        hoverItem_=ItemSeek;
+        mouseDipX_=x;
+        SeekAbsolute(TrackTime(x));
         DrawBottom();
     }
 
     void PreviewScrub() {
         KillTimer(bottomWnd_,kTimerPreview);
         if (!buttonPress_.Pressed(ItemSeek) || !draggingSeek_) return;
-        lastSeekTick_=GetTickCount64();
         SeekAbsolute(timePos_);
     }
 
@@ -2156,11 +2654,8 @@ private:
 
     void FinishScrub(bool commit,float x=0) {
         if (bottomWnd_) KillTimer(bottomWnd_,kTimerPreview);
-        if (mpv_ && loaded_ && (commit || draggingSeek_)) {
+        if (mpv_ && loaded_) {
             SeekAbsolute(commit ? TrackTime(x) : seekStart_);
-            // Normally cleared by PLAYBACK_RESTART. Bound the guard in case
-            // the decoder cannot seek, or the chosen frame is already shown.
-            settlingUntil_=GetTickCount64()+750;
         }
         draggingSeek_=false;
         if (resumeAfterSeek_ && mpv_ && loaded_ &&
@@ -2193,11 +2688,15 @@ private:
             return;
         }
         switch (id) {
-        case ItemDelete: if (host_.recycle) host_.recycle(); break;
+        case ItemOptions: ShowContextMenu(Compact()); break;
+        case ItemCompact: if(host_.toggleCompact)host_.toggleCompact(); break;
         case ItemPrev: if (host_.navigate) host_.navigate(-1); break;
         case ItemNext: if (host_.navigate) host_.navigate(+1); break;
         case ItemPlay: TogglePause(); break;
         case ItemVolume: ToggleMute(); break;
+        case ItemInfo: MediaCommand(MediaMenu::Info); break;
+        case ItemShuffle: if(host_.audioQueue&&Enabled(id)){host_.audioQueue->Mix();DrawBottom();} break;
+        case ItemRepeat: if(host_.audioQueue){host_.audioQueue->Cycle();DrawBottom();} break;
         case ItemSubs: ShowTrackMenu("sub"); break;
         case ItemAudio: ShowTrackMenu("audio"); break;
         case ItemSpeed: ShowSpeedMenu(); break;
@@ -2215,8 +2714,10 @@ private:
     }
 
     UINT PopupMenu(HMENU m, bool fromButton=false) {
+        HidePreview();
         POINT pt{};
-        if (fromButton) pt=MediaMenu::BelowButton(parent_,HudW()-3*kWinBtnW,kWinBtnH,dpi_);
+        if (fromButton && Compact()) pt=MediaMenu::BelowButton(parent_,HudW()-7,Dip(ControlsHeight()),dpi_);
+        else if (fromButton) pt=MediaMenu::BelowButton(parent_,HudW()-3*kWinBtnW,kWinBtnH,dpi_);
         else GetCursorPos(&pt);
         menuOpen_ = true;
         if (fromButton) DrawTop();
@@ -2271,7 +2772,27 @@ private:
     HMENU BuildContextMenu(Appearance::Swatches* swatches=nullptr) const {
         HMENU m = CreatePopupMenu();
         if (!m) return nullptr;
-        MediaMenu::Append(m, host_.showInfo && host_.showInfo(), mirrored_, AccentStyle().accent,dpi_,swatches,loaded_);
+        if (audioOnly_) {
+            AppendMenuW(m,MF_STRING,9,Compact()?L"Volver al reproductor completo\tEsc":L"Compactar");
+            if(Compact())AppendMenuW(m,MF_STRING,10,L"Centrar arriba");
+            if(host_.audioQueue){
+                const auto& q=*host_.audioQueue;
+                AppendMenuW(m,MF_STRING|(q.shuffle?MF_CHECKED:0)|(Enabled(ItemShuffle)?0:MF_GRAYED),13,L"Aleatorio");
+                if(auto repeat=CreatePopupMenu()){
+                    AppendMenuW(repeat,MF_STRING|(q.repeat==AudioView::Repeat::Off?MF_CHECKED:0),14,L"Desactivado");
+                    AppendMenuW(repeat,MF_STRING|(q.repeat==AudioView::Repeat::All?MF_CHECKED:0),15,L"Toda la lista");
+                    AppendMenuW(repeat,MF_STRING|(q.repeat==AudioView::Repeat::One?MF_CHECKED:0),16,L"Una canción");
+                    if(!AppendMenuW(m,MF_POPUP,(UINT_PTR)repeat,L"Repetir"))DestroyMenu(repeat);
+                }
+            }
+            AppendMenuW(m,MF_STRING,11,ListVisible()&&!Compact()?L"Ocultar lista\tB":L"Lista de reproducción\tB");
+            if(!Compact()){
+                AppendMenuW(m,MF_STRING|(scene_.showStars?MF_CHECKED:0),17,L"Tintineo de estrellas");
+                AppendMenuW(m,MF_STRING|(scene_.showWaves?MF_CHECKED:0),18,L"Ondas del vinilo");
+            }
+            AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+        }
+        MediaMenu::Append(m, host_.showInfo && host_.showInfo(), mirrored_, AccentStyle().accent,dpi_,swatches,loaded_,!audioOnly_);
         if (loaded_ && Edit::CanExport(path_,movie_)) {
             if (HMENU copies=CreatePopupMenu()) {
                 AppendMenuW(copies,MF_STRING,MediaMenu::CopyH264,L"Alta compatibilidad · H.264…");
@@ -2285,9 +2806,16 @@ private:
         AppendMenuW(m, MF_STRING, 1, (paused_ || eof_) ? L"Reproducir\tEspacio" : L"Pausa\tEspacio");
         AppendMenuW(m, MF_STRING, 2, (host_.isFullscreen && host_.isFullscreen()) ? L"Salir de pantalla completa\tF" : L"Pantalla completa\tF");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, 3, L"Subtítulos…\tS");
-        if (CountTracks("audio") > 1) AppendMenuW(m, MF_STRING, 4, L"Pista de audio…\tA");
-        AppendMenuW(m, MF_STRING, 5, L"Velocidad…");
+        if (!audioOnly_) AppendMenuW(m, MF_STRING, 3, L"Subtítulos…\tS");
+        if (audioOnly_ || CountTracks("audio") > 1) AppendMenuW(m, MF_STRING, 4, L"Pista de audio…\tA");
+        if(Compact()){
+            if(auto rates=CreatePopupMenu()){
+                for(int i=0;i<(int)std::size(kSpeeds);++i)
+                    AppendMenuW(rates,MF_STRING|(std::abs(kSpeeds[i]-speed_)<.01?MF_CHECKED:0),
+                                20+i,SpeedLabel(kSpeeds[i]).c_str());
+                if(!AppendMenuW(m,MF_POPUP,(UINT_PTR)rates,L"Velocidad"))DestroyMenu(rates);
+            }
+        }else AppendMenuW(m, MF_STRING, 5, L"Velocidad…");
         if (CanZoom()) {
             AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(m, MF_STRING | (IsZoomed() ? 0 : MF_GRAYED), 7, L"Ajustar a la ventana\t0");
@@ -2295,7 +2823,12 @@ private:
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 6, L"Mostrar en el Explorador\tCtrl+E");
-        MediaMenu::AddUpdates(m);
+        MediaMenu::AddPhotoFolders(m,host_.findingPhotos && host_.findingPhotos(),false);
+        MediaMenu::AddWindowOptions(m,parent_);
+        if(Compact()){
+            AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(m,MF_STRING,12,L"Cerrar reproductor\tAlt+F4");
+        }
         return m;
     }
 
@@ -2305,6 +2838,7 @@ private:
         if (!m) return;
         UINT cmd = PopupMenu(m,fromButton);
         DestroyMenu(m);
+        if(cmd>=20 && cmd<20+std::size(kSpeeds)){SetSpeed(kSpeeds[cmd-20]);return;}
         switch (cmd) {
             case 1: TogglePause(); break;
             case 2: if (host_.toggleFullscreen) host_.toggleFullscreen(); break;
@@ -2314,6 +2848,22 @@ private:
             case 6: if (host_.revealInExplorer) host_.revealInExplorer(); break;
             case 7: ZoomFit(); break;
             case 8: Zoom100(); break;
+            case 9: if(host_.toggleCompact)host_.toggleCompact(); break;
+            case 10:
+                if(Compact()){
+                    host_.mini->position=AudioMini::Range/2;
+                    host_.mini->Place(parent_,(UINT)dpi_);
+                    if(host_.rememberMini)host_.rememberMini();
+                }
+                break;
+            case 11: if(host_.toggleThumbnails)host_.toggleThumbnails(); break;
+            case 12: if(host_.close)host_.close(); break;
+            case 13: ClickItem(ItemShuffle);break;
+            case 14: case 15: case 16:
+                if(host_.audioQueue){host_.audioQueue->repeat=AudioView::Repeat(cmd-14);DrawBottom();}
+                break;
+            case 17: scene_.showStars=!scene_.showStars;StartAnim();break;
+            case 18: scene_.showWaves=!scene_.showWaves;StartAnim();break;
             default: if (cmd) MediaCommand(cmd); break;
         }
     }
@@ -2336,7 +2886,91 @@ private:
         }
     }
 
+    // Measure against the starting screen coordinate, not the moving client
+    // origin. Once the drag threshold is crossed it can never become a click.
+    bool MoveMini(POINT pc) {
+        if(!miniGrab_ || !Compact())return false;
+        ClientToScreen(parent_,&pc);
+        const auto dx=pc.x-pressPt_.x,dy=pc.y-pressPt_.y;
+        if(!miniMoved_ && std::max(std::abs(dx),std::abs(dy))<Px(4))return false;
+        miniMoved_=true;
+        host_.mini->Slide(parent_,miniStartLeft_+dx);
+        return true;
+    }
+
+    int AudioHit(POINT pc)const{
+        if(!audioOnly_||Compact()||!host_.audioQueue||OnResizeBorder(pc))return -1;
+        return scene_.Hit(Dip(pc.x),Dip(pc.y),host_.audioQueue->count);
+    }
+    void EndAudioGesture(bool commit,int hit){
+        const auto press=scene_.press;
+        if(press==-1)return;
+        const bool drag=scene_.grabbing;
+        scene_.press=-1;scene_.grabbing=false;
+        const auto drop=scene_.drop;scene_.drop=-1;
+        if(GetCapture()==inputWnd_)ReleaseCapture();
+        if(press==AudioView::Scene::Disc){
+            if(drag&&loaded_){
+                seekSent_=-1;SeekAbsolute(commit?timePos_:seekStart_);
+                if(resumeAfterSeek_){Api().set_property_string(mpv_,"pause","no");paused_=false;}
+                resumeAfterSeek_=false;StartAnim();DrawBottom();
+            }
+        }else if(commit&&press>=0&&drop>=0&&press!=drop&&hit==drop){
+            if(host_.reorder)host_.reorder(press,drop);
+        }else if(commit&&press==hit){
+            if(press==AudioView::Scene::Close)ToggleList();
+            else if(press>=0&&host_.audioQueue){
+                if(size_t(press)==host_.audioQueue->current)TogglePause();
+                else if(host_.audioEvent)host_.audioEvent(3,press);
+            }
+        }
+        if(inputWnd_)InvalidateRect(inputWnd_,nullptr,FALSE);
+    }
+    bool AudioPointer(UINT m,WPARAM w,LPARAM l){
+        if(!audioOnly_||Compact()||!host_.audioQueue)return false;
+        if(m==WM_CAPTURECHANGED||m==WM_CANCELMODE){
+            if(scene_.press!=-1)EndAudioGesture(false,-1);
+            return false;
+        }
+        if(m==WM_MOUSELEAVE){scene_.hover=-1;return false;}
+        if(m!=WM_LBUTTONDOWN&&m!=WM_LBUTTONDBLCLK&&m!=WM_LBUTTONUP&&m!=WM_MOUSEMOVE)return false;
+        POINT pc{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        const auto hit=AudioHit(pc);
+        const auto angle=std::atan2(Dip(pc.y)-scene_.cy,Dip(pc.x)-scene_.cx);
+        if(m==WM_MOUSEMOVE){
+            if(scene_.hover!=hit){scene_.hover=hit;InvalidateRect(inputWnd_,nullptr,FALSE);}
+            if(scene_.grabbing){
+                const double change=std::remainder(angle-scene_.needle,6.28318530718);
+                scene_.needle=angle;
+                timePos_=std::clamp(timePos_+change*AudioView::Scene::Period/6.28318530718,0.,duration_);
+                InvalidateRect(inputWnd_,nullptr,FALSE);DrawBottom();return true;
+            }
+            if(scene_.press>=0){
+                scene_.drop=hit>=0?hit:-1;return true;
+            }
+            return false;
+        }
+        if(m==WM_LBUTTONUP){
+            if(scene_.press==-1)return false;
+            EndAudioGesture(true,hit);return true;
+        }
+        if(hit==-1||speedMenu_||ClickClosedMenu())return false;
+        scene_.press=hit;scene_.drop=-1;SetCapture(inputWnd_);
+        if(hit==AudioView::Scene::Disc&&loaded_&&duration_>0){
+            scene_.grabbing=true;scene_.needle=angle;seekStart_=timePos_=DisplayTime(GetTickCount64());
+            resumeAfterSeek_=!Paused();paused_=true;
+            Api().set_property_string(mpv_,"pause","yes");DrawBottom();
+        }
+        return true;
+    }
     LRESULT OverlayMsg(HWND h, UINT m, WPARAM w, LPARAM l) {
+        // The caption (notably Close), the strip and the details panel must
+        // leave all four resize grips to the underlying input window.
+        if (m==WM_NCHITTEST && h!=inputWnd_) {
+            POINT pc{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+            ScreenToClient(parent_,&pc);
+            if (OnResizeBorder(pc)) return HTTRANSPARENT;
+        }
         if (h==strip_.hwnd) {
             switch (m) {
                 case WM_MOUSEMOVE:
@@ -2387,11 +3021,13 @@ private:
             }
         }
         Part part = h == topWnd_ ? Part::Top : h == bottomWnd_ ? Part::Bottom : Part::Input;
+        if(h==inputWnd_&&AudioPointer(m,w,l))return 0;
         switch (m) {
         case WM_APP_MPV_WAKEUP:
             ProcessEvents();
             return 0;
         case WM_TIMER:
+            if (w==kTimerHover && h==bottomWnd_) { PreviewTick(); return 0; }
             if (w==kTimerPreview && h==bottomWnd_) { PreviewScrub(); return 0; }
             if (w == kTimerAnim) {
                 // While the high-resolution one-shot is active it is the only
@@ -2408,6 +3044,11 @@ private:
             POINT pc = sp; ScreenToClient(parent_, &pc);
             int ht = host_.frameHitTest ? host_.frameHitTest(pc) : HTCLIENT;
             LPCWSTR cur = IDC_ARROW;
+            if(h==inputWnd_&&audioOnly_){
+                const auto hit=AudioHit(pc);
+                if(hit>=0||hit==AudioView::Scene::Close)cur=IDC_HAND;
+                if(hit==AudioView::Scene::Disc||scene_.grabbing)cur=IDC_SIZEALL;
+            }
             switch (ht) {
                 case HTLEFT: case HTRIGHT: cur = IDC_SIZEWE; break;
                 case HTTOP: case HTBOTTOM: cur = IDC_SIZENS; break;
@@ -2422,6 +3063,7 @@ private:
         }
         case WM_MOUSEMOVE: {
             POINT pc = ToParentClient(h, l);
+            if(buttonPress_.Owns(h) && MoveMini(pc))return 0;
             float x, y;
             PartCoords(part, pc, x, y);
             mouseDipX_ = x;
@@ -2430,13 +3072,17 @@ private:
                 TrackMouseEvent(&tme);
                 tracking_[(int)part] = true;
             }
-            // A stationary slider click commits on release. Once dragged, follow
-            // the horizontal position continuously, including outside the track.
-            if (buttonPress_.Owns(h) && std::abs(pc.x - pressPt_.x) >= Px(3.0f)) {
-                draggingSeek_ = buttonPress_.Pressed(ItemSeek);
-                draggingVolume_ = buttonPress_.Pressed(ItemVolSlider);
+            // Seeking tracks the first pixel. Volume keeps its click threshold.
+            if (buttonPress_.Owns(h) && buttonPress_.Pressed(ItemSeek)) {
+                hoverPart_=Part::Bottom;
+                hoverItem_=InButton(Bar().Seek(),x,y) ? ItemSeek : ItemNone;
+                if (pc.x!=pressPt_.x) draggingSeek_=true;
+                if (draggingSeek_) MoveScrub(x);
+                else DrawBottom();
+                return 0;
             }
-            if (draggingSeek_) { MoveScrub(x); return 0; }
+            if (buttonPress_.Owns(h) && buttonPress_.Pressed(ItemVolSlider) &&
+                std::abs(pc.x-pressPt_.x)>=Px(3.f)) draggingVolume_=true;
             if (draggingVolume_) { ApplyVolumeDrag(x); return 0; }
             if (videoPressed_) {
                 // Dragging a zoomed video moves it, like a photo
@@ -2451,7 +3097,7 @@ private:
             }
             // The caption can appear underneath a stationary pointer. Update
             // its hover hint without restarting the inactivity countdown.
-            if (!PointerActivity(pc) && part!=Part::Top) return 0;
+            if (!PointerActivity(pc) && part==Part::Input) return 0;
             Item it = HitItem(part, x, y);
             Part hp = (part == Part::Input) ? Part::Input : part;
             bool hudPart = part != Part::Input && (it != ItemNone || part == Part::Bottom || y < kTopBarH);
@@ -2460,6 +3106,8 @@ private:
             if (it != hoverItem_ || newHoverPart != hoverPart_ || part == Part::Bottom) {
                 hoverItem_ = it;
                 hoverPart_ = newHoverPart;
+                if (CanPreview()) HoverTimeline();
+                else HidePreview();
                 if (part == Part::Top) DrawTop(); else DrawBottom();
             }
             if (wasHidden) UpdateCursor();
@@ -2467,6 +3115,7 @@ private:
         }
         case WM_MOUSELEAVE:
             tracking_[(int)part] = false;
+            if (part==Part::Bottom) HidePreview();
             if (hoverPart_ == part) {
                 hoverPart_ = Part::Input;
                 hoverItem_ = ItemNone;
@@ -2476,6 +3125,7 @@ private:
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK: {
             if (ClickClosedMenu()) return 0; // this click only closed a menu
+            HidePreview();
             bool dbl = m == WM_LBUTTONDBLCLK;
             POINT pc = ToParentClient(h, l);
             float x, y;
@@ -2487,11 +3137,22 @@ private:
                 CloseSpeedMenu();
                 if (it != ItemWinMore) return 0;
             }
+            if (Compact() && part==Part::Bottom && it!=ItemSeek && it!=ItemVolSlider) {
+                RECT wr{};
+                GetWindowRect(parent_,&wr);
+                miniStartLeft_=wr.left;
+                pressPt_=pc;
+                ClientToScreen(parent_,&pressPt_);
+                buttonPress_.Begin(h,it);
+                miniGrab_=buttonPress_.Owns(h);
+                miniMoved_=false;
+                return 0;
+            }
             if (it != ItemNone) {
                 if (it == ItemSeek && (!mpv_ || !loaded_ || duration_ <= 0.0)) return 0;
                 pressPt_ = pc;
                 buttonPress_.Begin(h, it);
-                if (buttonPress_.Pressed(ItemSeek)) BeginScrub();
+                if (buttonPress_.Pressed(ItemSeek)) BeginScrub(x);
                 return 0;
             }
             if (part == Part::Bottom && InButton(Bar().box,x,y)) return 0;
@@ -2522,6 +3183,17 @@ private:
             lastMouse_ = ToParentClient(h,l);
             Activity();
             if (buttonPress_.Owns(h)) {
+                if(miniGrab_){
+                    const bool dragged=MoveMini(lastMouse_);
+                    miniGrab_=miniMoved_=false;
+                    if(dragged){
+                        buttonPress_.Cancel();
+                        hoverItem_=ItemNone;
+                        if(host_.rememberMini)host_.rememberMini();
+                        DrawBottom();
+                        return 0;
+                    }
+                }
                 float x, y;
                 PartCoords(part, ToParentClient(h, l), x, y);
                 const auto button = HitItem(part, x, y);
@@ -2529,6 +3201,9 @@ private:
                 draggingVolume_ = false;
                 const bool click = buttonPress_.Finish(h, button);
                 if (seek) {
+                    mouseDipX_=x;
+                    hoverPart_=Part::Bottom;
+                    hoverItem_=button==ItemSeek ? ItemSeek : ItemNone;
                     FinishScrub(draggingSeek_ || click,x);
                     DrawBottom();
                 } else if (volume || (click && button == ItemVolSlider)) {
@@ -2561,6 +3236,7 @@ private:
             videoPressed_ = videoPanning_ = false;
             return 0;
         case WM_RBUTTONDOWN:
+            HidePreview();
             if (speedMenu_) CloseSpeedMenu();
             rightDownClosedMenu_ = ClickClosedMenu();
             return 0;
@@ -2579,7 +3255,7 @@ private:
         case WM_PAINT: {
             PAINTSTRUCT ps;
             BeginPaint(h, &ps);
-            if (h == inputWnd_) Palette::FillCanvas(ps.hdc,ps.rcPaint);
+            if (h==inputWnd_ && (!audioOnly_ || !PaintAudio(ps.hdc))) Palette::FillCanvas(ps.hdc,ps.rcPaint);
             EndPaint(h, &ps);
             return 0;
         }
@@ -2588,10 +3264,17 @@ private:
     }
 
     Host host_;
+    bool miniGrab_=false,miniMoved_=false;
+    LONG miniStartLeft_=0;
     HWND parent_ = nullptr;
     HWND hostWnd_ = nullptr;
     HWND inputWnd_ = nullptr;
     bool waitingForFrame_=false;
+    bool audioOnly_=false;
+    std::wstring audioTitle_,audioArtist_,audioFormat_;
+    AudioView::Scene scene_;
+    LPARAM audioSerial_=0;
+    ComPtr<ID2D1DCRenderTarget> audioTarget_;
     HWND bottomWnd_ = nullptr;
     HWND timelineWnd_ = nullptr;
     HWND topWnd_ = nullptr;
@@ -2659,6 +3342,7 @@ private:
     bool draggingSeek_ = false;
     bool resumeAfterSeek_ = false;
     double seekStart_ = 0;
+    double seekSent_ = -1;
     ULONGLONG settlingUntil_ = 0;
     bool draggingVolume_ = false;
     ULONGLONG lastSeekTick_ = 0;
@@ -2672,6 +3356,14 @@ private:
     ComPtr<IDWriteTextFormat> tfTitle_, tfUi_, tfUiBold_, tfTime_;
     ComPtr<ID2D1PathGeometry> playGeo_, speakerGeo_;
     LayeredSurface top_, bottom_, timeline_, info_, strip_;
+    LayeredSurface preview_;
+    PreviewFrames previewReader_;
+    std::shared_ptr<PreviewFrames::Frame> previewFrame_;
+    POINT previewOrigin_{};
+    bool hoverArmed_=false, previewShown_=false, previewFailed_=false;
+    UINT previewOrientation_=1;
+    double previewTarget_=-1;
+    ULONGLONG previewStart_=0,previewFade_=0;
     bool stripDirty_=false;
 };
 

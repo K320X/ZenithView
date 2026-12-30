@@ -64,6 +64,18 @@ inline void Highlight(ID2D1RenderTarget* t, ID2D1SolidColorBrush* b, D2D1_RECT_F
     }
 }
 
+inline void MoreVertical(ID2D1RenderTarget* t,ID2D1Brush* b,float x,float y) {
+    for (float dy : {-5.f,0.f,5.f})
+        t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,y+dy),1.48f,1.48f),b);
+}
+
+inline void CompactIcon(ID2D1RenderTarget* t,ID2D1Brush* b,float x,float y) {
+    t->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x-7.5f,y-6.f,x+7.5f,y+6.f),2.f,2.f),b,1.25f);
+    t->DrawLine({x-4.5f,y-3.f},{x+4.5f,y-3.f},b,1.9f);
+    t->DrawLine({x,y-1.f},{x,y+4.f},b,1.25f);
+    for(float side : {-1.f,1.f}) t->DrawLine({x,y-1.f},{x+side*2.7f,y+1.5f},b,1.25f);
+}
+
 inline void MoreDots(ID2D1RenderTarget* t, ID2D1Brush* b, float x, float y) {
     for (float dx : {-4.75f,0.f,4.75f})
         t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x+dx,y),1.45f,1.45f),b);
@@ -91,18 +103,27 @@ inline void More(ID2D1RenderTarget* t, ID2D1SolidColorBrush* b, IDWriteTextForma
     t->DrawTextW(L"Más",3,font,tip,b);
 }
 
+// Smallest whole 16:9 rectangle that keeps the toolbar on one row.
+inline constexpr float IdealWidth=596.f;
+inline constexpr float OuterSpace=20.f;
+inline constexpr float SingleRowWidth=IdealWidth*.84f+OuterSpace;
+inline constexpr int MinWidth=528, MinHeight=MinWidth*9/16;
+static_assert(MinWidth>=SingleRowWidth && MinWidth-16<SingleRowWidth);
+inline SIZE MinimumWindow(UINT dpi) {
+    return {MulDiv(MinWidth,dpi,96),MulDiv(MinHeight,dpi,96)};
+}
+
 // Coordinates in the 596 DIP design. Navigation and file actions stay in
 // the same slots when switching formats. Only the middle row is format-specific.
 struct Layout {
     D2D1_RECT_F box{};
     float scale, middleScale;
-    bool stacked;
+    bool stacked, compact=false;
 
     Layout(float width, float bottom) {
-        const float ideal = 596.f;
-        const float w = std::clamp(width - 20.f, 1.f, ideal);
-        stacked = w < ideal * .84f;
-        scale = w / ideal;
+        const float w = std::clamp(width - OuterSpace, 1.f, IdealWidth);
+        stacked = width < SingleRowWidth;
+        scale = w / IdealWidth;
         middleScale = stacked ? (std::min)(1.f, (std::max)(w - 16.f,1.f) / 349.f) : scale;
         const float y = bottom - 12.f;
         box = D2D1::RectF((width - w)/2, y - (stacked ? 72.f : 38.f), (width + w)/2, y);
@@ -118,10 +139,15 @@ struct Layout {
     D2D1_RECT_F Common(float x) const {
         const bool right = x > 300;
         const float s = stacked ? (std::min)(1.f, (box.right - box.left)/246.f) : scale;
-        const float cx = right ? box.right - (596.f - x)*s : box.left + x*s;
+        const float cx = right ? box.right - (IdealWidth - x)*s : box.left + x*s;
         return D2D1::RectF(cx - 17*s, box.top + 5, cx + 17*s, box.top + 33);
     }
+    float CompactCenter() const { return (box.top+box.bottom)*.5f; }
+    D2D1_RECT_F CompactRow(float left,float right) const {
+        return D2D1::RectF(left,CompactCenter()-11,right,CompactCenter()+11);
+    }
     D2D1_RECT_F Seek() const {
+        if (compact) return D2D1::RectF(box.left+1, 0, box.right-1, CompactCenter()-11);
         return D2D1::RectF(box.left + 10, box.top - 13, box.right - 10, box.top + 4);
     }
 };

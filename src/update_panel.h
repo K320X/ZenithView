@@ -21,6 +21,8 @@ class Panel {
     State backgroundState_=State::Checking;
     std::wstring pendingVersion_,step_,installError_;
     bool backgroundAuto_=false,pendingAuto_=false;
+    bool noticePending_=false;
+    ULONGLONG checkAfter_=0;
     bool setupRequested_=false,restartRequested_=false;
     State state_=State::Checking;
     std::wstring title_,detail_,action_,version_;
@@ -411,11 +413,26 @@ class Panel {
     }
 
 public:
+    void OnStartup(HWND owner) {
+        ShowRecoveryIfNeeded(owner);
+#if !defined(PACHIRI_TEST_BUILD) && !defined(ZENITH_SMOKE_TESTS)
+        // No helper or network request for a quick look. Closing the window
+        // before this timer fires leaves the daily check due for next time.
+        checkAfter_=GetTickCount64()+StartupDelayMs;
+        SetTimer(owner,DailyTimer,StartupDelayMs,nullptr);
+#endif
+    }
+
     // Only the brief network transfer polls. A dormant viewer sets one
     // deadline for all the remaining time. Other windows share LastCheck.
     void Automatic(HWND owner) {
 #if !defined(PACHIRI_TEST_BUILD) && !defined(ZENITH_SMOKE_TESTS)
         KillTimer(owner,DailyTimer);
+        const auto ticks=GetTickCount64();
+        if (ticks<checkAfter_) { // clock change or resume during startup
+            SetTimer(owner,DailyTimer,UINT(checkAfter_-ticks),nullptr);
+            return;
+        }
         if (!Enabled()) {
             if (pendingAuto_) pending_.Close();
             if (backgroundAuto_) background_.Close();
@@ -432,22 +449,28 @@ public:
         SetTimer(owner,DailyTimer,delay ? delay : (pending_.answer ? 86400000 : 60000),nullptr);
 #endif
     }
-    void PollBackground(HWND owner,bool canShow) {
+    // Return true for a single non-modal toast. Keep the verified package
+    // connected so the user can still choose Restart from the manual menu.
+    bool PollBackground(HWND owner,bool canShow) {
         if (background_.status) {
             backgroundState_=background_.Poll(backgroundState_,pendingVersion_);
             if (backgroundState_==State::Checking || backgroundState_==State::Downloading ||
-                backgroundState_==State::Verifying) return;
+                backgroundState_==State::Verifying) return false;
             if (backgroundState_==State::Ready && (!backgroundAuto_ || Enabled())) {
                 pendingAuto_=backgroundAuto_;
                 pending_.Take(background_);
+                noticePending_=true;
             } else background_.Close();
         }
-        if (pending_.answer && (Active() || !canShow)) {
+        if (noticePending_ && pending_.answer && (Active() || !canShow)) {
             SetTimer(owner,BackgroundTimer,1000,nullptr);
-            return;
+            return false;
         }
         KillTimer(owner,BackgroundTimer);
-        if (pending_.answer) Show(owner,State::Ready);
+        if (!std::exchange(noticePending_,false) || !pending_.answer) return false;
+        if (pendingAuto_) return Enabled();
+        Show(owner,State::Ready);
+        return false;
     }
     void Restart(const Resume& resume) {
         if (!std::exchange(restartRequested_,false) || !Active() || state_!=State::Ready || !pending_.answer) return;
@@ -568,7 +591,10 @@ public:
             Write(L"LastFailure",nullptr);
         }
         if (pendingAuto_ && !Enabled()) pending_.Close();
-        if (initial==State::Checking && pending_.answer) initial=State::Ready;
+        if (initial==State::Checking && pending_.answer) {
+            noticePending_=false;
+            initial=State::Ready;
+        }
         if (initial==State::Checking && background_.status) initial=State::Busy;
         if (initial==State::Checking) {
             if (auto running=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\ZenithView-Update")) {

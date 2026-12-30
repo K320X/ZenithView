@@ -20,7 +20,10 @@ constexpr UINT WM_APP_THUMB_READY = WM_APP + 101;
 // Uses the Windows Explorer thumbnail cache (already generated for your folders): near-zero cost per thumbnail
 inline bool ShellThumbnail(const std::wstring& path, UINT maxW, UINT maxH, ThumbnailBitmapData& out) {
     ComPtr<IShellItemImageFactory> fac;
-    if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&fac)))) return false;
+    if (DevicePhotos::IsDevice(path)) {
+        auto item=DevicePhotos::Item(DevicePhotos::Lookup(path));
+        if (!item || FAILED(item.As(&fac))) return false;
+    } else if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&fac)))) return false;
     HBITMAP hbmp = nullptr;
     SIZE req{ (LONG)maxW, (LONG)maxH };
     if (FAILED(fac->GetImage(req, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY, &hbmp)) || !hbmp) return false;
@@ -136,6 +139,12 @@ public:
         readyList_.clear();
     }
 
+    // Appending a batch keeps every existing index and in-flight decode valid.
+    void AppendPhotos(const std::vector<std::wstring>& files,size_t first) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        files_.insert(files_.end(),files.begin()+first,files.end());
+    }
+
     // Thumbnail decode size in pixels (bigger on high-DPI screens so they stay sharp)
     void SetDecodeSize(UINT w, UINT h) {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -224,7 +233,7 @@ private:
             // Fallback: Windows Shell thumbnail extractor for exotic codecs
             // Videos: Explorer's own thumbnail (a frame of the video); images: fast WIC decode first
             const bool video=IsVideoFile(path);
-            bool decoded = (!video && wic && DecodeThumbnail(wic.Get(), path, dw, dh, data)) ||
+            bool decoded = (!video && wic && !DevicePhotos::IsDevice(path) && DecodeThumbnail(wic.Get(), path, dw, dh, data)) ||
                            ShellThumbnail(path, dw, dh, data);
             if (decoded) {
                 if (video) {

@@ -12,6 +12,7 @@
 #include <sstream>
 #include <iomanip>
 #include <filesystem>
+#include "device_photos.h"
 
 #pragma comment(lib, "propsys.lib")
 
@@ -76,8 +77,8 @@ inline std::vector<PropSection> LoadImageDetails(
     if (filePath.empty()) return sections;
 
     ComPtr<IPropertyStore> store;
-    SHGetPropertyStoreFromParsingName(
-        filePath.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&store));
+    if (!DevicePhotos::IsDevice(filePath))
+        SHGetPropertyStoreFromParsingName(filePath.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&store));
 
     auto addIfPresent = [&](PropSection& sec, const wchar_t* label, const PROPERTYKEY& key) {
         if (!store) return;
@@ -165,7 +166,7 @@ inline std::vector<PropSection> LoadImageDetails(
     // 5. ARCHIVO
     {
         PropSection sec{ L"ARCHIVO", {} };
-        std::filesystem::path p(filePath);
+        std::filesystem::path p(DevicePhotos::Display(filePath));
         sec.rows.push_back({ L"Nombre", p.filename().wstring() });
         addIfPresent(sec, L"Tipo", PKEY_ItemTypeText);
         sec.rows.push_back({ L"Tamaño", FormatBytesHuman(fileSize) });

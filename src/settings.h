@@ -24,6 +24,7 @@ struct AppSettings {
     bool maximized = false;
     int videoVolume = 100;   // 0..100
     bool videoMuted = false;
+    int miniPosition = 5000; // 0..10000, initially centred
 
     // Per-edition folder for settings.ini and the optional installation (see installer.h).
     static std::wstring DataDir() {
@@ -99,37 +100,38 @@ struct AppSettings {
             else if (k == "Maximized")        tmpMax = (iv != 0);
             else if (k == "VideoVolume")      videoVolume = (iv < 0) ? 0 : (iv > 100 ? 100 : iv);
             else if (k == "VideoMuted")       videoMuted = (iv != 0);
+            else if (k == "MiniPosition" && iv>=0 && iv<=10000) miniPosition=iv;
         }
 
         if (hasPos) {
             windowX = tmpX;
             windowY = tmpY;
-            windowW = (tmpW < 420) ? 1200 : tmpW;
-            windowH = (tmpH < 320) ? 800 : tmpH;
+            // Clamp the saved rectangle after the target monitor's DPI is known.
+            if (tmpW>0) windowW=tmpW;
+            if (tmpH>0) windowH=tmpH;
             maximized = tmpMax;
         }
     }
 
     // Closing a window or saving volume must not undo another window's last
     // choices. Keep the read and update under the same writer handle.
-    bool Save(bool thumbnailsChanged=false) const {
+    bool Save(bool thumbnailsChanged=false,bool miniMoved=false) const {
         std::wstring path = GetIniPath(true);
         Edit::Handle file(CreateFileW(path.c_str(),GENERIC_READ | GENERIC_WRITE,FILE_SHARE_READ,
                                      nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr));
         if (!file) return false;
         AppSettings latest;
-        latest.showThumbnails=showThumbnails;
-        if (!thumbnailsChanged) {
-            latest.ReadSettings(file.h);
-            if (!SetFilePointerEx(file.h,{},nullptr,FILE_BEGIN)) return false;
-        }
+        latest.ReadSettings(file.h);
+        if (!SetFilePointerEx(file.h,{},nullptr,FILE_BEGIN)) return false;
+        if (thumbnailsChanged) latest.showThumbnails=showThumbnails;
+        if (miniMoved) latest.miniPosition=miniPosition;
         char buf[640]{};
         int n = std::snprintf(buf, sizeof(buf),
             "[UI]\r\nShowHud=%d\r\nShowThumbnails=%d\r\nShowCheckerboard=%d\r\nShowInfo=%d\r\n"
             "AccentRGB=%06X\r\n"
-            "[Video]\r\nVideoVolume=%d\r\nVideoMuted=%d\r\n",
+            "[Video]\r\nVideoVolume=%d\r\nVideoMuted=%d\r\nMiniPosition=%d\r\n",
             showHud ? 1 : 0, latest.showThumbnails ? 1 : 0, showCheckerboard ? 1 : 0, showInfo ? 1 : 0,
-            accentRgb, videoVolume, videoMuted ? 1 : 0);
+            accentRgb, videoVolume, videoMuted ? 1 : 0,latest.miniPosition);
         if (n <= 0 || n >= (int)sizeof(buf)) return false;
         if (windowX != CW_USEDEFAULT && windowY != CW_USEDEFAULT) {
             int m = std::snprintf(buf + n, sizeof(buf) - (size_t)n,

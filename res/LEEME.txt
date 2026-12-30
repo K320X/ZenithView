@@ -1,10 +1,10 @@
-ZenithView 1.0.4 para Windows x64
+ZenithView 1.0.5 para Windows x64
 https://github.com/K320X/ZenithView
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
 PROBAR
-  Conserva la carpeta completa. Abre ZenithView.exe y pulsa «Abrir archivo» o arrastra una foto o un vídeo.
+  Conserva la carpeta completa. Abre ZenithView.exe y pulsa «Abrir archivo» o arrastra una foto, un vídeo o un audio.
   Pulsa B para abrir o cerrar las miniaturas. La elección se recuerda entre fotos y vídeos y al volver a abrir.
   Los márgenes y el fondo de carga de fotos y vídeos usan el mismo gris #141414.
   En una carpeta con un solo archivo compatible la tira queda oculta.
@@ -32,16 +32,25 @@ PROBAR
   El espejo de vídeo y las copias requieren FFmpeg con libx264 y libx265 en Archivos de programa\ffmpeg o ffmpeg\bin.
   «Solo vista» indica que el archivo no cambió.
   Usa las flechas de la barra inferior o el teclado para pasar a otro archivo. Los laterales quedan libres.
-  Durante la reproducción, tras tres segundos sin actividad solo queda la línea de progreso abajo.
+  Al reproducir vídeo, tras tres segundos sin actividad solo queda la línea de progreso abajo.
   Al mover el ratón o pausar, la línea se desvanece abajo y reaparece junto con los botones.
   Al silenciar, el altavoz se pone rojo y el nivel de volumen se conserva en gris oscuro.
   Pulsa 1× para elegir entre 0,5×, 1×, 1,25×, 1,5× y 2×.
   Los botones y las miniaturas se activan al soltar sobre el mismo elemento que pulsaste.
-  Pulsa la línea de tiempo para pausar y arrastra para elegir un fotograma.
-  Al soltar, el vídeo continúa desde allí. Si ya estaba en pausa, seguirá en pausa.
+  Pulsa la línea de tiempo para saltar a ese punto y arrastra para ajustar la posición.
+  Al soltar, la reproducción continúa desde allí. Si ya estaba en pausa, seguirá en pausa.
   Pulsa Esc para recuperar la posición anterior. Cambiar el volumen no interrumpe el vídeo.
   Para cancelar, suelta fuera del botón o pulsa Esc mientras mantienes pulsado el ratón.
   Re Pág y Av Pág recorren los archivos de la carpeta, aunque mezcles fotos y vídeos.
+  Para escuchar MP3, WAV, AIFF, FLAC y otros audios, arrastra un archivo o pulsa Ctrl+O.
+  En audio, Re Pág y Av Pág cambian de pista y B muestra u oculta la lista de audios.
+  Las fotos y los vídeos forman una galería separada de las canciones de la misma carpeta.
+  Arrastra una fila para reordenar la lista o gira el vinilo para buscar un punto de la canción.
+  Aleatorio recorre las canciones sin repetirlas. Repetir permite repetir toda la lista o una canción.
+  Con la repetición desactivada, la reproducción se detiene al terminar la última canción.
+  «Compactar» fija el reproductor arriba. Arrastra desde un botón o el tiempo para moverlo.
+  Se recuerda la posición al volver a compactar. Esc restaura la ventana. En ⋮ puedes centrarlo.
+  La línea superior recorre la pista y el deslizador de volumen ajusta el sonido.
   Tus preferencias se guardan en %LOCALAPPDATA%\ZenithView\settings.ini.
 
 INSTALACIÓN OPCIONAL
@@ -67,7 +76,7 @@ ATAJOS
   L / R  girar 90°               H  espejo                Ctrl+C  copiar
   Fotos: C  recortar             Ctrl+Z  deshacer el último giro o espejo en foto o vídeo
   B  miniaturas                  I  información           T  fondo de transparencia
-  F  pantalla completa           Supr  a la Papelera      Ctrl+E  mostrar en el Explorador
+  F  pantalla completa           Supr  confirmar borrado  Ctrl+E  mostrar en el Explorador
   Vídeo: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
 
 LICENCIA

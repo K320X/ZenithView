@@ -18,6 +18,7 @@
 #include <cstring>
 #include <cmath>
 #include "edit_file.h"
+#include "device_photos.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -132,6 +133,22 @@ inline bool IsVideoFile(const std::wstring& path) {
     return IsVideoExtension(std::filesystem::path(path).extension().wstring());
 }
 
+inline constexpr const wchar_t* AudioExtensions[]={
+    L".mp3",L".wav",L".wave",L".aif",L".aiff",L".aifc",L".flac",L".m4a",
+    L".aac",L".ogg",L".oga",L".opus",L".wma",L".caf"
+};
+inline bool IsAudioExtension(const std::wstring& ext) {
+    const auto low=ToLowerW(ext);
+    return std::find(std::begin(AudioExtensions),std::end(AudioExtensions),low)!=std::end(AudioExtensions);
+}
+inline bool IsAudioFile(const std::wstring& path) {
+    return IsAudioExtension(std::filesystem::path(path).extension().wstring());
+}
+inline bool UsesPlayer(const std::wstring& path) {
+    const auto ext=std::filesystem::path(path).extension().wstring();
+    return IsVideoExtension(ext) || IsAudioExtension(ext);
+}
+
 inline bool IsSupportedMediaExtension(const std::wstring& ext) {
     return IsSupportedImageExtension(ext) || IsVideoExtension(ext);
 }
@@ -163,7 +180,11 @@ inline std::vector<std::wstring> ListImagesInDirectory(const std::wstring& fileP
     std::vector<std::wstring> files;
     std::error_code ec;
     std::filesystem::path p(filePath);
-    std::filesystem::path dir = std::filesystem::is_directory(p, ec) ? p : p.parent_path();
+    const bool directory=std::filesystem::is_directory(p,ec);
+    // Audio is opt-in. Opening a photo in a mixed folder must not start
+    // playing a neighbouring song when the user browses the gallery.
+    const bool audio=!directory && IsAudioExtension(p.extension().wstring());
+    std::filesystem::path dir = directory ? p : p.parent_path();
     if (dir.empty()) return files;
 
     std::wstring dirStr = dir.wstring();
@@ -179,7 +200,7 @@ inline std::vector<std::wstring> ListImagesInDirectory(const std::wstring& fileP
         // macOS leaves "._foto.jpg" companion files on USB drives: they are not images
         if (fd.cFileName[0] == L'.' && fd.cFileName[1] == L'_') continue;
         const wchar_t* ext = PathFindExtensionW(fd.cFileName);
-        if (ext && *ext && IsSupportedMediaExtension(ext)) {
+        if (ext && *ext && (audio ? IsAudioExtension(ext) : IsSupportedMediaExtension(ext))) {
             files.push_back(dirStr + fd.cFileName);
         }
     } while (FindNextFileW(h, &fd));
@@ -745,12 +766,18 @@ inline bool LoadAnimatedGif(IWICImagingFactory* wic, IWICBitmapDecoder* decoder,
 inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, LoadedImage& out, const LoadOptions& opt = LoadOptions{}) {
     out = LoadedImage{};
     out.path = path;
-    out.stamp=Edit::Stamp::Read(path);
+    const bool device=DevicePhotos::IsDevice(path);
+    if (!device) out.stamp=Edit::Stamp::Read(path);
     if (!wic) { out.error = L"No se pudo iniciar el decodificador de imágenes"; return false; }
 
     // Stream directly from OS page cache with full share permissions (handle closes as soon as LoadImageFile returns!)
     ComPtr<IStream> stream;
-    if (FAILED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE,
+    if (device) {
+        if (!DevicePhotos::Read(path,stream)) {
+            out.error=L"No se pudo leer la foto. Comprueba que el dispositivo esté conectado y desbloqueado.";
+            return false;
+        }
+    } else if (FAILED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE,
                                       FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream)) || !stream) {
         out.error = L"No se pudo leer el archivo";
         return false;

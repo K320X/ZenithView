@@ -105,8 +105,12 @@ int wmain(int argc, wchar_t** argv) try {
     check(be.accentRgb==0xff4017 && Appearance::Style().accent==0xff4017,"default Zenith orange");
     be.accentRgb=0x035af1;
     be.videoVolume = 37;
+    be.windowX=be.windowY=50;
+    be.windowW=528;
+    be.windowH=297;
     be.Save();
     after.Load();
+    check(after.windowW==528 && after.windowH==297,"remember compact 16:9 size at restart");
     check(after.accentRgb==0x035af1,"six digit accent including a leading zero");
     be.accentRgb=Appearance::Sky;
     be.Save();

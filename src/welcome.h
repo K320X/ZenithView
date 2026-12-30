@@ -14,7 +14,7 @@ inline float Twinkle(ULONGLONG elapsed,unsigned index,float radius) {
 }
 
 inline void Panorama(ID2D1RenderTarget* canvas,ID2D1Factory* factory,ID2D1SolidColorBrush* ink,
-                     D2D1_SIZE_F size,const Appearance::Style& style,ULONGLONG elapsed) {
+                     D2D1_SIZE_F size,const Appearance::Style& style,ULONGLONG elapsed,float mountainLift=0) {
     using namespace D2D1;
     using Microsoft::WRL::ComPtr;
     if (!factory || !canvas || !ink || size.width<=0 || size.height<=0) return;
@@ -59,7 +59,8 @@ inline void Panorama(ID2D1RenderTarget* canvas,ID2D1Factory* factory,ID2D1SolidC
         ComPtr<ID2D1PathGeometry> path;
         ComPtr<ID2D1GeometrySink> sink;
         if (FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
-        auto at=[&](D2D1_POINT_2F v) { return Point2F(v.x*sx,v.y*sy); };
+        // The music list moves the ridgeline while the sky and stars stay put.
+        auto at=[&](D2D1_POINT_2F v) { return Point2F(v.x*sx,v.y*sy-(v.y<700?mountainLift:0)); };
         sink->BeginFigure(at(*pts.begin()),D2D1_FIGURE_BEGIN_FILLED);
         for (auto v=pts.begin()+1;v!=pts.end();++v) sink->AddLine(at(*v));
         sink->EndFigure(D2D1_FIGURE_END_CLOSED);

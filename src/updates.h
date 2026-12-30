@@ -21,6 +21,7 @@ inline bool Write(const wchar_t* name,const wchar_t* value) {
 }
 
 constexpr UINT_PTR DailyTimer=31, BackgroundTimer=32;
+constexpr UINT StartupDelayMs=10000;
 inline long long LastCheck() {
     wchar_t value[32]{};
     GetPrivateProfileStringW(L"Updates",L"LastCheck",L"0",value,32,StateFile().c_str());
@@ -227,10 +228,9 @@ inline void Check(HWND owner,bool manual) {
 #endif
 }
 
-inline void OnStartup(HWND owner) {
+inline void ShowRecoveryIfNeeded(HWND owner) {
     wchar_t failure[2]{};
     if (GetPrivateProfileStringW(L"Updates",L"LastFailure",L"",failure,2,StateFile().c_str()))
         Show(owner,State::Recovery);
-    Check(owner,false);
 }
 } // namespace Updates
