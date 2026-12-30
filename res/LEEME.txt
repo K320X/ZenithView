@@ -1,4 +1,4 @@
-Zenith View 0.5.0 para Windows x64
+Zenith View 0.6.0 para Windows x64
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
@@ -16,6 +16,11 @@ PROBAR
   Ctrl+Z deshace el último giro o espejo mientras sigues en ese archivo.
   Los JPEG usan EXIF. Los PNG, BMP y TIFF compatibles se guardan en su formato original.
   MP4 y MOV con una pista de vídeo compatible guardan la orientación sin recomprimir.
+  Al pulsar el porcentaje de una foto ajustada vas al 100 %. Desde otro zoom vuelves a ajustarla.
+  «Más» → «Guardar copia compatible» aplica el giro y el espejo a los fotogramas en MP4, MOV y M4V.
+  Si el vídeo ya se ve en espejo, exporta directamente. H vuelve a quitar el efecto.
+  H.264 ofrece alta compatibilidad y puede perder detalle. HEVC sin pérdida verifica los píxeles y ocupa más.
+  Para exportar hace falta FFmpeg con libx264 y libx265 en Archivos de programa\ffmpeg o ffmpeg\bin.
   Algunos reproductores o servicios pueden ignorar el espejo. «Solo vista» indica que el archivo no cambió.
   Usa las flechas de la barra inferior o el teclado para pasar a otro archivo. Los laterales quedan libres.
   Durante la reproducción, tras tres segundos sin actividad solo queda la línea de progreso abajo.
@@ -31,12 +36,15 @@ PROBAR
 INSTALACIÓN OPCIONAL
   «Instalar Zenith View» añade el programa al menú Inicio y a «Abrir con» en tu cuenta de Windows.
   Windows gestiona las asociaciones en Configuración → Aplicaciones → Aplicaciones predeterminadas.
-  Puedes mantener Pachiri instalado en paralelo. Esta compilación local carece de firma digital.
+  Puedes mantener Pachiri instalado en paralelo. El ejecutable carece de certificado Authenticode.
+  «Más» → «Actualizaciones» permite buscar versiones y activar o desactivar las actualizaciones automáticas.
+  El visor consulta GitHub al abrirse como máximo una vez cada 24 horas. Si hay una versión más reciente,
+  verifica la firma del paquete y lo instala al cerrar el visor. Se conservan tus ajustes.
   La versión instalada se quita desde Configuración → Aplicaciones → Aplicaciones instaladas → Zenith View.
   Guarda una copia de settings.ini si quieres conservar los ajustes al desinstalar.
 
 REQUISITOS
-  Windows 10 u 11 de 64 bits.
+  Windows 10 u 11 de 64 bits y .NET Framework 4.8 para las actualizaciones.
 
 ATAJOS
   Re Pág / Av Pág  anterior / siguiente      Rueda  zoom              0  ajustar     1  tamaño real

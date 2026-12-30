@@ -1,8 +1,10 @@
 #include "version.h" // in src
 #include "app_id.h"
 #include "color_ids.h"
+#include "update-resource.h"
 
 101 ICON "zenith.ico"
+200 RCDATA ZENITH_UPDATER_FILE
 
 // Manifest: Per-Monitor V2 DPI, modern dialogs (Common Controls 6), long paths
 1 24 "pachiri.manifest"

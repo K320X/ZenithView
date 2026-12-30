@@ -41,6 +41,7 @@
 #include "media_menu.h"
 #include "image_props.h"
 #include "movie_orientation.h"
+#include "movie_copy.h"
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
 
@@ -303,6 +304,7 @@ public:
         std::function<bool()> thumbnailPressed;
         std::function<void()> copyVideo;
         std::function<void()> orientationSaved;
+        std::function<void(const std::wstring&)> copySaved;
         std::function<void()> toggleInfo;
         std::function<bool()> showInfo;
         std::function<void(ID2D1RenderTarget*, ID2D1SolidColorBrush*, bool)> paintInfo;
@@ -362,6 +364,13 @@ public:
         ResetFileState();
         path_ = path;
         movie_=Edit::Movie::Open(path);
+        // A reflected track can look like a 180-degree rotation to mpv.
+        // Decide before the first frame and keep that policy until unload.
+        if (movie_.Reflected() && !BeginReflectedTrack()) {
+            ResetFileState();
+            error=L"No se pudo mostrar el espejo del archivo";
+            return false;
+        }
         pendingSeek_ = startAt > 0.5 ? startAt : 0.0;
         ResetZoom(); // zoom and pan are mpv options: they would carry over to the next file
         std::string u = ToUtf8(path);
@@ -743,7 +752,6 @@ private:
             }
             case MPV_EVENT_FILE_LOADED:
                 loaded_ = true;
-                RestoreMovieMirror();
                 refreshInfo = true;
                 Activity();
                 errorText_.clear();
@@ -1056,10 +1064,10 @@ private:
         return result;
     }
 
-    bool SetMirrorFilter(int angle, bool enable, int initialSource=-1) {
+    bool SetMirrorFilter(int angle, bool enable) {
         // mpv filters see source pixels before the display rotation. A
         // vertical flip there becomes a horizontal mirror on a portrait clip.
-        const int source=initialSource>=0 ? initialSource : (int)Integer("video-dec-params/rotate");
+        const int source=(int)Integer("video-dec-params/rotate");
         const bool sideways = (source+angle)%180 != 0;
         const char* filter = sideways ? "@zenith-mirror:vflip" : "@zenith-mirror:hflip";
         auto set = [&](const char* key, const char* value) {
@@ -1076,12 +1084,12 @@ private:
         return true;
     }
 
-    bool SetDisplay(int angle,bool mirror,int initialSource=-1) {
+    bool SetDisplay(int angle,bool mirror) {
         auto rotate=[&](int n) {
             return Api().set_property_string(mpv_,"video-rotate",std::to_string(n).c_str())>=0;
         };
         if (angle!=rotation_ && !rotate(angle)) return false;
-        if ((mirror || mirrored_) && !SetMirrorFilter(angle,mirror,initialSource)) {
+        if ((mirror || mirrored_) && !SetMirrorFilter(angle,mirror)) {
             rotate(rotation_);
             return false;
         }
@@ -1091,15 +1099,22 @@ private:
         return true;
     }
 
-    void RestoreMovieMirror() {
-        // mpv exposes the rotation component but drops the reflection. Cancel
-        // its inferred angle and apply the actual display-space reflection.
-        if (!movie_.Valid() || !movie_.Reflected()) return;
-        // FILE_LOADED can precede the first decoded frame. Derive the
-        // decoder's rotation from its first basis vector, even then.
-        const int source=(180-movie_.Angle()+360)%360;
-        const int angle=(movie_.Angle()-source+360)%360;
-        if (!SetDisplay(angle,true,source)) ShowToast(L"No se pudo mostrar el espejo del archivo");
+    bool SetTrackPixels(UINT orientation) {
+        if (Api().set_property_string(mpv_,"vf",Edit::Movie::PixelFilter(orientation))<0) return false;
+        mirrored_=Edit::Movie::IsReflection(orientation);
+        ResetZoom();
+        return true;
+    }
+
+    bool BeginReflectedTrack() {
+        // Do not combine a relative correction with a decoder's guessed
+        // rotation. In particular removing hflip must give identity, even
+        // if the decoder reopens after the on-disk matrix has changed.
+        explicitTrack_=true;
+        auto& api=Api();
+        return api.set_property_string(mpv_,"video-rotate","no")>=0 &&
+               api.set_property_string(mpv_,"hwdec","auto-copy")>=0 &&
+               SetTrackPixels(movie_.orientation);
     }
 
     void ApplyMovieEdit(UINT cmd,bool undo=false) {
@@ -1108,15 +1123,18 @@ private:
         const int oldAngle=rotation_;
         const bool oldMirror=mirrored_;
         const int angle=(rotation_+90*(mirrored_ ? -turns : turns)+360)%360;
-        if (!SetDisplay(angle,mirrored_!=flip)) { ShowToast(L"No se pudo aplicar el cambio"); return; }
+        const UINT target=ComposeOrientation(movie_.orientation,turns,flip);
+        if (!(explicitTrack_ ? SetTrackPixels(target) : SetDisplay(angle,mirrored_!=flip))) {
+            ShowToast(L"No se pudo aplicar el cambio"); return;
+        }
         if (!movie_.Valid()) {
             ShowToast(L"Solo vista · No hay orientación compatible en este archivo");
         } else {
-            const UINT target=ComposeOrientation(movie_.orientation,turns,flip);
             const auto prior=movie_.raw;
             const auto result=movie_.Save(path_,target,undo ? undoMatrix_ : movie_.Encode(target));
             if (result!=Edit::Movie::Result::Saved) {
-                SetDisplay(oldAngle,oldMirror);
+                if (explicitTrack_) SetTrackPixels(movie_.orientation);
+                else SetDisplay(oldAngle,oldMirror);
                 ShowToast(result==Edit::Movie::Result::CheckFile ?
                     L"Error de escritura · Comprueba el archivo" : L"No se guardó · Archivo cambiado o sin permisos");
                 return;
@@ -1134,6 +1152,31 @@ private:
         else ShowToast(L"No hay cambios que deshacer");
     }
 
+    void ExportVideo(bool lossless) {
+        if (!Edit::CanExport(path_,movie_)) return;
+        if (Edit::EncoderPath().empty()) {
+            ShowToast(L"Para crear una copia necesitas FFmpeg en Archivos de programa");
+            return;
+        }
+        const auto source=path_;
+        const auto track=movie_;
+        const bool resume=!paused_ && !eof_;
+        if (resume) Api().set_property_string(mpv_,"pause","yes");
+        const auto destination=Edit::ChooseCopyPath(parent_,source,lossless);
+        if (!destination.empty()) {
+            Edit::MovieCopy copy(source,track,destination,lossless,duration_);
+            copy.Run(parent_);
+            if (copy.saved) {
+                if (host_.copySaved) host_.copySaved(destination);
+                ShowToast(lossless ? L"Copia sin pérdida verificada · HEVC" : L"Copia compatible guardada · H.264");
+            } else if (copy.error) {
+                MessageBoxW(parent_,copy.error,ZENITH_TITLE,MB_OK|MB_ICONWARNING);
+            } else ShowToast(L"Copia cancelada");
+        }
+        if (resume && IsActive() && path_==source) Api().set_property_string(mpv_,"pause","no");
+        Activity();
+    }
+
     const Appearance::Style& AccentStyle() const {
         static const Appearance::Style fallback;
         return host_.accent ? *host_.accent : fallback;
@@ -1141,6 +1184,7 @@ private:
 
     void MediaCommand(UINT cmd) {
         Activity();
+        if (MediaMenu::UpdateCommand(parent_,cmd)) return;
         if (MediaMenu::IsColor(cmd)) {
             if (host_.chooseAccent) host_.chooseAccent(cmd);
             Activity();
@@ -1150,14 +1194,19 @@ private:
         if (cmd==MediaMenu::Copy) { if (host_.copyVideo) host_.copyVideo(); return; }
         if (cmd==MediaMenu::Info) { if (host_.toggleInfo) host_.toggleInfo(); return; }
         if (!loaded_ || !mpv_) return;
+        if (cmd==MediaMenu::CopyH264 || cmd==MediaMenu::CopyLossless) {
+            ExportVideo(cmd==MediaMenu::CopyLossless);
+            return;
+        }
         if (cmd==MediaMenu::Mirror || cmd==MediaMenu::Left || cmd==MediaMenu::Right) ApplyMovieEdit(cmd);
     }
 
     void ResetFileState() {
         movie_={};
         undoCmd_=0;
-        if (mpv_ && mirrored_) SetMirrorFilter(0,false);
-        if (mpv_ && rotation_) Api().set_property_string(mpv_,"video-rotate","0");
+        if (mpv_ && (mirrored_ || explicitTrack_)) SetMirrorFilter(0,false);
+        if (mpv_ && (rotation_ || explicitTrack_)) Api().set_property_string(mpv_,"video-rotate","0");
+        explicitTrack_=false;
         rotation_=0;
         mirrored_=false;
         loaded_ = false;
@@ -2058,6 +2107,13 @@ private:
         HMENU m = CreatePopupMenu();
         if (!m) return nullptr;
         MediaMenu::Append(m, host_.showInfo && host_.showInfo(), mirrored_, AccentStyle().accent,dpi_,swatches,loaded_);
+        if (loaded_ && Edit::CanExport(path_,movie_)) {
+            if (HMENU copies=CreatePopupMenu()) {
+                AppendMenuW(copies,MF_STRING,MediaMenu::CopyH264,L"Alta compatibilidad · H.264…");
+                AppendMenuW(copies,MF_STRING,MediaMenu::CopyLossless,L"Sin pérdida · HEVC (archivo más grande)…");
+                if (!AppendMenuW(m,MF_POPUP,(UINT_PTR)copies,L"Guardar copia compatible")) DestroyMenu(copies);
+            }
+        }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 1, (paused_ || eof_) ? L"Reproducir\tEspacio" : L"Pausa\tEspacio");
         AppendMenuW(m, MF_STRING, 2, (host_.isFullscreen && host_.isFullscreen()) ? L"Salir de pantalla completa\tF" : L"Pantalla completa\tF");
@@ -2072,6 +2128,7 @@ private:
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 6, L"Mostrar en el Explorador\tCtrl+E");
+        MediaMenu::AddUpdates(m);
         return m;
     }
 
@@ -2388,6 +2445,7 @@ private:
     double speed_ = 1.0;
     long long width_ = 0, height_ = 0;
     int rotation_ = 0;
+    bool explicitTrack_ = false;
     Edit::Movie movie_;
     Edit::Movie::Matrix undoMatrix_{};
     UINT undoCmd_=0;

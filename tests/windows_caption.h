@@ -167,7 +167,8 @@ struct CaptionTests {
             Photo(app);
             Video(player);
             Alignment(app,player);
-            std::cout << "OK: photo, crop, thumbnails and video controls at " << dpi << " dpi\n";
+            PercentZoomChecks(app,player);
+            std::cout << "OK: percentage zoom (fit 23%, 12%, 50%, 100%), photo, crop, thumbnails and video controls at " << dpi << " dpi\n";
         }
         ColorChecks(app,player);
         MotionChecks();
@@ -283,6 +284,66 @@ struct CaptionTests {
             Gesture(p.bottomWnd_,Control(p,id),Control(p,Player::ItemPlay),id,actions);
         p.speedMenu_ = false;
         p.testCommands_ = nullptr;
+    }
+
+    static void PercentZoomChecks(PachiriApp& app, Player& p) {
+        const auto w=app.image_.width, h=app.image_.height;
+        app.image_.width=UINT(std::lround(p.Px(900)/.23));
+        app.image_.height=app.image_.width/2;
+        app.hudAlpha_=1;
+        app.ResetViewFit();
+        const float fit=app.zoom_, actual=app.OneToOneZoom();
+        check(std::lround(app.PhysZoom()*100)==23,"test image fits at 23 percent");
+        auto press=[&](bool toFit) {
+            app.BuildButtons();
+            auto b=std::find_if(app.buttons_.begin(),app.buttons_.end(),
+                [](const UiButton& b) { return b.action==ToolAction::ZoomReset; });
+            check(b!=app.buttons_.end() && b->tooltip==std::wstring(toFit ? L"Ajustar a la ventana (0)" : L"Ver al 100 % (1)"),
+                  "percentage hint matches destination");
+            auto xy=Center(b->rect,app.dpi_);
+            SendMessageW(app.hwnd_,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+            check(!app.percentZoom_.Moving(),"percentage waits for release");
+            SendMessageW(app.hwnd_,WM_LBUTTONUP,0,xy);
+        };
+        auto transition=[&](bool toFit) {
+            const float target=toFit ? fit : actual;
+            float previous=app.zoom_, step=std::fabs(target-previous);
+            press(toFit);
+            const auto start=app.percentZoom_.start;
+            check(app.percentZoom_.duration==180 && app.zoom_==previous,"no initial snap");
+            for(int i=1;i<=12;++i) {
+                check(app.AdvancePhotoFrame(start+i*15),"advance percent zoom");
+                float delta=std::fabs(app.zoom_-previous);
+                check(delta<=step+1e-6f && (target-app.zoom_)*(target-previous)>=0 &&
+                      std::fabs(target-app.zoom_)<std::fabs(target-previous),"zoom eases to target");
+                previous=app.zoom_;
+                step=delta;
+            }
+            app.StopFrameClock();
+            check(!app.percentZoom_.Moving() && app.zoom_==target && app.fitMode_==toFit &&
+                  app.panX_==0 && app.panY_==0,"centred final scale");
+        };
+        transition(false);
+        transition(true);
+        for(float scale : {.12f,.5f,.231f}) {
+            app.fitMode_=false;
+            app.zoom_=scale*actual;
+            if (scale==.5f) { app.panX_=45; app.panY_=-30; }
+            transition(true);
+        }
+        app.fitMode_=false; // manually zoomed to exactly the fitted scale
+        press(false);
+        app.AdvancePhotoFrame(app.percentZoom_.start+55);
+        app.ZoomBy(1.25f,130,140);
+        check(!app.percentZoom_.Moving() && app.zoomAnimActive_ && !app.frameClock_,"wheel takes over");
+        app.image_.width=app.image_.height=64;
+        app.ResetViewFit();
+        press(true);
+        check(!app.percentZoom_.Moving() && app.fitMode_ && app.zoom_==actual,"small photo already at 100%");
+        app.image_.width=w;
+        app.image_.height=h;
+        app.ResetViewFit();
+        app.BuildButtons();
     }
 
     static void Alignment(PachiriApp& app, Player& p) {
@@ -549,6 +610,9 @@ struct CaptionTests {
 
     static void CommonMenu(HMENU menu, bool info, bool mirrored) {
         check(menu!=nullptr, "native context menu");
+        const auto updates=GetSubMenu(menu,GetMenuItemCount(menu)-1);
+        check(updates && GetMenuItemID(updates,1)==MediaMenu::CheckUpdates &&
+              GetMenuItemID(updates,2)==MediaMenu::AutoUpdates,"same update controls");
         const wchar_t* labels[]={L"Copiar\tCtrl+C",L"Información\tI",L"Girar 90° a la izquierda\tL",
                                 L"Girar 90° a la derecha\tR",L"Voltear horizontalmente\tH"};
         UINT id=MediaMenu::Copy;
@@ -732,6 +796,32 @@ struct CaptionTests {
         std::cout << "OK: video menu, rotated source=" << portrait << ", I/L/R/H, metadata and file drop\n";
     }
 
+    static void CopyChecks(const fs::path& file,const Edit::Movie& movie) {
+        ThumbnailBitmapData pixels{2,2,{1,0,0,255,2,0,0,255,3,0,0,255,4,0,0,255}};
+        ReflectVideoThumbnail(movie,pixels);
+        check(pixels.pixels[0]==(movie.orientation==2 ? 2 : 4) &&
+              pixels.pixels[12]==(movie.orientation==2 ? 3 : 1),"correct thumbnail mirror axis");
+        for (bool exact : {false,true}) {
+            const auto name=file.parent_path()/((exact ? L"sin pérdida " : L"compatible ")+file.filename().wstring());
+            {
+                Edit::MovieCopy cancel(file.wstring(),movie,name.wstring(),exact,1);
+                check(cancel.Begin(),"start cancellable video copy");
+            }
+            check(!fs::exists(name),"cancel never publishes a partial copy");
+            Edit::MovieCopy copy(file.wstring(),movie,name.wstring(),exact,1);
+            check(copy.Begin(),"start video copy");
+            const auto end=GetTickCount64()+30000;
+            while (GetTickCount64()<end && copy.Poll()) Sleep(20);
+            const auto track=Edit::Movie::Open(name.wstring());
+            check(copy.saved && (!exact || copy.Verifying()) && track.Valid() && track.orientation==1 &&
+                  track.width==(movie.orientation>=5 ? movie.height : movie.width) &&
+                  track.height==(movie.orientation>=5 ? movie.width : movie.height),"baked orientation, no double rotation");
+            Edit::MovieCopy duplicate(file.wstring(),movie,name.wstring(),exact,1);
+            check(!duplicate.Begin() && track.stamp.Matches(name.wstring()) && movie.stamp.Matches(file.wstring()),
+                  "original and existing copies preserved");
+        }
+    }
+
     static void Playback(PachiriApp& app, Player& p, const fs::path& clip, const fs::path& mobile) {
         auto& api = video::Api();
         p.mpv_ = api.create();
@@ -863,6 +953,21 @@ struct CaptionTests {
                   "audio, encoded frames and other atoms identical");
             p.HandleKey('Z',true,false);
             check(bytes()==initial,"Ctrl+Z restores original video byte for byte");
+            p.HandleKey('H',false,false);
+            p.ResetFileState();
+            p.movie_=Edit::Movie::Open(p.path_);
+            check(p.movie_.Reflected() && p.BeginReflectedTrack(),"reopen mirrored movie");
+            load(file);
+            HMENU menu=p.BuildContextMenu();
+            auto copies=GetSubMenu(menu,8);
+            check(copies && GetMenuItemID(copies,0)==MediaMenu::CopyH264 &&
+                  GetMenuItemID(copies,1)==MediaMenu::CopyLossless,"both export modes available");
+            DestroyMenu(menu);
+            CopyChecks(file,p.movie_);
+            p.MediaCommand(MediaMenu::Mirror);
+            check(!p.mirrored_ && p.Property("video-rotate")==L"no" &&
+                  Edit::Movie::Open(p.path_).orientation==before.orientation,"uncheck mirror without 180-degree rotation");
+            if (source==clip) check(p.Property("vf").empty(),"identity after removing horizontal mirror");
             p.HandleKey('R',false,false);
             check(Edit::Movie::Open(p.path_).orientation==ComposeOrientation(before.orientation,1,false),
                   "rotation saved on disk, respecting camera orientation");
@@ -870,5 +975,6 @@ struct CaptionTests {
             p.loaded_=false;
         }
         std::cout << "OK: persistent movie matrix, no changes to audio or video samples, exact undo\n";
+        std::cout << "OK: mirror, reopen, unmirror, H.264 and lossless HEVC copies, cancellation and collisions\n";
     }
 };

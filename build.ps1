@@ -70,11 +70,20 @@ $vkDir = Join-Path $deps "vulkan"
 & (Join-Path $root "third_party\get_deps.ps1") -Destination $deps
 $include = Join-Path $mpvDir "include"
 
+# Optional checks run outside the viewer. Embed the helper so an older
+# installation automatically gets the new checker together with its viewer.
+$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$updater = Join-Path $buildDir 'ZenithView.Update.exe'
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll "/out:$updater" (Join-Path $root 'src\ZenithUpdate.cs')
+if ($LASTEXITCODE) { throw 'No se pudo compilar el actualizador' }
+$updateHeader = '#define ZENITH_UPDATER_FILE "' + $updater.Replace('\','\\') + '"'
+[IO.File]::WriteAllText((Join-Path $buildDir 'update-resource.h'), $updateHeader+[Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
 # 4. Both toolchains embed the icon, version and manifest. Only the video DLL is loaded on demand.
 Push-Location -LiteralPath $root
 try {
     if ($LlvmMingw) {
-        & $rc /nologo /c65001 /i src /i res @define /fo $res 'res\pachiri.rc'
+        & $rc /nologo /c65001 /i src /i res /i $buildDir @define /fo $res 'res\pachiri.rc'
         if ($LASTEXITCODE) { throw "Error de recursos ($LASTEXITCODE)" }
         $libs = @('-ld2d1', '-ldwrite', '-lwindowscodecs', '-ldwmapi', '-lshlwapi', '-lshell32',
                   '-lcomdlg32', '-lole32', '-loleaut32', '-luser32', '-lgdi32', '-ladvapi32',
@@ -82,7 +91,7 @@ try {
         & $cxx -std=c++20 -O2 -DNDEBUG -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -fms-extensions -municode -mwindows -static -s @define -I $include 'src\main.cpp' $res @libs -o $binary
     } else {
         $obj = Join-Path $buildDir "$name.obj"
-        $cmd = "`"$vcvars`" && rc.exe /nologo /c65001 /i src /i res $define /fo `"$res`" res\pachiri.rc && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"$include`" /Fo`"$obj`" /Fe`"$binary`" src\main.cpp `"$res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
+        $cmd = "`"$vcvars`" && rc.exe /nologo /c65001 /i src /i res /i `"$buildDir`" $define /fo `"$res`" res\pachiri.rc && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"$include`" /Fo`"$obj`" /Fe`"$binary`" src\main.cpp `"$res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
         & cmd.exe /d /c $cmd
     }
     if ($LASTEXITCODE) { throw "Error de compilacion ($LASTEXITCODE)" }

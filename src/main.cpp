@@ -397,6 +397,7 @@ public:
             StartAsyncFolderScan(cleanInit);
         }
 
+        Updates::Check(hwnd_,false);
         KickAnim();
         return true;
     }
@@ -404,7 +405,7 @@ public:
     int Run() {
         MSG msg{};
         for (;;) {
-            if (PumpStripFrame()) continue;
+            if (PumpAnimationFrame()) continue;
             if (GetMessageW(&msg,nullptr,0,0)<=0) break;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -413,7 +414,7 @@ public:
     }
 
     ~PachiriApp() {
-        StopStripClock();
+        StopFrameClock();
         if (setupThread_.joinable()) setupThread_.join(); // closed while installing: let it finish
         video_.reset();
         if (folderScanThread_.joinable()) folderScanThread_.join();
@@ -773,60 +774,74 @@ private:
         }
     }
 
-    static ULONGLONG StripTime() {
-        return ViewerBar::Milliseconds();
+    void StopFrameClock() {
+        if (frameClock_) CloseHandle(frameClock_);
+        frameClock_=nullptr;
     }
 
-    void StopStripClock() {
-        if (stripClock_) CloseHandle(stripClock_);
-        stripClock_=nullptr;
-    }
-
-    void ScheduleStripFrame(const ViewerBar::Motion& motion) {
-        if (!motion.Moving() || minimized_) { StopStripClock(); return; }
+    void ScheduleFrame(const ViewerBar::Motion& motion) {
+        if (!motion.Moving() || minimized_) { StopFrameClock(); return; }
         // A one-shot timer for this 180 ms transition only. Schedule against
         // the start time, so drawing a slow frame never adds delay to the rest.
-        if (!stripClock_) {
+        if (!frameClock_) {
             constexpr DWORD highResolution=0x2; // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-            stripClock_=CreateWaitableTimerExW(nullptr,nullptr,highResolution,TIMER_MODIFY_STATE|SYNCHRONIZE);
-            if (!stripClock_) return; // older Windows: use the existing HUD timer
+            frameClock_=CreateWaitableTimerExW(nullptr,nullptr,highResolution,TIMER_MODIFY_STATE|SYNCHRONIZE);
+            if (!frameClock_) return; // older Windows: use the existing HUD timer
         }
-        const auto elapsed=StripTime()-motion.start;
+        const auto elapsed=ViewerBar::Milliseconds()-motion.start;
         const auto frame=elapsed*60/1000+1;
         const auto next=(std::min)(motion.duration,(frame*1000+59)/60);
         LARGE_INTEGER due{};
         due.QuadPart=-10000LL*(LONGLONG)(next>elapsed ? next-elapsed : 1);
-        if (!SetWaitableTimer(stripClock_,&due,0,nullptr,nullptr,FALSE)) StopStripClock();
+        if (!SetWaitableTimer(frameClock_,&due,0,nullptr,nullptr,FALSE)) StopFrameClock();
+    }
+
+    const ViewerBar::Motion& PhotoClock() const {
+        // Advance both transitions on a single frame, finishing the earliest first.
+        if (percentZoom_.Moving() && (!photoStrip_.Moving() || percentZoom_.start<photoStrip_.start))
+            return percentZoom_;
+        return photoStrip_;
     }
 
     void AnimateStrip(bool show) {
-        photoStrip_.Aim(show ? 1.f : 0.f,StripTime());
-        ScheduleStripFrame(photoStrip_);
+        photoStrip_.Aim(show ? 1.f : 0.f,ViewerBar::Milliseconds());
+        ScheduleFrame(PhotoClock());
         KickAnim();
     }
 
-    bool AdvancePhotoStrip() {
-        if (!photoStrip_.Moving() || !photoStrip_.Tick(StripTime()) || VideoActive()) return false;
-        if (fitMode_) ResetViewFit();
-        return true;
+    bool AdvancePhotoFrame(ULONGLONG now) {
+        const bool stripChanged=photoStrip_.Tick(now);
+        if (percentZoom_.Tick(now)) {
+            // Sample the available space *after* moving the thumbnails. Zoom
+            // and pan ease together so an off-centre view never snaps home.
+            const float target=zoomToFit_ ? ComputeFitZoom() : OneToOneZoom();
+            const float remaining=1.f-percentZoom_.value;
+            zoom_=target+(zoomFrom_-target)*remaining;
+            panX_=panFromX_*remaining;
+            panY_=panFromY_*remaining;
+            if (!percentZoom_.Moving()) fitMode_=zoomToFit_;
+            return true;
+        }
+        if (stripChanged && fitMode_) ResetViewFit();
+        return stripChanged;
     }
 
-    bool PumpStripFrame() {
-        if (!stripClock_) return false;
-        const auto result=MsgWaitForMultipleObjectsEx(1,&stripClock_,50,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+    bool PumpAnimationFrame() {
+        if (!frameClock_) return false;
+        const auto result=MsgWaitForMultipleObjectsEx(1,&frameClock_,50,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
         if (result==WAIT_OBJECT_0+1) {
             MSG pending{};
             // Handle sent messages too, without blocking on GetMessage if
             // the queue contains no posted input after the callback returns.
             return !PeekMessageW(&pending,nullptr,0,0,PM_NOREMOVE);
         }
-        if (result!=WAIT_OBJECT_0) { StopStripClock(); return false; }
+        if (result!=WAIT_OBJECT_0) { StopFrameClock(); return false; }
         if (VideoActive()) {
             video_->AdvanceStripFrame();
             return true;
         }
-        const bool changed=AdvancePhotoStrip();
-        ScheduleStripFrame(photoStrip_);
+        const bool changed=AdvancePhotoFrame(ViewerBar::Milliseconds());
+        ScheduleFrame(PhotoClock());
         if (changed) {
             InvalidateRect(hwnd_,nullptr,FALSE);
             UpdateWindow(hwnd_);
@@ -881,6 +896,7 @@ private:
     }
 
     void ResetViewFit() {
+        CancelPercentZoom();
         zoomAnimActive_ = false;
         fitMode_ = true;
         zoom_ = ComputeFitZoom();
@@ -994,6 +1010,8 @@ private:
     }
 
     void LoadCurrentIndex(bool deferGpuUpload = false) {
+        CancelPercentZoom();
+        zoomAnimActive_=false;
         photoUndo_.Clear();
         CancelButtonPress();
         KillTimer(hwnd_, TIMER_ANIM_GIF);
@@ -1089,7 +1107,7 @@ private:
 
     void CloseVideo() {
         if (video_ && video_->IsActive()) {
-            StopStripClock();
+            StopFrameClock();
             thumbBitmaps_.clear();
             thumbCanvas_=nullptr;
             video_->Close();
@@ -1123,9 +1141,9 @@ private:
         h.revealInExplorer = [this]() { RevealInExplorer(); };
         h.bottomInset = [this]() { return VideoStripVisible() ? (int)std::lround(STRIP_HEIGHT * dpi_ / 96.0f) : 0; };
         h.scheduleStrip = [this](const ViewerBar::Motion& motion) {
-            if (VideoActive()) ScheduleStripFrame(motion);
+            if (VideoActive()) ScheduleFrame(motion);
         };
-        h.stripScheduled = [this]() { return stripClock_!=nullptr; };
+        h.stripScheduled = [this]() { return frameClock_!=nullptr; };
         h.paintStrip = [this](ID2D1RenderTarget* canvas, ID2D1SolidColorBrush* ink, float parentY) {
             if (thumbsPending_) DrainReadyThumbnails();
             const auto size=canvas->GetSize();
@@ -1140,6 +1158,13 @@ private:
         };
         h.thumbnailPressed = [this]() { return buttonPress_.Active(); };
         h.copyVideo = [this]() { CopyVideoToClipboard(); };
+        h.copySaved = [this](const std::wstring& destination) {
+            if (!VideoActive() || _wcsicmp(std::filesystem::path(destination).parent_path().c_str(),
+                                           std::filesystem::path(video_->Path()).parent_path().c_str())) return;
+            RefreshFolderKeepingCurrent(destination,false);
+            UpdateWindowTitle();
+            video_->Layout();
+        };
         h.orientationSaved = [this]() {
             InvalidateThumbnailAt(currentIndex_);
             RequestVisibleThumbnails();
@@ -1195,7 +1220,7 @@ private:
     }
 
     void LoadVideoCurrent(const std::wstring& filePath, double startAt = 0.0) {
-        StopStripClock();
+        StopFrameClock();
         image_ = LoadedImage{};
         image_.path = filePath;
         frameBitmaps_.clear();
@@ -1415,6 +1440,7 @@ private:
     // Smooth animated zoom (accumulates fast wheel notches; anchor point stays under the cursor)
     void ZoomBy(float factor, float anchorX, float anchorY) {
         if (image_.frames.empty()) return;
+        CancelPercentZoom();
         float base = zoomAnimActive_ ? zoomTarget_ : zoom_;
         float target = std::clamp(base * factor, 0.03f, 32.0f);
         if (!zoomAnimActive_ && std::fabs(target - zoom_) < 1e-5f) return;
@@ -1426,8 +1452,43 @@ private:
         KickAnim();
     }
 
+    bool PercentGoesToActual() const {
+        const float fit=ComputeFitZoom();
+        return fit!=OneToOneZoom() && !zoomAnimActive_ && !percentZoom_.Moving() &&
+               std::fabs(zoom_-fit)<=fit*.0001f && std::fabs(panX_)<.01f && std::fabs(panY_)<.01f;
+    }
+
+    void CancelPercentZoom() {
+        if (!percentZoom_.Moving()) return;
+        percentZoom_.Reset(0.f);
+        if (!photoStrip_.Moving()) StopFrameClock();
+    }
+
+    void TogglePercentZoom() {
+        if (image_.frames.empty() || cropMode_) return;
+        if (percentZoom_.Moving() && zoomToFit_) return;
+        zoomToFit_=!PercentGoesToActual();
+        zoomAnimActive_=false;
+        const float target=zoomToFit_ ? ComputeFitZoom() : OneToOneZoom();
+        if (target==zoom_ && panX_==0 && panY_==0) {
+            CancelPercentZoom();
+            fitMode_=zoomToFit_;
+            InvalidateRect(hwnd_,nullptr,FALSE);
+            return;
+        }
+        fitMode_=false;
+        zoomFrom_=zoom_;
+        panFromX_=panX_;
+        panFromY_=panY_;
+        percentZoom_.Reset(0.f);
+        percentZoom_.Aim(1.f,ViewerBar::Milliseconds(),180);
+        ScheduleFrame(PhotoClock());
+        KickAnim();
+    }
+
     void SetZoom100() {
         if (image_.frames.empty()) return;
+        CancelPercentZoom();
         zoomAnimActive_ = false;
         if (std::fabs(zoom_ - OneToOneZoom()) < 0.01f * OneToOneZoom() && !fitMode_) {
             ResetViewFit();
@@ -1784,15 +1845,18 @@ private:
         if (!menu) return nullptr;
         if (image_.frames.empty()) {
             MediaMenu::AddColors(menu,accent_.accent,dpi_,swatches);
+            MediaMenu::AddUpdates(menu);
             return menu;
         }
         MediaMenu::Append(menu,settings_.showInfo,flipH_,accent_.accent,dpi_,swatches);
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         AppendMenuW(menu,MF_STRING,1,L"Mostrar en el Explorador\tCtrl+E");
+        MediaMenu::AddUpdates(menu);
         return menu;
     }
 
     void PhotoCommand(UINT id) {
+        if (MediaMenu::UpdateCommand(hwnd_,id)) return;
         if (MediaMenu::IsColor(id)) { ChangeAccent(id); return; }
         switch (id) {
             case MediaMenu::Copy: ExecuteAction(ToolAction::CopyImage); break;
@@ -2306,7 +2370,8 @@ private:
         add(ToolAction::Prev, bar.Common(27), ViewerBar::PreviousTip);
         add(ToolAction::Next, bar.Common(63), ViewerBar::NextTip);
         add(ToolAction::ZoomOut, bar.Middle(116), L"Alejar (-)");
-        add(ToolAction::ZoomReset, bar.Middle(156,44), L"Ajustar / 100% (0 / 1)",
+        add(ToolAction::ZoomReset, bar.Middle(156,44),
+            PercentGoesToActual() ? L"Ver al 100 % (1)" : L"Ajustar a la ventana (0)",
             false, std::to_wstring((int)std::lround(PhysZoom()*100)) + L"%");
         add(ToolAction::ZoomIn, bar.Middle(196), L"Acercar (+)");
         add(ToolAction::RotateLeft, bar.Middle(243), L"Rotar izquierda 90° (L)");
@@ -2649,7 +2714,7 @@ private:
         D2D1_RECT_F dst = D2D1::RectF(0, 0, bmpSz.width, bmpSz.height);
         if (dc_) {
             // Crisp high-quality downscaling at rest; cheap linear while panning/zooming for max fluidity
-            bool interacting = panning_ || zoomAnimActive_ || photoStrip_.Moving() || cropDragging_ != CropHandle::None;
+            bool interacting = panning_ || zoomAnimActive_ || percentZoom_.Moving() || photoStrip_.Moving() || cropDragging_ != CropHandle::None;
             D2D1_INTERPOLATION_MODE im = D2D1_INTERPOLATION_MODE_LINEAR;
             if (physZoom >= 3.5f) im = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
             else if (!interacting && physZoom * bmpScale < 0.999f) im = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
@@ -3195,7 +3260,7 @@ private:
                 ZoomBy(1.25f, (vp.left + vp.right) * 0.5f, (vp.top + vp.bottom) * 0.5f);
                 break;
             }
-            case ToolAction::ZoomReset: SetZoom100(); break;
+            case ToolAction::ZoomReset: TogglePercentZoom(); break;
             case ToolAction::RotateLeft: AutoPhoto(-1,false); break;
             case ToolAction::RotateRight: AutoPhoto(1,false); break;
             case ToolAction::FlipH: AutoPhoto(0,true); break;
@@ -3435,8 +3500,10 @@ private:
                 // Modal loops can temporarily take over dispatch. Settle
                 // any overdue motion there and keep WM_TIMER as the fallback.
                 if (!VideoActive()) {
-                    if (stripClock_ && StripTime()-photoStrip_.start>photoStrip_.duration+24) StopStripClock();
-                    if (!stripClock_ && AdvancePhotoStrip()) needRepaint=true;
+                    const auto tick=ViewerBar::Milliseconds();
+                    const auto& clock=PhotoClock();
+                    if (frameClock_ && (!clock.Moving() || tick-clock.start>clock.duration+24)) StopFrameClock();
+                    if (!frameClock_ && AdvancePhotoFrame(tick)) needRepaint=true;
                 }
 
                 // Main HUD: visible if (crop/empty) OR (saved ShowHud is active AND cursor is inside window)
@@ -3478,7 +3545,7 @@ private:
                 // Stop the timer as soon as everything has settled -> zero wakeups while idle
                 bool settled = std::fabs(hudAlpha_ - targetHud) <= 0.01f &&
                                std::fabs(winBtnsAlpha_ - targetWinBtns) <= 0.01f &&
-                               toastAlpha_ <= 0.0f && !zoomAnimActive_ && !photoStrip_.Moving();
+                               toastAlpha_ <= 0.0f && !zoomAnimActive_ && !percentZoom_.Moving() && !photoStrip_.Moving();
                 if (settled) {
                     KillTimer(hwnd_, TIMER_HUD_FADE);
                     animTimerOn_ = false;
@@ -3613,6 +3680,7 @@ private:
 
             // Image panning / single-click persistent HUD toggle
             if (!image_.frames.empty()) {
+                CancelPercentZoom();
                 hudBeforeClick_ = settings_.showHud;
                 panning_ = true;
                 panDragged_ = false;
@@ -3856,7 +3924,7 @@ private:
     enum class StripContext { Opened, Photo, Video };
     std::wstring pendingRecycle_;
     ViewerBar::StripMotion photoStrip_;
-    HANDLE stripClock_=nullptr;
+    HANDLE frameClock_=nullptr;
     bool thumbsPending_=false;
     StripContext stripContext_ = StripContext::Opened; // what was on screen before the current file
     bool videoStrip_ = false;                          // thumbnail strip under videos
@@ -3882,6 +3950,9 @@ private:
     ComPtr<ID2D1PathGeometry> rotRightGeo_;
     bool animTimerOn_ = false;
     bool zoomAnimActive_ = false;
+    ViewerBar::Motion percentZoom_;
+    bool zoomToFit_=false;
+    float zoomFrom_=1.f, panFromX_=0, panFromY_=0;
     float zoomTarget_ = 1.0f;
     float zoomAnchorX_ = 0.0f;
     float zoomAnchorY_ = 0.0f;

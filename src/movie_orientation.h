@@ -14,7 +14,15 @@ struct Movie {
     UINT orientation=1;
     uint32_t width=0, height=0;
     bool Valid() const { return offset!=0; }
-    bool Reflected() const { return orientation==2 || orientation==4 || orientation==5 || orientation==7; }
+    static bool IsReflection(UINT o) { return o==2 || o==4 || o==5 || o==7; }
+    bool Reflected() const { return IsReflection(orientation); }
+    // Applied to the unrotated pixels, in the same order in the player
+    // and in an exported copy. A mirror is horizontal in display space.
+    static const char* PixelFilter(UINT o) {
+        constexpr const char* filters[]={"","", "hflip","hflip,vflip","vflip",
+            "transpose=clock,hflip","transpose=clock","transpose=cclock,hflip","transpose=cclock"};
+        return o<=8 ? filters[o] : "";
+    }
     int Angle() const {
         constexpr int cw[]={0,0,0,180,180,90,90,270,270};
         return cw[orientation];
@@ -87,6 +95,11 @@ struct Movie {
     static Movie Open(const std::wstring& path) {
         const auto ext=ToLowerW(std::filesystem::path(path).extension().wstring());
         if (ext!=L".mp4" && ext!=L".mov" && ext!=L".m4v" && ext!=L".3gp" && ext!=L".3g2") return {};
+        return ReadTrack(path);
+    }
+
+    // Exports are verified before the temporary file gets a media extension.
+    static Movie ReadTrack(const std::wstring& path) {
         Handle f(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
                             nullptr,OPEN_EXISTING,FILE_FLAG_RANDOM_ACCESS,nullptr));
         if (!f) return {};

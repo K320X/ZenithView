@@ -1,6 +1,7 @@
 #pragma once
 
 #include "image_loader.h"
+#include "movie_orientation.h"
 
 #include <shobjidl.h>
 #include <shlobj.h>
@@ -61,6 +62,25 @@ inline bool ShellThumbnail(const std::wstring& path, UINT maxW, UINT maxH, Thumb
     }
     DeleteObject(hbmp);
     return ok;
+}
+
+// The Windows MP4/MOV provider applies rotations but returns the untransformed
+// frame for reflected matrices. Only correct those four cases on our worker.
+inline void ReflectVideoThumbnail(const Edit::Movie& movie, ThumbnailBitmapData& data) {
+    if (!movie.Reflected()) return;
+    const UINT w=data.width, h=data.height;
+    const bool swap=movie.orientation==5 || movie.orientation==7;
+    if (!w || !h || data.pixels.size()!=size_t(w)*h*4) return;
+    const auto m=OrientationMatrix(movie.orientation);
+    std::vector<uint8_t> result;
+    try { result.resize(data.pixels.size()); } catch (...) { return; }
+    for (UINT y=0;y<h;++y) for (UINT x=0;x<w;++x) {
+        const UINT dx=swap ? (m.b<0 ? h-1-y : y) : (m.a<0 ? w-1-x : x);
+        const UINT dy=swap ? (m.c<0 ? w-1-x : x) : (m.d<0 ? h-1-y : y);
+        memcpy(result.data()+4*(size_t(dy)*(swap ? h : w)+dx),data.pixels.data()+4*(size_t(y)*w+x),4);
+    }
+    if (swap) std::swap(data.width,data.height);
+    data.pixels.swap(result);
 }
 
 struct ReadyThumb {
@@ -203,9 +223,17 @@ private:
             // Primary: ultra-fast WIC DCT-scaled decode directly from current file + EXIF (never stale like Explorer thumbcache!)
             // Fallback: Windows Shell thumbnail extractor for exotic codecs
             // Videos: Explorer's own thumbnail (a frame of the video); images: fast WIC decode first
-            bool decoded = (!IsVideoFile(path) && wic && DecodeThumbnail(wic.Get(), path, dw, dh, data)) ||
+            const bool video=IsVideoFile(path);
+            bool decoded = (!video && wic && DecodeThumbnail(wic.Get(), path, dw, dh, data)) ||
                            ShellThumbnail(path, dw, dh, data);
             if (decoded) {
+                if (video) {
+                    // A cloud placeholder may have a cached picture. Do not fetch
+                    // its contents just to check the matrix.
+                    const auto flags=GetFileAttributesW(path.c_str());
+                    if (!(flags&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN)))
+                        ReflectVideoThumbnail(Edit::Movie::Open(path),data);
+                }
                 bool shouldNotify = false;
                 {
                     std::lock_guard<std::mutex> lk(mtx_);

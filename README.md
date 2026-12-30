@@ -13,10 +13,14 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.5.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+En **0.6.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
 Las fotos dejan libres los dos laterales. Para navegar, usa la barra inferior, las miniaturas o el teclado.
+
+Pulsa el **porcentaje** de una foto ajustada para verla al 100 %. Desde cualquier otra
+ampliación, el mismo botón vuelve a centrar y encajar la foto. El movimiento frena al final
+y dura 180 ms. La rueda permite tomar el control durante la transición.
 
 Haz **clic derecho** sobre una foto o un vídeo, o pulsa **Más (···)** a la izquierda de minimizar.
 Ambos abren el mismo menú y siguen el modo claro u oscuro de las aplicaciones de Windows.
@@ -51,6 +55,22 @@ Se aplica también desde el menú y desde los botones de las fotos. **Ctrl+Z** r
 - Con un formato incompatible puede aparecer **Solo vista**. Por ejemplo, los GIF animados,
   TIFF de varias páginas y MKV conservan el original. Un error de escritura se indica en pantalla.
 
+Para compartir un vídeo usa **Más → Guardar copia compatible** en MP4, MOV o M4V.
+La copia lleva el giro y el espejo actuales aplicados a los fotogramas. Si ya ves
+la imagen correcta, basta con exportar. Volver a pulsar H quitaría el espejo.
+Se conserva la extensión, se copian las pistas de audio y subtítulos y se omiten las
+carátulas y pistas de datos auxiliares. La copia necesita un nombre nuevo. Se puede cancelar.
+
+- **Alta compatibilidad · H.264** codifica a calidad alta en 8 bits 4:2:0. Puede perder
+  detalle y no preserva la profundidad del vídeo HDR.
+- **Sin pérdida · HEVC** conserva el formato de píxel si es compatible. Compara el número
+  de fotogramas y las huellas SHA-256 de los píxeles transformados y de la copia
+  decodificada antes de entregarla. Puede ocupar varias veces el tamaño original.
+
+La exportación requiere FFmpeg con libx264 y libx265 en Archivos de programa,
+en la carpeta ffmpeg o ffmpeg\bin. Se utiliza únicamente al exportar. Zenith View
+no incluye ese programa. Cada servicio de mensajería puede recomprimir lo que recibe.
+
 Pulsa **B** o el botón de miniaturas para abrir o cerrar la tira. Se desliza durante 180 ms en
 ambos sentidos y frena al final. Al invertir la dirección parte de su posición actual.
 Al ocultarla se conservan hasta 72 miniaturas de la carpeta para reutilizarlas al volver a abrir.
@@ -72,7 +92,26 @@ clic al soltar y responden en tiempo real al arrastrar.
 
 La instalación es opcional. **Instalar Zenith View** añade el programa al menú Inicio y a «Abrir con»
 de tu cuenta. Windows conserva la elección de las aplicaciones predeterminadas. La compilación local
-carece de firma digital.
+carece de certificado Authenticode. El canal de actualizaciones tiene su propia firma.
+
+### Actualizaciones de Windows
+
+En **Más → Actualizaciones** puedes consultar la versión, buscar una nueva o desactivar
+la actualización automática. Al abrir el visor se consulta GitHub una vez cada 24 horas.
+Cuando hay una versión superior firmada, se descarga y se verifica. El cambio se aplica al
+cerrar la última ventana de esa copia, sin cambiar preferencias ni asociaciones. «Buscar
+actualizaciones» permite hacer la consulta en cualquier momento y pide confirmación si hay
+una versión nueva. La edición de prueba se mantiene separada.
+
+La versión estable la determina el manifiesto firmado de la rama **windows-updates**
+de K320X/ZenithView. Subir código o crear una etiqueta por sí solo no actualiza a nadie.
+En un repositorio público el asistente consulta GitHub por HTTPS. Durante el acceso
+privado se usa Git para Windows con una cuenta que ya tenga acceso y PrivateGit=1
+en la sección [Updates] de updates.ini, junto a settings.ini. El asistente no recibe
+contraseñas ni tokens. La consulta no incluye los nombres de las fotos o vídeos.
+Si el motor multimedia coincide se descarga solo el paquete de la aplicación.
+También se puede abrir una compilación completa más reciente sin archivo y pulsar
+**Actualizar** para sustituir una instalación anterior.
 
 | Elemento | Zenith View | Edición de prueba |
 |---|---|---|
@@ -139,7 +178,8 @@ El icono está incluido en el repositorio. Para regenerarlo desde el SVG se usa 
 Usa el paquete UCRT x86_64 de [LLVM-MinGW 20261215](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215).
 La huella SHA-256 del ZIP utilizado es `3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797`.
 Descomprime el paquete en la carpeta de trabajo o ajusta la ruta de `$llvm`.
-El SDK de Windows aporta el compilador de recursos `rc.exe`.
+El SDK de Windows aporta el compilador de recursos `rc.exe`. Para el asistente de actualizaciones
+se usa el compilador de .NET Framework 4.8 de Windows. Se incorpora al ejecutable como recurso.
 
 ```powershell
 $work = Join-Path $env:LOCALAPPDATA 'ZenithView-Dev'
@@ -149,7 +189,10 @@ $llvm = Join-Path $work 'llvm-mingw-20261215-ucrt-x86_64'
 .\build.ps1 -LlvmMingw $llvm -WorkDir $work -Prueba
 ```
 
-La prueba requiere FFmpeg con libx264. Genera fotos JPEG, PNG, BMP y TIFF y dos MP4, uno con orientación de móvil.
+La prueba requiere FFmpeg con libx264 y libx265 en una de las rutas anteriores, también
+en PATH. Genera fotos JPEG, PNG, BMP y TIFF y dos MP4, uno con orientación de móvil.
+Verifica el zoom por porcentaje, quitar el espejo tras reabrir, ambas exportaciones,
+la cancelación, la protección de archivos existentes y el intervalo de actualización.
 Verifica la identidad del ejecutable,
 el guardado de preferencias, la decodificación WIC y la reproducción hasta el final en mpv.
 En ventanas ocultas comprueba los botones de ventana, bienvenida, foto, vídeo, recorte, información
@@ -179,6 +222,23 @@ La prueba de registro deja fuera los accesos del menú Inicio y la elección del
 Con las Build Tools de Visual Studio 2022 y el componente de desarrollo para escritorio en C++,
 ejecuta `.\build.ps1`. El parámetro opcional `-Prueba` genera una edición con identidad independiente.
 Sin `-WorkDir` los resultados se escriben en `build/` y las bibliotecas se guardan bajo `third_party/`.
+
+## Preparar una actualización
+
+Después de compilar y validar, usa tools/package-update.ps1 con -Build apuntando a la
+carpeta de la edición normal y -Output a una carpeta nueva. El script usa la clave de firma
+local de Windows CNG y comprueba su correspondencia con la clave pública de ZenithUpdate.cs.
+Los equipos sin esa clave pueden compilar y verificar las actualizaciones. Para cambiar de
+equipo de firma se necesita una transición de la clave pública antes de retirar la anterior.
+
+Para validar el paquete compila tests/windows_update.cs junto con src/ZenithUpdate.cs,
+con UpdateChecks como clase de entrada y las mismas referencias .NET de build.ps1.
+Pasa al verificador la carpeta de paquetes y un ZenithView.exe anterior. Verifica
+la firma, el rechazo de cambios y de versiones repetidas, y la recuperación ante un archivo
+bloqueado en una carpeta temporal. Publica el código correspondiente en main con su etiqueta
+y actualiza juntos stable.txt, app.zip, runtime.zip y .gitattributes en windows-updates.
+El manifiesto y los paquetes son los únicos archivos de actualización. Las claves privadas
+y los ajustes locales quedan fuera del repositorio.
 
 ## Incorporar nuevas versiones de Pachiri
 

@@ -572,6 +572,8 @@ inline bool Uninstall(std::wstring& error) {
         Patiently([&] { return DeleteFileW(f.c_str()) != FALSE; });
     }
     DeleteFileW((dir + L"\\settings.ini").c_str());
+    DeleteFileW((dir + L"\\updates.ini").c_str());
+    DeleteFileW((dir + L"\\ZenithView.Update.exe").c_str());
     RemoveDirectoryW((dir + L"\\vulkan").c_str());
     RemoveDirectoryW(dir.c_str());
 

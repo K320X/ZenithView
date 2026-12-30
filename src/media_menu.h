@@ -5,10 +5,33 @@
 #include <functional>
 #include "ui_draw.h"
 #include "accent_picker.h"
+#include "updates.h"
 
 namespace MediaMenu {
 // Leave the low IDs to each viewer's own playback and navigation commands.
-enum Command : UINT { Copy = 101, Info, Left, Right, Mirror, ColorBase=120, CustomColor=140 };
+enum Command : UINT { Copy = 101, Info, Left, Right, Mirror, CopyH264, CopyLossless, CheckUpdates, AutoUpdates,
+                      ColorBase=120, CustomColor=140 };
+
+inline void AddUpdates(HMENU menu) {
+    HMENU sub=CreatePopupMenu();
+    if (!sub) return;
+    AppendMenuW(sub,MF_GRAYED,0,ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION));
+    AppendMenuW(sub,MF_STRING,CheckUpdates,L"Buscar actualizaciones…");
+    AppendMenuW(sub,MF_STRING|(Updates::Enabled() ? MF_CHECKED : 0),AutoUpdates,L"Actualizar automáticamente al cerrar");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    if (!AppendMenuW(menu,MF_POPUP,(UINT_PTR)sub,L"Actualizaciones")) DestroyMenu(sub);
+}
+
+inline bool UpdateCommand(HWND owner,UINT cmd) {
+    if (cmd==CheckUpdates) Updates::Check(owner,true);
+    else if (cmd==AutoUpdates) {
+        const bool enable=!Updates::Enabled();
+        if (!Updates::Write(L"Automatic",enable ? L"1" : L"0"))
+            MessageBoxW(owner,L"No se pudo guardar la preferencia.",ZENITH_TITLE,MB_OK|MB_ICONWARNING);
+        else if (enable) Updates::Check(owner,false);
+    } else return false;
+    return true;
+}
 
 inline bool IsColor(UINT cmd) {
     return cmd==CustomColor || (cmd>=ColorBase && cmd<ColorBase+std::size(Appearance::Presets));

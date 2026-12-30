@@ -104,6 +104,12 @@ int wmain(int argc, wchar_t** argv) try {
     be.Save();
     check(after.videoVolume == 37 && !fs::exists(home / "Pachiri"), "isolated settings roundtrip");
     std::cout << "OK: independent settings\n";
+    check(FindResourceW(nullptr,MAKEINTRESOURCEW(200),RT_RCDATA)!=nullptr,"embedded updater");
+    check(Updates::Enabled() && Updates::ClaimCheck(100000,false) && !Updates::ClaimCheck(186399,false) &&
+          Updates::ClaimCheck(186400,false),"one automatic check per 24 hours");
+    check(Updates::Write(L"Automatic",L"0") && !Updates::Enabled() && !Updates::ClaimCheck(300000,false) &&
+          Updates::ClaimCheck(300000,true) && Updates::Write(L"Automatic",L"1"),"manual check and opt out");
+    std::cout << "OK: updater resource, daily interval and preference isolated from other windows\n";
     checkRegistration(home);
     check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize COM");
     {
