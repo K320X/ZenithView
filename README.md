@@ -13,10 +13,13 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.6.2** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+En **0.6.3** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
 Las fotos dejan libres los dos laterales. Para navegar, usa la barra inferior, las miniaturas o el teclado.
+El visor usa el mismo fondo gris **#141414** en los márgenes y al cambiar de archivo.
+Mientras se carga un vídeo, ese fondo cubre el reproductor hasta el primer fotograma.
+Las franjas que forman parte de la imagen original se conservan.
 
 Pulsa el **porcentaje** de una foto ajustada para verla al 100 %. Desde cualquier otra
 ampliación, el mismo botón vuelve a centrar y encajar la foto. El movimiento frena al final
@@ -234,6 +237,8 @@ conserva el archivo, que Ctrl+Z vuelve a invertir la imagen y que el espejo qued
 sin duplicados. Se verifica la igualdad del audio y de todos los fotogramas esperados
 incluso al ignorar los metadatos y al fijar un espejo de una versión anterior.
 Se comprueba que la tira de vídeo permanece opaca y conserva el mismo contenido al desplazarse.
+También se comprueba el color del fondo antes del primer dibujado y que la capa de carga
+se retira al empezar a reproducir o al abrir un vídeo en pausa.
 Al terminar compara las huellas de los archivos de referencia con las originales.
 Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.
 La prueba de registro deja fuera los accesos del menú Inicio y la elección del visor predeterminado.

@@ -293,7 +293,7 @@ public:
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hIcon = LoadIconW(hInst_, MAKEINTRESOURCEW(101));
         wc.hIconSm = wc.hIcon;
-        wc.hbrBackground = CreateSolidBrush(RGB(20, 20, 20)); // Prevents white flash on window creation
+        wc.hbrBackground = CreateSolidBrush(Palette::CanvasRef);
         wc.lpszClassName = ZENITH_WINDOW;
         if (!RegisterClassExW(&wc)) {
             if (parallelDecodeThread.joinable()) parallelDecodeThread.join();
@@ -667,8 +667,8 @@ private:
         CreateCheckerBrush();
         {
             D2D1_GRADIENT_STOP stops[2] = {
-                { 0.0f, D2D1::ColorF(0.063f, 0.063f, 0.063f, 0.80f) },
-                { 1.0f, D2D1::ColorF(0.063f, 0.063f, 0.063f, 0.00f) }
+                { 0.0f, Palette::CanvasBg(.80f) },
+                { 1.0f, Palette::CanvasBg(0.f) }
             };
             ComPtr<ID2D1GradientStopCollection> stopCol;
             if (SUCCEEDED(rt_->CreateGradientStopCollection(stops, 2, &stopCol))) {
@@ -3395,12 +3395,19 @@ private:
             }
             break;
 
-        case WM_ERASEBKGND:
+        case WM_ERASEBKGND: {
+            RECT area{};
+            GetClientRect(hwnd_,&area);
+            Palette::FillCanvas((HDC)wp,area);
             return 1;
+        }
 
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             BeginPaint(hwnd_, &ps);
+            // Video draws into a child. Exposed parent pixels must also be
+            // neutral while its children are being created or removed.
+            if (VideoActive() || !rt_) Palette::FillCanvas(ps.hdc,ps.rcPaint);
             Render();
             EndPaint(hwnd_, &ps);
             return 0;

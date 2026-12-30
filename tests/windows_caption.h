@@ -437,10 +437,49 @@ struct CaptionTests {
         std::cout << "OK: thumbnail ease-out in both directions, 180ms and reversal\n";
     }
 
+    static BYTE InputAlpha(Player& p) {
+        BYTE alpha=0;
+        DWORD flags=0;
+        check(GetLayeredWindowAttributes(p.inputWnd_,nullptr,&alpha,&flags) && (flags&LWA_ALPHA),
+              "get opacity of the video input layer");
+        return alpha;
+    }
+
+    static void CanvasChecks(PachiriApp& app,Player& p) {
+        constexpr auto gray=RGB(20,20,20);
+        auto color=Palette::CanvasBg();
+        check(color.r==20.f/255 && color.g==color.r && color.b==color.r && color.a==1.f,"exact photo canvas");
+        HDC dc=CreateCompatibleDC(nullptr);
+        BITMAPINFO dib{};
+        dib.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+        dib.bmiHeader.biWidth=32;
+        dib.bmiHeader.biHeight=-32;
+        dib.bmiHeader.biPlanes=1;
+        dib.bmiHeader.biBitCount=32;
+        void* bits=nullptr;
+        HBITMAP bmp=CreateDIBSection(dc,&dib,DIB_RGB_COLORS,&bits,nullptr,0);
+        check(dc && bmp,"test canvas");
+        auto old=SelectObject(dc,bmp);
+        for (auto window:{app.hwnd_,p.hostWnd_}) {
+            PatBlt(dc,0,0,32,32,BLACKNESS);
+            check(SendMessageW(window,WM_ERASEBKGND,(WPARAM)dc,0) &&
+                  GetPixel(dc,0,15)==gray && GetPixel(dc,31,15)==gray,"neutral canvas before first paint");
+        }
+        SelectObject(dc,old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        LOGBRUSH brush{};
+        auto classBrush=(HBRUSH)GetClassLongPtrW(p.inputWnd_,GCLP_HBRBACKGROUND);
+        check(GetObjectW(classBrush,sizeof(brush),&brush) && brush.lbColor==gray && InputAlpha(p)==255,
+              "solid neutral layer until playback starts");
+        std::cout << "OK: exact #141414 in Direct2D, photo and video erase handlers and loading layer\n";
+    }
+
     static void Overlay(PachiriApp& app, Player& p) {
         p.DestroyWindows();
         check(p.CreateDeviceIndependent(),"create Direct2D resources");
         check(p.CreateWindows(),"create native overlays");
+        CanvasChecks(app,p);
         app.settings_.showThumbnails=true;
         p.loaded_=p.paused_=true;
         p.duration_=13; p.timePos_=4;
@@ -648,6 +687,10 @@ struct CaptionTests {
         AppSettings stale=app.settings_;
         app.LoadCurrentIndex();
         check(app.VideoActive() && p.host_.thumbnailsOn() && p.host_.bottomInset()>0,"direct video respects visible preference");
+        check(InputAlpha(p)==255,"cover when switching videos");
+        const auto until=GetTickCount64()+4000;
+        while (InputAlpha(p)!=1 && GetTickCount64()<until) { p.ProcessEvents(); Sleep(5); }
+        check(InputAlpha(p)==1,"actual playback removes the cover");
         SendMessageW(app.hwnd_,WM_KEYDOWN,'B',0);
         SendMessageW(app.hwnd_,WM_KEYDOWN,'B',1L<<30);
         check(!app.StripOn() && !p.host_.thumbnailsOn() && !p.host_.bottomInset(),"B in video hides once");
@@ -1096,6 +1139,9 @@ struct CaptionTests {
             check(p.loaded_ && p.path_==src && p.paused_,"legacy video paused in place");
         };
         wait();
+        const auto until=GetTickCount64()+4000;
+        while (InputAlpha(p)!=1 && GetTickCount64()<until) { p.ProcessEvents(); Sleep(5); }
+        check(InputAlpha(p)==1,"paused first frame also removes the cover");
         auto menu=p.BuildContextMenu();
         check(GetMenuState(menu,MediaMenu::FixMirror,MF_BYCOMMAND)!=UINT(-1),"offer to bake the existing reflection");
         DestroyMenu(menu);

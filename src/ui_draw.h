@@ -24,7 +24,14 @@ inline const wchar_t* UiFontFamily() {
 
 // Pure desaturated neutral dark gray palette (ZERO blue tint)
 namespace Palette {
-    inline D2D1_COLOR_F CanvasBg()       { return D2D1::ColorF(0.078f, 0.078f, 0.078f, 1.0f); } // #141414
+    inline constexpr unsigned CanvasRGB = 0x141414;
+    inline constexpr COLORREF CanvasRef = RGB(CanvasRGB>>16,CanvasRGB>>8,CanvasRGB);
+    inline D2D1_COLOR_F CanvasBg(float opacity=1.f) { return D2D1::ColorF(CanvasRGB,opacity); }
+    inline void FillCanvas(HDC dc,const RECT& rc) {
+        const COLORREF old=SetDCBrushColor(dc,CanvasRef);
+        FillRect(dc,&rc,(HBRUSH)GetStockObject(DC_BRUSH));
+        SetDCBrushColor(dc,old);
+    }
     inline D2D1_COLOR_F Surface()        { return D2D1::ColorF(0.118f, 0.118f, 0.118f, 0.94f); } // #1E1E1E
     inline D2D1_COLOR_F SurfaceSolid()   { return D2D1::ColorF(0.118f, 0.118f, 0.118f, 1.0f); }
     inline D2D1_COLOR_F StripBg()        { return D2D1::ColorF(0.094f, 0.094f, 0.094f, 0.96f); } // #181818

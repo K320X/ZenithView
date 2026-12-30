@@ -6,7 +6,7 @@
 //
 // Window layout while a video is open (all children of Pachiri's main window, bottom to top):
 //   host    - receives the video (mpv creates its own child window inside it, on mpv's thread)
-//   input   - invisible layered window (alpha 1/255) that catches mouse input over the video, so mpv's
+//   input   - solid canvas during loading, then alpha 1/255 to catch mouse input over the video, so mpv's
 //             window never takes the keyboard focus from Pachiri
 //   strip   - a single, full-height thumbnail surface clipped by the parent
 //   bottom  - floating controls with a separate transparent progress layer
@@ -220,8 +220,8 @@ struct LayeredSurface {
             rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); // no ClearType on transparent pixels
             rt->CreateSolidColorBrush(Palette::TextPrimary(), &brush);
             D2D1_GRADIENT_STOP stops[2] = {
-                { 0.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.72f) },
-                { 1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f) }
+                { 0.0f, Palette::CanvasBg(.72f) },
+                { 1.0f, Palette::CanvasBg(0.f) }
             };
             ComPtr<ID2D1GradientStopCollection> col;
             if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &col))) {
@@ -361,6 +361,7 @@ public:
             if (!CreateWindows()) { DestroyWindows(); error = L"No se pudo crear la ventana de vídeo"; return false; }
             if (!StartMpv(volume, muted, error)) { DestroyWindows(); return false; }
         }
+        SetWaitingForFrame(true);
         ResetFileState();
         path_ = path;
         movie_=Edit::Movie::Open(path);
@@ -390,8 +391,9 @@ public:
         // The first frame of the controls is already presented before a
         // newly created player can cover the photo underneath.
         constexpr UINT reveal=SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
-        SetWindowPos(hostWnd_,nullptr,0,0,0,0,reveal);
         SetWindowPos(inputWnd_,nullptr,0,0,0,0,reveal);
+        UpdateWindow(inputWnd_);
+        SetWindowPos(hostWnd_,nullptr,0,0,0,0,reveal);
         return true;
     }
 
@@ -401,6 +403,7 @@ public:
             mpv_handle* h = mpv_;
             mpv_ = nullptr;
             Api().set_wakeup_callback(h, nullptr, nullptr);
+            SetWaitingForFrame(true);
             if (hostWnd_) ShowWindow(hostWnd_, SW_HIDE);
             TerminatePlayer(h);
         }
@@ -654,7 +657,11 @@ private:
         opt("audio-client-name", ZENITH_NAME);
         opt("title", "${?media-title:${media-title} - }" ZENITH_NAME);
         opt("hwdec", "auto-safe");           // GPU decoding when it is reliable
-        opt("background-color", "#141414");
+        char canvas[8]{};
+        snprintf(canvas,sizeof(canvas),"#%06X",Palette::CanvasRGB);
+        opt("background-color",canvas);
+        opt("background","color");
+        opt("border-background","color");
         opt("volume-max", "100");
         opt("sub-auto", "fuzzy");            // also load "video.es.srt" next to the video
         std::string langs;
@@ -752,6 +759,12 @@ private:
                 }
                 break;
             }
+            case MPV_EVENT_START_FILE:
+                // Rapid navigation can leave a restart event for the previous
+                // file in the queue. Cover the new entry until its own frame.
+                loaded_=false;
+                SetWaitingForFrame(true);
+                break;
             case MPV_EVENT_FILE_LOADED:
                 loaded_ = true;
                 refreshInfo = true;
@@ -765,6 +778,10 @@ private:
                 }
                 redrawTop = redrawBottom = true;
                 break;
+            case MPV_EVENT_PLAYBACK_RESTART:
+                // FILE_LOADED can arrive before the first frame is presented.
+                if (loaded_) SetWaitingForFrame(false);
+                break;
             case MPV_EVENT_VIDEO_RECONFIG:
             case MPV_EVENT_AUDIO_RECONFIG:
                 refreshInfo = true;
@@ -773,6 +790,7 @@ private:
             case MPV_EVENT_END_FILE: {
                 auto* ef = static_cast<mpv_event_end_file*>(e->data);
                 if (ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
+                    SetWaitingForFrame(true);
                     errorText_ = L"No se pudo reproducir este vídeo";
                     const char* why = api.error_string(ef->error);
                     if (why && *why) errorText_ += L" (" + FromUtf8(why) + L")";
@@ -1196,6 +1214,7 @@ private:
         // Release the player's file handle without destroying the video UI.
         // Another reader can still veto replacement. Reopen the unchanged
         // source in that case, with no second file left in the folder.
+        SetWaitingForFrame(true);
         Command({"stop"});
         int idle=0;
         const auto until=GetTickCount64()+750;
@@ -1311,12 +1330,18 @@ private:
     // ---------------------------------------------------------------------------------------
     // Windows
     // ---------------------------------------------------------------------------------------
+    // Keep the controls and thumbnail strip interactive above the existing
+    // input layer. Only the player below it is hidden during file switches.
+    void SetWaitingForFrame(bool waiting) {
+        if (inputWnd_ && waiting!=waitingForFrame_ &&
+            SetLayeredWindowAttributes(inputWnd_,0,waiting ? 255 : 1,LWA_ALPHA))
+            waitingForFrame_=waiting;
+    }
+
     static LRESULT CALLBACK HostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (m == WM_ERASEBKGND) {
             RECT rc; GetClientRect(h, &rc);
-            HBRUSH br = CreateSolidBrush(RGB(20, 20, 20));
-            FillRect((HDC)w, &rc, br);
-            DeleteObject(br);
+            Palette::FillCanvas((HDC)w,rc);
             return 1;
         }
         if (m == WM_NCHITTEST) return HTTRANSPARENT;
@@ -1348,7 +1373,7 @@ private:
             oc.lpfnWndProc = OverlayProc;
             oc.hInstance = inst;
             oc.hCursor = nullptr; // set in WM_SETCURSOR (hidden while watching)
-            oc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+            oc.hbrBackground = CreateSolidBrush(Palette::CanvasRef);
             oc.lpszClassName = PACHIRI_APP_ID L"VideoOverlay";
             RegisterClassExW(&oc);
             registered = true;
@@ -1370,8 +1395,7 @@ private:
         timelineWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
             L"STATIC", L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, rc.right, 10, parent_, nullptr, inst, nullptr);
         if (!hostWnd_ || !inputWnd_ || !strip_.hwnd || !bottomWnd_ || !topWnd_ || !timelineWnd_) return false;
-        // Nearly invisible (1/255) but it catches every click over the video
-        SetLayeredWindowAttributes(inputWnd_, 0, 1, LWA_ALPHA);
+        SetWaitingForFrame(true);
         top_.hwnd = topWnd_;
         bottom_.hwnd = bottomWnd_;
         timeline_.hwnd = timelineWnd_;
@@ -1397,6 +1421,7 @@ private:
         strip_.hwnd=nullptr;
         info_.hwnd = nullptr;
         topWnd_ = bottomWnd_ = timelineWnd_ = inputWnd_ = hostWnd_ = nullptr;
+        waitingForFrame_=false;
         for (HWND w : wnds) if (w) DestroyWindow(w);
         top_.hwnd = bottom_.hwnd = timeline_.hwnd = nullptr;
         lastRailY_ = -1;
@@ -1688,7 +1713,7 @@ private:
         ViewerBar::Dividers(t,b,bar,false,a);
         // Keep the entire hit area responsive above the border, even though
         // the coloured line itself lives on a separate, click-through layer.
-        b->SetColor(D2D1::ColorF(0x000000,1.f/255.f));
+        b->SetColor(Palette::CanvasBg(1.f/255.f));
         t->FillRectangle(bar.Seek(),b);
         if (speedMenu_) ViewerBar::Frame(t,b,SpeedBox(bar),a);
         const auto items = BottomItems();
@@ -2490,10 +2515,7 @@ private:
         case WM_PAINT: {
             PAINTSTRUCT ps;
             BeginPaint(h, &ps);
-            if (part == Part::Input) {
-                HBRUSH br = (HBRUSH)GetStockObject(BLACK_BRUSH);
-                FillRect(ps.hdc, &ps.rcPaint, br);
-            }
+            if (h == inputWnd_) Palette::FillCanvas(ps.hdc,ps.rcPaint);
             EndPaint(h, &ps);
             return 0;
         }
@@ -2505,6 +2527,7 @@ private:
     HWND parent_ = nullptr;
     HWND hostWnd_ = nullptr;
     HWND inputWnd_ = nullptr;
+    bool waitingForFrame_=false;
     HWND bottomWnd_ = nullptr;
     HWND timelineWnd_ = nullptr;
     HWND topWnd_ = nullptr;
