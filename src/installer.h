@@ -245,9 +245,8 @@ inline void Tell(HWND parent, const std::wstring& title, const std::wstring& tex
 // ---------------------------------------------------------------------------------------------
 // Windows cannot replace or delete an exe while it is open
 // ---------------------------------------------------------------------------------------------
-inline std::vector<DWORD> OpenCopies() {
+inline std::vector<DWORD> OpenCopies(const std::wstring& exe=InstalledExe()) {
     std::vector<DWORD> pids;
-    const std::wstring exe = InstalledExe();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return pids;
     PROCESSENTRY32W pe{};
@@ -525,13 +524,17 @@ inline void DeleteOldLeftovers() {
     FindClose(h);
 }
 
-inline bool Install(std::wstring& error) {
+enum class InstallStep { Files, Registry, Shortcut };
+inline bool Install(std::wstring& error, void (*report)(HWND,InstallStep)=nullptr, HWND owner=nullptr) {
     if (InstallDir() == L".") { error = L"Windows no dice dónde está la carpeta de tu usuario (LOCALAPPDATA)."; return false; }
     Trace("empieza a instalar");
+    if (report) report(owner,InstallStep::Files);
     if (!CopyProgram(error)) return false;
     Trace("archivos listos");
+    if (report) report(owner,InstallStep::Registry);
     if (!Register(error)) return false;
     Trace("registro listo");
+    if (report) report(owner,InstallStep::Shortcut);
     HRESULT hr = CreateStartMenuLink();
     Trace("menu Inicio listo");
     TellExplorer();

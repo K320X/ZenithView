@@ -538,6 +538,7 @@ public:
 
     // Current position, to resume after something had to close the file (e.g. a cancelled delete)
     double Position() const { return loaded_ ? timePos_ : 0.0; }
+    bool Paused() const { return paused_ || eof_; }
 
     // Keyboard shortcuts while a video is open. Returns false for keys Pachiri itself should handle.
     bool HandleKey(WPARAM vk, bool ctrl, bool shift) {

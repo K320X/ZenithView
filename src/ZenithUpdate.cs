@@ -45,43 +45,17 @@ internal static class ZenithUpdate {
         return lines;
     }
 
-    // Private author mode uses Git for Windows and its existing account.
-    // No password or token is read by this program. Never open sign-in UI,
-    // execute checkout hooks, run filters, or accept a remote-supplied path.
-    static void Git(string work, string args, string output, long limit) {
-        var git = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"Git\cmd\git.exe");
-        var start = new ProcessStartInfo(git,"-c credential.interactive=false -c core.hooksPath=empty -c protocol.allow=never -c protocol.https.allow=always "+args);
-        start.UseShellExecute=false; start.CreateNoWindow=true; start.WorkingDirectory=work;
-        start.EnvironmentVariables["GIT_TERMINAL_PROMPT"]="0";
-        start.EnvironmentVariables["GCM_INTERACTIVE"]="Never";
-        start.EnvironmentVariables["GIT_LFS_SKIP_SMUDGE"]="1";
-        foreach (var k in new[]{"GIT_DIR","GIT_WORK_TREE","GIT_INDEX_FILE","GIT_OBJECT_DIRECTORY","GIT_ALTERNATE_OBJECT_DIRECTORIES"})
-            start.EnvironmentVariables.Remove(k);
-        start.RedirectStandardOutput=true;
-        using (var p = Process.Start(start))
-        using (var deadline = new System.Threading.Timer(delegate {
-            try { if (!p.HasExited) p.Kill(); } catch {}
-        },null,150000,Timeout.Infinite)) {
-            try {
-                if (output==null) p.StandardOutput.ReadToEnd();
-                else CopyLimited(p.StandardOutput.BaseStream,output,limit);
-                Require(p.WaitForExit(30000) && p.ExitCode==0);
-            } finally { if (!p.HasExited) p.Kill(); }
-        }
-    }
-
     static void CopyLimited(Stream from,string file,long limit,long length=-1) {
         using (var to = new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
             byte[] buf=new byte[65536];
             string name=Path.GetFileName(file);
-            bool report=status!=null && (name=="app.zip" || name=="runtime.zip");
+            bool report=progress && status!=null && (name=="app.zip" || name=="runtime.zip");
             long next=0;
             int count;
             while ((count=from.Read(buf,0,buf.Length))>0) {
                 Require((limit-=count)>=0);
                 to.Write(buf,0,count);
                 if (report && to.Position>=next) {
-                    // Private Git streams may not have a known content length.
                     long value=length>0 ? Math.Min(100,to.Position*100/length) : (to.Position+1023)/1024;
                     report=Report(name=="app.zip" ? 'D' : 'T',(length>0 ? "%" : "K")+
                         value.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -91,23 +65,16 @@ internal static class ZenithUpdate {
         }
     }
 
-    static string Fetch(string work, bool useGit, string name, long limit) {
+    static string Fetch(string work, string name, long limit) {
         string file=Path.Combine(work,name);
-        if (useGit) {
-            if (name=="stable.txt")
-                Git(work,"clone --quiet --bare --depth=1 --no-tags --filter=blob:none --single-branch --branch "
-                    +Channel+" https://github.com/"+Repo+".git channel.git",null,0);
-            Git(work,"--git-dir=channel.git cat-file blob HEAD:"+name,file,limit);
-        } else {
-            var req=(HttpWebRequest)WebRequest.Create("https://raw.githubusercontent.com/"+Repo+"/"+Channel+"/"+name);
-            req.AllowAutoRedirect=false;
-            req.Timeout=15000;
-            req.ReadWriteTimeout=30000;
-            req.UserAgent="ZenithView";
-            using (var resp=(HttpWebResponse)req.GetResponse()) {
-                Require(resp.StatusCode==HttpStatusCode.OK && resp.ContentLength<=limit);
-                using (var input=resp.GetResponseStream()) CopyLimited(input,file,limit,resp.ContentLength);
-            }
+        var req=(HttpWebRequest)WebRequest.Create("https://raw.githubusercontent.com/"+Repo+"/"+Channel+"/"+name);
+        req.AllowAutoRedirect=false;
+        req.Timeout=15000;
+        req.ReadWriteTimeout=30000;
+        req.UserAgent="ZenithView";
+        using (var resp=(HttpWebResponse)req.GetResponse()) {
+            Require(resp.StatusCode==HttpStatusCode.OK && resp.ContentLength<=limit);
+            using (var input=resp.GetResponseStream()) CopyLimited(input,file,limit,resp.ContentLength);
         }
         return file;
     }
@@ -196,8 +163,29 @@ internal static class ZenithUpdate {
         return false;
     }
 
-    // The viewer owns all UI. The manual helper has exactly two inherited
-    // pipe ends. No window handle, URLs, filenames or commands travel here.
+    // The local anonymous return pipe is the only source of restart state.
+    // The network cannot supply a path or a command. Relaunch the same verified
+    // target, even when it is a portable copy.
+    internal static ProcessStartInfo ReadRestart(Stream stream,string exe) {
+        if (stream.ReadByte()!='R') return null;
+        var reader=new BinaryReader(stream,Encoding.Unicode,true);
+        int paused=reader.ReadByte();
+        long ms=reader.ReadInt64();
+        int count=reader.ReadUInt16();
+        Require(paused<=1 && ms>=0 && ms<=8640000000L && count<=32760);
+        var text=reader.ReadBytes(count*2);
+        Require(text.Length==count*2);
+        var path=Encoding.Unicode.GetString(text);
+        Require(path.Length==0 || (Path.IsPathRooted(path) && path.IndexOf('\0')<0));
+        var start=new ProcessStartInfo(exe,"--reanudar");
+        start.WorkingDirectory=Path.GetDirectoryName(exe);
+        start.UseShellExecute=false;
+        start.EnvironmentVariables["ZENITH_REOPEN_FILE"]=path;
+        start.EnvironmentVariables["ZENITH_REOPEN_MS"]=ms.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        start.EnvironmentVariables["ZENITH_REOPEN_PAUSED"]=paused==1 ? "1" : "0";
+        return start;
+    }
+    static bool progress;
     static AnonymousPipeClientStream status, answer;
     static bool Report(char state,string value="") {
         if (status==null) return false;
@@ -234,15 +222,14 @@ internal static class ZenithUpdate {
 
     [STAThread]
     static int Main(string[] args) {
-        if (args.Length<2 || !(args[1]=="manual" && args.Length==5 || args[1]=="auto" && args.Length==3)) return 1;
-        bool manual=args[1]=="manual", useGit=args[2]=="private", applying=false, approved=false;
+        if (args.Length!=5 || (args[1]!="auto" && args[1]!="manual") || args[2]!="public") return 1;
+        bool manual=progress=args[1]=="manual", applying=false, approved=false;
+        ProcessStartInfo restart=null;
         string work=null, stage=null;
         using (var gate=new Mutex(false,@"Local\ZenithView-Update")) {
             try {
-                if (manual) {
-                    status=new AnonymousPipeClientStream(PipeDirection.Out,args[3]);
-                    answer=new AnonymousPipeClientStream(PipeDirection.In,args[4]);
-                }
+                status=new AnonymousPipeClientStream(PipeDirection.Out,args[3]);
+                answer=new AnonymousPipeClientStream(PipeDirection.In,args[4]);
                 try { if (!gate.WaitOne(0)) { Report('B'); return 0; } } catch (AbandonedMutexException) {}
                 if (!manual && !Enabled()) return 0;
                 string exe;
@@ -254,7 +241,7 @@ internal static class ZenithUpdate {
                 string id=Guid.NewGuid().ToString("N");
                 work=Path.Combine(Path.GetTempPath(),"ZenithView-"+id);
                 Directory.CreateDirectory(work);
-                var info=Verify(File.ReadAllText(Fetch(work,useGit,"stable.txt",16384),Encoding.ASCII));
+                var info=Verify(File.ReadAllText(Fetch(work,"stable.txt",16384),Encoding.ASCII));
                 if (new Version(info[1])<=local) {
                     Report('U');
                     return 0;
@@ -266,21 +253,28 @@ internal static class ZenithUpdate {
                 if (!manual && !Enabled()) return 0;
                 stage=Path.Combine(target,".update-"+id);
                 Directory.CreateDirectory(Path.Combine(stage,"vulkan"));
-                Unpack(Fetch(work,useGit,"app.zip",32L<<20),stage,info[2],App);
+                Unpack(Fetch(work,"app.zip",32L<<20),stage,info[2],App);
                 if (Runtime.All(n=>Matches(target,n,info))) {
                     foreach (var n in Runtime) File.Copy(Path.Combine(target,n),Path.Combine(stage,n));
-                } else Unpack(Fetch(work,useGit,"runtime.zip",96L<<20),stage,info[3],Runtime);
-                Report('V');
+                } else Unpack(Fetch(work,"runtime.zip",96L<<20),stage,info[3],Runtime);
+                if (manual) Report('V');
                 Require(Files.All(n=>Matches(stage,n,info)) && VersionOf(Path.Combine(stage,App[0]))==new Version(info[1]));
-                Report('R');
-                while (Running(exe)) {
-                    if (!manual && !Enabled()) return 0;
-                    Thread.Sleep(1500);
+                if (Report('R',info[1])) {
+                    try { restart=ReadRestart(answer,exe); }
+                    catch (IOException) { /* viewer already closed */ }
                 }
-                if (!File.Exists(exe) || (!manual && !Enabled())) return 0;
+                while (Running(exe)) {
+                    if (!manual && restart==null && !Enabled()) return 0;
+                    Thread.Sleep(350);
+                }
+                if (!File.Exists(exe) || (!manual && restart==null && !Enabled())) return 0;
                 applying=true;
                 Apply(target,stage,info);
                 applying=false;
+                if (restart!=null) {
+                    Require(Matches(target,App[0],info));
+                    using (Process.Start(restart)) {}
+                }
                 return 0;
             } catch {
                 if (applying && stage!=null && Directory.Exists(Path.Combine(stage,"previous")) &&
@@ -289,7 +283,7 @@ internal static class ZenithUpdate {
                     // and report it inside the viewer on its next launch.
                     WritePrivateProfileString("Updates","LastFailure",Path.GetFileName(stage),Settings);
                     stage=null;
-                } else if (manual && (applying || (!Report('E') && approved)))
+                } else if (applying || (manual && !Report('E') && approved))
                     WritePrivateProfileString("Updates","LastFailure","apply",Settings);
                 return 2;
             } finally {

@@ -13,6 +13,21 @@ internal static class UpdateChecks {
         throw new Exception("Expected rejection");
     }
     static void Test(string package, string previous, string root) {
+        var video=Path.Combine(root,"Vídeo de prueba & 100%.mp4");
+        using (var state=new MemoryStream()) {
+            Check(ZenithUpdate.ReadRestart(state,previous)==null);
+            var writer=new BinaryWriter(state);
+            writer.Write((byte)'R'); writer.Write(true); writer.Write(417L);
+            writer.Write((ushort)video.Length); writer.Write(System.Text.Encoding.Unicode.GetBytes(video));
+            state.Position=0;
+            var launch=ZenithUpdate.ReadRestart(state,previous);
+            Check(launch.FileName==previous && launch.Arguments=="--reanudar" && !launch.UseShellExecute &&
+                  launch.EnvironmentVariables["ZENITH_REOPEN_FILE"]==video &&
+                  launch.EnvironmentVariables["ZENITH_REOPEN_MS"]=="417" &&
+                  launch.EnvironmentVariables["ZENITH_REOPEN_PAUSED"]=="1");
+            state.Position=10; writer.Write(UInt16.MaxValue); state.Position=0;
+            Refuse(()=>ZenithUpdate.ReadRestart(state,previous));
+        }
         var original=File.ReadAllText(Path.Combine(package,"stable.txt"));
         var info=ZenithUpdate.Verify(original);
         Refuse(()=>ZenithUpdate.Verify(original.Replace(info[1],"99.0.0")));

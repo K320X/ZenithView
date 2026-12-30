@@ -4,6 +4,14 @@
 // children can be minimized or maximized. No physical input or media is needed.
 struct CaptionTests {
     static void Run(const fs::path& photoPath, const fs::path& clip, const fs::path& mobile) {
+        for (auto file:{photoPath,clip}) {
+            SetEnvironmentVariableW(L"ZENITH_REOPEN_FILE",file.c_str());
+            SetEnvironmentVariableW(L"ZENITH_REOPEN_MS",L"417");
+            SetEnvironmentVariableW(L"ZENITH_REOPEN_PAUSED",L"1");
+            auto state=Updates::TakeResume();
+            check(state.path==file.wstring() && state.paused && std::abs(state.seconds-.417)<.001 &&
+                  Updates::TakeResume().path.empty(),"one-shot media restore after update");
+        }
         PachiriApp app;
         const auto inst = GetModuleHandleW(nullptr);
         HWND root = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
@@ -766,9 +774,54 @@ struct CaptionTests {
         send("TK771"); check(pipe.percent==-1 && pipe.progress.find(L"771 KB")!=std::wstring::npos,
                              "honest progress without length");
         send("V"); check(panel.state_==S::Verifying,"show verification");
-        send("R"); check(panel.state_==S::Ready && !pipe.status && !pipe.answer,"ready releases both pipes");
+        send("R1.2.3");
+        check(panel.state_==S::Ready && !pipe.status && !pipe.answer && panel.pending_.answer &&
+              panel.pendingVersion_==L"1.2.3" && panel.focus_==2,"verified version defaults to waiting until close");
         SendMessageW(h,WM_KEYDOWN,VK_ESCAPE,0);
         check(!panel.Active() && IsWindow(h),"escape closes panel only");
+        check(PeekNamedPipe(answer.h,nullptr,0,nullptr,&bytes,nullptr) && bytes==0,"escape never relaunches");
+        SendMessageW(h,Updates::ShowPanel,(WPARAM)S::Checking,0);
+        check(panel.state_==S::Ready,"pending download reused when checking again");
+        click(2,true);
+        check(!panel.Active() && IsWindow(h),"postpone keeps the viewer open");
+        const std::wstring path=L"C:\\Fotos de prueba\\árbol y río.mp4";
+        check(panel.pending_.Restart({path,.417,true}),"restart packet");
+        BYTE packet[512]{};
+        check(ReadFile(answer.h,packet,sizeof(packet),&bytes,nullptr) && bytes==12+path.size()*2 &&
+              packet[0]=='R' && packet[1]==1 && packet[2]==161 && packet[3]==1 &&
+              packet[10]==path.size() && !memcmp(packet+12,path.data(),path.size()*2),"resume file, time and pause");
+        panel.pending_.Close();
+        SendMessageW(h,Updates::ShowPanel,(WPARAM)S::Install,0);
+        check(panel.Choice() && panel.focus_==2 && panel.action_==L"Instalar","portable is the safe default");
+        SendMessageW(h,WM_KEYDOWN,VK_RETURN,0);
+        check(!panel.Active() && IsWindow(h),"continue without installing");
+        SendMessageW(h,Updates::ShowPanel,(WPARAM)S::Installing,0);
+        panel.Progress(pachiri_setup::InstallStep::Shortcut);
+        SendMessageW(h,WM_KEYDOWN,VK_ESCAPE,0);
+        SendMessageW(h,WM_KEYDOWN,VK_RETURN,0);
+        check(panel.Active() && !panel.Hit(buttonPoint(1)) && panel.action_.empty() &&
+              panel.step_.find(L"Inicio")!=panel.step_.npos,"installation has no hidden state");
+        panel.EndInstall(L"Error de prueba");
+        SendMessageW(h,Updates::ShowPanel,(WPARAM)S::InstallError,0);
+        check(panel.detail_==L"Error de prueba" && panel.Choice(),"visible setup failure with retry");
+        click(2,true);
+        check(!panel.Active(),"continue using the portable after a failure");
+        Edit::Handle autoOut(INVALID_HANDLE_VALUE),autoIn(INVALID_HANDLE_VALUE);
+        check(CreatePipe(&panel.background_.status,&autoOut.h,nullptr,0) &&
+              CreatePipe(&autoIn.h,&panel.background_.answer,nullptr,0),"background pipes");
+        panel.backgroundAuto_=true;
+        panel.backgroundState_=S::Checking;
+        char ready[20]="R1.4.0";
+        check(WriteFile(autoOut.h,ready,20,&bytes,nullptr) && bytes==20,"background ready");
+        panel.PollBackground(h,false);
+        check(!panel.Active() && panel.pending_.answer,"defer automatic notice during an edit");
+        panel.PollBackground(h,true);
+        MSG msg{};
+        check(PeekMessageW(&msg,h,Updates::ShowPanel,Updates::ShowPanel,PM_REMOVE),"automatic notification");
+        DispatchMessageW(&msg);
+        check(panel.Active() && panel.state_==S::Ready && panel.pendingVersion_==L"1.4.0","automatic ready screen");
+        click(2,true);
+        panel.pending_.Close();
         std::cout << "OK: integrated " << (app.VideoActive() ? "video" : "photo")
                   << " update panel, DPI, motion, consent, progress and keyboard\n";
     }
@@ -1226,18 +1279,25 @@ struct CaptionTests {
     }
 
     static void LegacyMirror(Player& p,const fs::path& clip) {
+        // The headless player is created by Playback instead of InitMpv.
+        // Subscribe to the same time and pause notifications as the real player.
+        check(video::Api().observe_property(p.mpv_,1,"time-pos",MPV_FORMAT_DOUBLE)>=0 &&
+              video::Api().observe_property(p.mpv_,3,"pause",MPV_FORMAT_FLAG)>=0,"observe restored playback");
         const auto src=(clip.parent_path()/L"legacy.mp4").wstring();
         fs::copy_file(clip,src);
         auto old=Edit::Movie::Open(src);
         check(old.Save(src,2,old.Encode(2))==Edit::Movie::Result::Saved,"prepare mirror tag from earlier version");
         std::wstring error;
-        check(p.Open(p.parent_,src,p.dpi_,10,true,error,0,true),"open legacy video");
+        check(p.Open(p.parent_,src,p.dpi_,10,true,error,.417,true),"resume legacy video");
         auto wait=[&]() {
             const auto deadline=GetTickCount64()+4000;
             while (!p.loaded_ && GetTickCount64()<deadline) { p.ProcessEvents(); Sleep(10); }
             check(p.loaded_ && p.path_==src && p.paused_,"legacy video paused in place");
         };
         wait();
+        const auto seekEnd=GetTickCount64()+4000;
+        while (std::abs(p.Position()-.417)>.09 && GetTickCount64()<seekEnd) { p.ProcessEvents(); Sleep(10); }
+        check(p.Paused() && std::abs(p.Position()-.417)<.09,"resume playback at previous frame while paused");
         const auto until=GetTickCount64()+4000;
         while (InputAlpha(p)!=1 && GetTickCount64()<until) { p.ProcessEvents(); Sleep(5); }
         check(InputAlpha(p)==1,"paused first frame also removes the cover");

@@ -1,4 +1,5 @@
-Zenith View 0.6.4 para Windows x64
+Zenith View 1.0.0 para Windows x64
+https://github.com/K320X/ZenithView
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
@@ -43,12 +44,16 @@ PROBAR
 
 INSTALACIÓN OPCIONAL
   «Instalar Zenith View» añade el programa al menú Inicio y a «Abrir con» en tu cuenta de Windows.
+  Verás el destino en %LOCALAPPDATA%\ZenithView antes de confirmar. «Seguir probando» deja el visor portátil.
+  El panel permanece visible durante la instalación. Si falla, muestra el motivo y permite reintentar.
   Windows gestiona las asociaciones en Configuración → Aplicaciones → Aplicaciones predeterminadas.
   Puedes mantener Pachiri instalado en paralelo. El ejecutable carece de certificado Authenticode.
   «Más» → «Actualizaciones» permite buscar versiones y activar o desactivar las actualizaciones automáticas.
-  Los avisos aparecen centrados en el visor. Pulsa Aceptar o Esc para cerrar el panel.
-  El visor consulta GitHub al abrirse como máximo una vez cada 24 horas. Si hay una versión más reciente,
-  verifica la firma del paquete y lo instala al cerrar el visor. Se conservan tus ajustes.
+  Zenith comprueba si hay una versión nueva cada 24 horas mientras está abierto. Si está cerrado,
+  hace la consulta pendiente al abrirlo. La copia portátil también recibe actualizaciones.
+  Tras verificar la descarga, «Reiniciar ahora» vuelve a abrir el archivo y recupera la posición y la pausa
+  del vídeo. Cierra las demás ventanas de esa copia antes de reiniciar. «Al cerrar» actualiza al salir
+  sin volver a abrir el visor. Se conservan tus ajustes.
   La versión instalada se quita desde Configuración → Aplicaciones → Aplicaciones instaladas → Zenith View.
   Guarda una copia de settings.ini si quieres conservar los ajustes al desinstalar.
 

@@ -20,16 +20,23 @@ inline bool Write(const wchar_t* name,const wchar_t* value) {
     return WritePrivateProfileStringW(L"Updates",name,value,StateFile().c_str())!=0;
 }
 
+constexpr UINT_PTR DailyTimer=31, BackgroundTimer=32;
+inline long long LastCheck() {
+    wchar_t value[32]{};
+    GetPrivateProfileStringW(L"Updates",L"LastCheck",L"0",value,32,StateFile().c_str());
+    return std::wcstoll(value,nullptr,10);
+}
+inline UINT Delay(long long last,long long now) {
+    if (last<=0 || now<last || now-last>=86400) return 0;
+    return UINT((86400-(now-last))*1000);
+}
 inline bool ClaimCheck(long long now,bool manual) {
     HANDLE lock=CreateMutexW(nullptr,FALSE,L"Local\\" PACHIRI_APP_ID L"-UpdateCheck");
     if (!lock) return false;
     const auto acquired=WaitForSingleObject(lock,0);
     bool due=false;
     if (acquired==WAIT_OBJECT_0 || acquired==WAIT_ABANDONED) {
-        wchar_t value[32]{};
-        GetPrivateProfileStringW(L"Updates",L"LastCheck",L"0",value,32,StateFile().c_str());
-        const auto last=std::wcstoll(value,nullptr,10);
-        due=manual || (Enabled() && (last<=0 || now<last || now-last>=86400));
+        due=manual || (Enabled() && !Delay(LastCheck(),now));
         if (due && !Write(L"LastCheck",std::to_wstring(now).c_str())) due=manual;
         ReleaseMutex(lock);
     }
@@ -37,13 +44,38 @@ inline bool ClaimCheck(long long now,bool manual) {
     return due;
 }
 
-enum class State { Checking, Current, Offer, Downloading, Verifying, Ready, Failed, Busy, Trial, Preference, Recovery };
+enum class State { Checking, Current, Offer, Downloading, Verifying, Ready, Failed, Busy, Trial, Preference, Recovery,
+                   Install, Upgrade, Installing, Installed, InstallError };
 constexpr UINT ShowPanel=WM_APP+108;
+constexpr UINT AutoCheck=WM_APP+109, RestartViewer=WM_APP+110, ConfirmSetup=WM_APP+111, SetupProgress=WM_APP+112;
 inline void Show(HWND owner,State state) { PostMessageW(owner,ShowPanel,(WPARAM)state,0); }
 
-// Two anonymous, one-way pipes for a manual check. The viewer receives only
-// a state, version or progress. The worker accepts only an explicit 'Y' for this
-// offer. Closing the panel before that point acts as a refusal.
+// One-shot state, passed only in the new viewer's environment, never in the
+// network request or settings. Remove it before starting other processes.
+struct Resume {
+    std::wstring path;
+    double seconds=0;
+    bool paused=false;
+};
+inline Resume TakeResume() {
+    auto take=[](const wchar_t* name) {
+        std::wstring s(32768,0);
+        DWORD n=GetEnvironmentVariableW(name,s.data(),(DWORD)s.size());
+        SetEnvironmentVariableW(name,nullptr);
+        s.resize(n<s.size() ? n : 0);
+        return s;
+    };
+    auto path=take(L"ZENITH_REOPEN_FILE");
+    auto ms=take(L"ZENITH_REOPEN_MS");
+    auto pause=take(L"ZENITH_REOPEN_PAUSED");
+    auto time=std::wcstoull(ms.c_str(),nullptr,10);
+    if (path.empty() || PathIsRelativeW(path.c_str()) || GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES)
+        return {};
+    return {path,time<=8640000000ULL ? time/1000.0 : 0.0,pause==L"1"};
+}
+
+// Two anonymous pipes. 'Y' authorises a manual download. Only 'R' after
+// verification requests a relaunch. Dismissing a notice never sends it.
 struct Channel {
     HANDLE status=nullptr,answer=nullptr;
     int percent=-1;
@@ -51,6 +83,13 @@ struct Channel {
     Channel()=default;
     Channel(const Channel&)=delete;
     ~Channel() { Close(); }
+    void Take(Channel& from) {
+        Close();
+        std::swap(status,from.status);
+        std::swap(answer,from.answer);
+        std::swap(progress,from.progress);
+        std::swap(percent,from.percent);
+    }
     void Close() {
         if (status) CloseHandle(status);
         if (answer) CloseHandle(answer);
@@ -61,6 +100,18 @@ struct Channel {
     bool Approve() {
         DWORD wrote=0;
         return answer && WriteFile(answer,"Y",1,&wrote,nullptr) && wrote==1;
+    }
+    bool Restart(const Resume& r) {
+        if (!answer || r.path.size()>32760) return false;
+        const auto ms=r.seconds>0 && r.seconds<=8640000 ? (ULONGLONG)(r.seconds*1000+.5) : 0;
+        const WORD count=(WORD)r.path.size();
+        std::vector<BYTE> data(12+count*sizeof(wchar_t));
+        data[0]='R'; data[1]=r.paused;
+        memcpy(data.data()+2,&ms,8);
+        memcpy(data.data()+10,&count,2);
+        memcpy(data.data()+12,r.path.data(),count*sizeof(wchar_t));
+        DWORD wrote=0;
+        return WriteFile(answer,data.data(),(DWORD)data.size(),&wrote,nullptr) && wrote==data.size();
     }
     State Poll(State current,std::wstring& version) {
         // Consume queued progress packets without delaying a final verdict.
@@ -77,7 +128,7 @@ struct Channel {
         DWORD read=0;
         char data[20]{}; // ASCII code, up to 17 data characters, zero padding
         if (!ReadFile(status,data,sizeof(data),&read,nullptr) || read!=sizeof(data)) return State::Failed;
-        if (current==State::Verifying) return data[0]=='R' ? State::Ready : State::Failed;
+        if (current==State::Verifying && data[0]!='R') return State::Failed;
         if (current==State::Downloading) {
             if (data[0]=='V') return State::Verifying;
             if ((data[0]!='D' && data[0]!='T') || (data[1]!='%' && data[1]!='K') || !data[2]) return State::Failed;
@@ -93,19 +144,19 @@ struct Channel {
         }
         if (data[0]=='U') return State::Current;
         if (data[0]=='B') return State::Busy;
-        if (data[0]!='O' || !data[1] || data[18]) return State::Failed;
+        if ((data[0]!='O' && data[0]!='R') || !data[1] || data[18]) return State::Failed;
         version.clear();
         for (size_t i=1;data[i];++i) {
             if ((data[i]<'0' || data[i]>'9') && data[i]!='.') return State::Failed;
             version.push_back(data[i]);
         }
-        return State::Offer;
+        return data[0]=='R' ? State::Ready : State::Offer;
     }
 };
 
 // The update engine is a build resource, not an executable found via PATH.
 // It has no window and can wait for the viewer to close independently.
-inline bool Launch(Channel* manual) {
+inline bool Launch(Channel& channel,bool manual) {
     const auto dir=AppSettings::DataDir();
     if (dir==L".") return false;
     CreateDirectoryW(dir.c_str(),nullptr);
@@ -126,18 +177,17 @@ inline bool Launch(Channel* manual) {
         DeleteFileW(tmp.c_str());
         return false;
     }
-    const bool git=GetPrivateProfileIntW(L"Updates",L"PrivateGit",0,StateFile().c_str())==1;
     auto cmd=L"\""+exe+L"\" "+std::to_wstring(GetCurrentProcessId())+
-             (manual ? L" manual" : L" auto")+(git ? L" private" : L" public");
+             (manual ? L" manual public" : L" auto public");
     STARTUPINFOEXW si{};
-    si.StartupInfo.cb=manual ? sizeof(si) : sizeof(STARTUPINFOW);
+    si.StartupInfo.cb=sizeof(si);
     Edit::Handle send(INVALID_HANDLE_VALUE),receive(INVALID_HANDLE_VALUE);
     std::vector<BYTE> storage;
     HANDLE inherit[2]{};
     DWORD flags=CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
-    if (manual) {
-        manual->Close();
-        if (!CreatePipe(&manual->status,&send.h,nullptr,8192) || !CreatePipe(&receive.h,&manual->answer,nullptr,0))
+    {
+        channel.Close();
+        if (!CreatePipe(&channel.status,&send.h,nullptr,8192) || !CreatePipe(&receive.h,&channel.answer,nullptr,65536))
             return false;
         inherit[0]=send.h;
         inherit[1]=receive.h;
@@ -159,7 +209,7 @@ inline bool Launch(Channel* manual) {
         flags|=EXTENDED_STARTUPINFO_PRESENT;
     }
     PROCESS_INFORMATION pi{};
-    const BOOL created=CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,manual!=nullptr,flags,
+    const BOOL created=CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,flags,
                                       nullptr,dir.c_str(),&si.StartupInfo,&pi);
     if (si.lpAttributeList) DeleteProcThreadAttributeList(si.lpAttributeList);
     if (!created) return false;
@@ -173,7 +223,7 @@ inline void Check(HWND owner,bool manual) {
     if (manual) Show(owner,State::Trial);
 #else
     if (manual) Show(owner,State::Checking);
-    else if (ClaimCheck(std::time(nullptr),false)) Launch(nullptr);
+    else PostMessageW(owner,AutoCheck,0,0);
 #endif
 }
 
@@ -181,6 +231,6 @@ inline void OnStartup(HWND owner) {
     wchar_t failure[2]{};
     if (GetPrivateProfileStringW(L"Updates",L"LastFailure",L"",failure,2,StateFile().c_str()))
         Show(owner,State::Recovery);
-    else Check(owner,false);
+    Check(owner,false);
 }
 } // namespace Updates

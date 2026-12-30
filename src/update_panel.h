@@ -1,6 +1,7 @@
 #pragma once
 #include "video_mode.h"
 #include "updates.h"
+#include "installer.h"
 
 namespace Updates {
 
@@ -14,9 +15,13 @@ class Panel {
     HWND owner_=nullptr,shade_=nullptr;
     Surface card_;
     ID2D1Factory* factory_=nullptr;
-    Ptr<IDWriteTextFormat> heading_,body_,label_;
+    Ptr<IDWriteTextFormat> heading_,body_,label_,pathFont_,reasonFont_;
     Appearance::Style style_;
-    Channel channel_;
+    Channel channel_,background_,pending_;
+    State backgroundState_=State::Checking;
+    std::wstring pendingVersion_,step_,installError_;
+    bool backgroundAuto_=false,pendingAuto_=false;
+    bool setupRequested_=false,restartRequested_=false;
     State state_=State::Checking;
     std::wstring title_,detail_,action_,version_;
     ButtonPress<int> press_;
@@ -36,7 +41,7 @@ class Panel {
         return 4.2f*std::sin(u*18.849556f)*(1-u);
     }
     bool Error() const {
-        return state_==State::Failed || state_==State::Preference || state_==State::Recovery;
+        return state_==State::Failed || state_==State::Preference || state_==State::Recovery || state_==State::InstallError;
     }
     void Schedule() {
         if (!Active()) return;
@@ -55,19 +60,28 @@ class Panel {
         return state_==State::Checking || state_==State::Downloading || state_==State::Verifying;
     }
     bool Offer() const { return state_==State::Offer; }
+    bool InstallChoice() const {
+        return state_==State::Install || state_==State::Upgrade || state_==State::InstallError;
+    }
+    bool Choice() const { return Offer() || state_==State::Ready || InstallChoice(); }
+    bool Success() const { return state_==State::Current || state_==State::Ready || state_==State::Installed; }
+    const wchar_t* Secondary() const {
+        return state_==State::Ready ? L"Al cerrar" : InstallChoice() ? L"Seguir probando" : L"Ahora no";
+    }
     D2D1_RECT_F Button(int id) const {
-        float mid=Width/2+(Offer() ? (id==1 ? 73.f : -73.f) : 0.f);
+        float mid=Width/2+(Choice() ? (id==1 ? 73.f : -73.f) : 0.f);
         return D2D1::RectF(mid-68,192,mid+68,229);
     }
     int Hit(LPARAM lp) const {
+        if (state_==State::Installing) return 0;
         const float x=GET_X_LPARAM(lp)/scale_-Pad,y=GET_Y_LPARAM(lp)/scale_-Pad;
-        return InButton(Button(1),x,y) ? 1 : (Offer() && InButton(Button(2),x,y) ? 2 : 0);
+        return InButton(Button(1),x,y) ? 1 : (Choice() && InButton(Button(2),x,y) ? 2 : 0);
     }
     void Set(State next) {
         Cancel();
         state_=next;
         entered_=ViewerBar::Milliseconds();
-        hover_=0; focus_=Offer() ? 2 : 1; keyboard_=Offer();
+        hover_=0; focus_=Choice() ? 2 : 1; keyboard_=Choice();
         action_=L"Aceptar";
         switch (state_) {
         case State::Checking:
@@ -79,7 +93,7 @@ class Panel {
             detail_=L"Versión " PACHIRI_WIDE(PACHIRI_VERSION); break;
         case State::Offer:
             title_=L"Nueva versión disponible";
-            detail_=L"La versión "+version_+L" se instalará cuando\ncierres todas las ventanas de Zenith View.";
+            detail_=L"Versión "+version_+L". Podrás reiniciar Zenith\nahora o instalarla al cerrar.";
             action_=L"Descargar"; break;
         case State::Downloading:
             title_=L"Descargando la actualización";
@@ -90,8 +104,31 @@ class Panel {
             detail_=L"Versión "+version_;
             action_=L"Ocultar"; break;
         case State::Ready:
-            title_=L"Actualización verificada";
-            detail_=L"La versión "+version_+L" está lista. Se instalará\nal cerrar todas las ventanas de Zenith View."; break;
+            if (channel_.answer) {
+                pending_.Take(channel_);
+                pendingVersion_=version_;
+                pendingAuto_=false;
+            }
+            title_=L"Actualización lista";
+            detail_=L"La versión "+pendingVersion_+L" está lista. Al reiniciar Zenith\nvolverás al archivo que estás viendo.";
+            action_=L"Reiniciar ahora"; break;
+        case State::Install:
+        case State::Upgrade:
+            title_=state_==State::Install ? L"Instalar " ZENITH_TITLE : L"Actualizar " ZENITH_TITLE;
+            detail_=state_==State::Install ? L"Se añadirá al menú Inicio de tu cuenta." : L"Se conservarán tus preferencias.";
+            action_=state_==State::Install ? L"Instalar" : L"Actualizar"; break;
+        case State::Installing:
+            title_=L"Instalando " ZENITH_TITLE;
+            step_=L"Copiando los archivos…";
+            detail_.clear(); action_.clear(); break;
+        case State::Installed:
+            title_=ZENITH_TITLE L" está instalado";
+            detail_=L"Ya está en el menú Inicio.\nTus aplicaciones predeterminadas siguen igual.";
+            action_=L"Continuar"; break;
+        case State::InstallError:
+            title_=L"No se pudo instalar";
+            detail_=installError_.empty() ? L"Comprueba los permisos y el espacio disponible." : installError_;
+            action_=L"Reintentar"; break;
         case State::Busy:
             title_=L"Actualizador en uso";
             detail_=L"Hay otra comprobación o una actualización\npendiente de instalar al cerrar el visor."; break;
@@ -109,14 +146,33 @@ class Panel {
             detail_=L"Conservas la versión " PACHIRI_WIDE(PACHIRI_VERSION) L".\nInténtalo de nuevo más tarde."; break;
         }
         if (!Busy() && !Offer()) channel_.Close();
-        SetWindowTextW(card_.hwnd,(title_+L". "+detail_+L". "+action_).c_str());
+        std::wstring accessible=title_+L". "+(state_==State::Installing ? step_ : detail_);
+        if (state_==State::Install || state_==State::Upgrade) accessible+=L" "+pachiri_setup::InstallDir();
+        if (Choice()) accessible+=std::wstring(L". ")+Secondary();
+        SetWindowTextW(card_.hwnd,(accessible+L". "+action_).c_str());
         NotifyWinEvent(EVENT_SYSTEM_ALERT,card_.hwnd,OBJID_CLIENT,CHILDID_SELF);
         Draw();
         Schedule();
     }
     void Choose(int id) {
+        if (state_==State::Installing) return;
         if (id==1 && Offer()) Set(channel_.Approve() ? State::Downloading : State::Failed);
-        else if (id) Close();
+        else if (id==1 && state_==State::Ready && pending_.answer) {
+            restartRequested_=PostMessageW(owner_,RestartViewer,0,0)!=FALSE;
+        } else if (id==1 && InstallChoice()) {
+            Close();
+            setupRequested_=PostMessageW(owner_,ConfirmSetup,0,0)!=FALSE;
+        } else if (id) Dismiss();
+    }
+    void Dismiss() {
+        if (state_==State::Downloading || state_==State::Verifying) {
+            background_.Take(channel_);
+            backgroundState_=state_;
+            backgroundAuto_=false;
+            pendingVersion_=version_;
+            if (!SetTimer(owner_,BackgroundTimer,160,nullptr)) background_.Close();
+        }
+        Close();
     }
     void Tick() {
         if (Busy()) {
@@ -252,7 +308,7 @@ class Panel {
         t->GetTransform(&saved);
         t->SetTransform(Matrix3x2F::Scale(scale,scale,c) *
                         Matrix3x2F::Translation(Error() ? Shake(age) : 0,0) * saved);
-        if (Busy()) {
+        if (Busy() || state_==State::Installing) {
             b->SetColor(ColorF(color,.24f)); t->DrawEllipse(Ellipse(c,23,23),b,3);
             b->SetColor(ColorF(color));
             const float a=(elapsed%1000)*.0062831853f;
@@ -274,18 +330,18 @@ class Panel {
         const float u=Unit((age-260)/390);
         const auto ease=[](float v) { return 1-std::pow(1-Unit(v),1.5f); };
         auto stroke=[&](float x,float y,float a,float d,float start,float end) {
-            const float f=state_==State::Current || state_==State::Ready ?
+            const float f=Success() ?
                 Unit((ease(u)-start)/(end-start)) : ease((u-start)/(end-start));
             if (!f) return;
             a=x+(a-x)*f; d=y+(d-y)*f;
             UiIcons::Line(t,b,x,y,a,d,3.2f);
             for (auto p:{Point2F(x,y),Point2F(a,d)}) t->FillEllipse(Ellipse(p,1.6f,1.6f),b);
         };
-        if (state_==State::Current || state_==State::Ready) {
+        if (Success()) {
             // One third of the check's length is the short downstroke.
             constexpr float turn=1.f/3;
             stroke(170,61,177,68,0,turn); stroke(177,68,191,54,turn,1);
-        } else if (Offer()) {
+        } else if (Offer() || state_==State::Install || state_==State::Upgrade) {
             stroke(180,50,180,67,0,.39f);
             stroke(180,67,172,59,.36f,.71f); stroke(180,67,188,59,.36f,.71f);
             stroke(171,72,189,72,.69f,1);
@@ -314,22 +370,32 @@ class Panel {
             b->SetColor(ColorF(rgb));
             t->DrawText(s.c_str(),(UINT)s.size(),font,bounds,b);
         };
-        const bool downloading=state_==State::Downloading;
-        const bool single=!downloading && detail_.find(L'\n')==std::wstring::npos;
-        text(title_,heading_.Get(),RectF(6,115,Width-6,single ? 156 : 146),0xf7f7f7);
+        const bool installing=state_==State::Installing;
+        const bool destination=state_==State::Install || state_==State::Upgrade;
+        const bool downloading=state_==State::Downloading || installing;
+        const bool failure=state_==State::InstallError;
+        const bool single=!downloading && !destination && !failure && detail_.find(L'\n')==std::wstring::npos;
+        text(title_,heading_.Get(),RectF(6,115,Width-6,single ? 156 : installing ? 154 : failure ? 139 : 146),0xf7f7f7);
         if (downloading) {
-            text(channel_.progress.empty() ? detail_ : channel_.progress,body_.Get(),RectF(5,145,355,165),0xbcbcbc);
+            const float top=installing ? 160.f : 145.f;
+            text(installing ? step_ : (channel_.progress.empty() ? detail_ : channel_.progress),body_.Get(),RectF(5,top,355,top+20),0xbcbcbc);
+            const float y=installing ? 202.f : 174.f;
             b->SetColor(Palette::Active());
-            t->FillRoundedRectangle(RoundedRect(RectF(64,174,296,177),1.5f,1.5f),b);
-            const auto part=channel_.percent;
+            t->FillRoundedRectangle(RoundedRect(RectF(64,y,296,y+3),1.5f,1.5f),b);
+            const auto part=installing ? -1 : channel_.percent;
             const float x=part>=0 ? 64.f : 144.f-80.f*std::cos((motion_ ? (now-entered_)%1800 : 450)*.00349066f);
             b->SetColor(style_.edge ? Palette::PrimaryFill() : ColorF(style_.accent));
-            t->FillRoundedRectangle(RoundedRect(RectF(x,174,x+(part<0 ? 72.f : 2.32f*part),177),1.5f,1.5f),b);
+            t->FillRoundedRectangle(RoundedRect(RectF(x,y,x+(part<0 ? 72.f : 2.32f*part),y+3),1.5f,1.5f),b);
+        } else if (failure) {
+            text(detail_,reasonFont_.Get(),RectF(10,138,350,186),0xd2d2d2);
+        } else if (destination) {
+            text(detail_,body_.Get(),RectF(5,143,355,163),0xbcbcbc);
+            text(pachiri_setup::InstallDir(),pathFont_.Get(),RectF(8,163,352,184),0xf0f0f0);
         } else text(detail_,body_.Get(),RectF(5,single ? 137 : 145,Width-5,183),0xbcbcbc);
-        for (int id=1;id<=(Offer() ? 2 : 1);++id) {
+        for (int id=1;!installing && id<=(Choice() ? 2 : 1);++id) {
             auto r=Button(id);
             auto btn=RoundedRect(r,8,8);
-            unsigned bg=id==1 && !Busy() ? style_.accent : 0x343434;
+            unsigned bg=id==1 && !Busy() && !installing ? style_.accent : 0x343434;
             if (hover_==id && press_.CanHighlight(id))
                 bg=Appearance::Mix(bg,Appearance::Ink(bg),press_.Pressed(id) ? 18 : 9);
             b->SetColor(ColorF(bg)); t->FillRoundedRectangle(btn,b);
@@ -340,12 +406,74 @@ class Panel {
                 b->SetColor(ColorF(0xffffff,id==1 && !Busy() ? .52f : .14f));
                 t->DrawRoundedRectangle(btn,b,1.f);
             }
-            text(id==1 ? action_ : L"Ahora no",label_.Get(),r,Appearance::Ink(bg));
+            text(id==1 ? action_ : Secondary(),label_.Get(),r,Appearance::Ink(bg));
         }
         card_.EndAndPresent();
     }
 
 public:
+    // Only the brief network transfer polls. A dormant viewer sets one
+    // deadline for all the remaining time. Other windows share LastCheck.
+    void Automatic(HWND owner) {
+#if !defined(PACHIRI_TEST_BUILD) && !defined(ZENITH_SMOKE_TESTS)
+        KillTimer(owner,DailyTimer);
+        if (!Enabled()) {
+            if (pendingAuto_) pending_.Close();
+            if (backgroundAuto_) background_.Close();
+            return;
+        }
+        auto now=std::time(nullptr);
+        if (!pending_.answer && !background_.status && !Active() && ClaimCheck(now,false)) {
+            backgroundState_=State::Checking;
+            backgroundAuto_=true;
+            pendingVersion_.clear();
+            if (!Launch(background_,false) || !SetTimer(owner,BackgroundTimer,200,nullptr)) background_.Close();
+        }
+        auto delay=Delay(LastCheck(),now);
+        SetTimer(owner,DailyTimer,delay ? delay : (pending_.answer ? 86400000 : 60000),nullptr);
+#endif
+    }
+    void PollBackground(HWND owner,bool canShow) {
+        if (background_.status) {
+            backgroundState_=background_.Poll(backgroundState_,pendingVersion_);
+            if (backgroundState_==State::Checking || backgroundState_==State::Downloading ||
+                backgroundState_==State::Verifying) return;
+            if (backgroundState_==State::Ready && (!backgroundAuto_ || Enabled())) {
+                pendingAuto_=backgroundAuto_;
+                pending_.Take(background_);
+            } else background_.Close();
+        }
+        if (pending_.answer && (Active() || !canShow)) {
+            SetTimer(owner,BackgroundTimer,1000,nullptr);
+            return;
+        }
+        KillTimer(owner,BackgroundTimer);
+        if (pending_.answer) Show(owner,State::Ready);
+    }
+    void Restart(const Resume& resume) {
+        if (!std::exchange(restartRequested_,false) || !Active() || state_!=State::Ready || !pending_.answer) return;
+        if (!pachiri_setup::OpenCopies(pachiri_setup::SelfExe()).empty()) {
+            detail_=L"Cierra las otras ventanas de Zenith View\ny vuelve a pulsar «Reiniciar ahora».";
+            Draw();
+            return;
+        }
+        const bool sent=pending_.Restart(resume);
+        pending_.Close();
+        if (!sent) { Set(State::Failed); return; }
+        Close();
+        PostMessageW(owner_,WM_CLOSE,0,0);
+    }
+    bool TakeSetupRequest() { return std::exchange(setupRequested_,false); }
+    void Progress(pachiri_setup::InstallStep step) {
+        if (!Active() || state_!=State::Installing) return;
+        step_=step==pachiri_setup::InstallStep::Files ? L"Copiando los archivos…" :
+              step==pachiri_setup::InstallStep::Registry ? L"Añadiendo «Abrir con»…" : L"Creando el acceso de Inicio…";
+        Draw();
+    }
+    void EndInstall(const std::wstring& reason={}) {
+        installError_=reason;
+        if (Active() && state_==State::Installing) Close();
+    }
     bool Active() const { return card_.hwnd!=nullptr; }
     ~Panel() { Close(); }
     void Cancel() { press_.Cancel(); }
@@ -364,11 +492,11 @@ public:
         if (IsWindow(owner_)) InvalidateRect(owner_,nullptr,FALSE);
     }
     void Key(WPARAM key,LPARAM flags) {
-        if (flags & (1L<<30)) return;
-        if (key==VK_ESCAPE) Close();
+        if (state_==State::Installing || (flags & (1L<<30))) return;
+        if (key==VK_ESCAPE) Dismiss();
         else if (key==VK_RETURN || key==VK_SPACE) Choose(focus_);
         else if (key==VK_TAB || key==VK_LEFT || key==VK_RIGHT) {
-            focus_=Offer() ? 3-focus_ : 1;
+            focus_=Choice() ? 3-focus_ : 1;
             keyboard_=true;
             Draw();
         }
@@ -399,8 +527,17 @@ public:
             out->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             return true;
         };
-        if (!factory || !write || !font(heading_,20,DWRITE_FONT_WEIGHT_SEMI_BOLD) ||
+        if (!factory || !write || !font(pathFont_,13,DWRITE_FONT_WEIGHT_NORMAL) ||
+            !font(reasonFont_,12,DWRITE_FONT_WEIGHT_NORMAL) ||
+            !font(heading_,20,DWRITE_FONT_WEIGHT_SEMI_BOLD) ||
             !font(body_,14,DWRITE_FONT_WEIGHT_NORMAL) || !font(label_,14,DWRITE_FONT_WEIGHT_SEMI_BOLD)) return false;
+        pathFont_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,L'\\',1};
+        Ptr<IDWriteInlineObject> dots;
+        if (SUCCEEDED(write->CreateEllipsisTrimmingSign(pathFont_.Get(),&dots)))
+            pathFont_->SetTrimming(&trim,dots.Get());
+        DWRITE_TRIMMING end{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+        reasonFont_->SetTrimming(&end,dots.Get());
         const auto inst=GetModuleHandleW(nullptr);
         WNDCLASSW cls{};
         cls.lpfnWndProc=Proc;
@@ -431,11 +568,14 @@ public:
                 version_.find_first_not_of(L"0123456789abcdef",8)!=std::wstring::npos) initial=State::Failed;
             Write(L"LastFailure",nullptr);
         }
+        if (pendingAuto_ && !Enabled()) pending_.Close();
+        if (initial==State::Checking && pending_.answer) initial=State::Ready;
+        if (initial==State::Checking && background_.status) initial=State::Busy;
         if (initial==State::Checking) {
             if (auto running=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\ZenithView-Update")) {
                 CloseHandle(running);
                 initial=State::Busy;
-            } else if (!ClaimCheck(std::time(nullptr),true) || !Launch(&channel_)) initial=State::Failed;
+            } else if (!ClaimCheck(std::time(nullptr),true) || !Launch(channel_,true)) initial=State::Failed;
         }
         Set(initial);
         Layout(dpi);

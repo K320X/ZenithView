@@ -43,6 +43,7 @@
 #include "button_press.h"
 #include "video_mode.h"
 #include "update_panel.h"
+#include "welcome.h"
 #include "image_loader.h"
 #include "image_props.h"
 #include "thumb_worker.h"
@@ -238,7 +239,8 @@ class PachiriApp {
     friend struct ::CaptionTests;
 #endif
 public:
-    bool Init(HINSTANCE hInst, const std::wstring& initialFile, bool justInstalled = false) {
+    bool Init(HINSTANCE hInst, const std::wstring& initialFile, bool justInstalled = false,
+              double startAt = 0.0, bool paused = false) {
         hInst_ = hInst;
 
         // Clean initial file path & kick off parallel image decode on a second core IMMEDIATELY,
@@ -293,7 +295,7 @@ public:
         wc.hInstance = hInst_;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hIcon = LoadIconW(hInst_, MAKEINTRESOURCEW(101));
-        wc.hIconSm = wc.hIcon;
+        wc.hIconSm = static_cast<HICON>(LoadImageW(hInst_,MAKEINTRESOURCEW(101),IMAGE_ICON,16,16,LR_SHARED));
         wc.hbrBackground = CreateSolidBrush(Palette::CanvasRef);
         wc.lpszClassName = ZENITH_WINDOW;
         if (!RegisterClassExW(&wc)) {
@@ -332,6 +334,7 @@ public:
         }
 
         dpi_ = (float)GetDpiForWindow(hwnd_);
+        SetWindowIcons();
         UpdateThumbDecodeSize();
         ApplyFramelessDwm();
 
@@ -353,7 +356,7 @@ public:
                 }
             } else {
                 EnsureWicFactory();
-                OpenPathFast(cleanInit, true);
+                OpenPathFast(cleanInit, true, startAt, paused);
             }
         } else {
             hudAlpha_ = 1.0f;
@@ -398,6 +401,7 @@ public:
             StartAsyncFolderScan(cleanInit);
         }
 
+        if (justInstalled) Updates::Show(hwnd_,Updates::State::Installed);
         Updates::OnStartup(hwnd_);
         KickAnim();
         return true;
@@ -458,10 +462,13 @@ private:
         if (setupThread_.joinable()) setupThread_.join();
         setup_ = Setup::Working;
         setupNote_.clear();
+        Updates::Show(hwnd_,Updates::State::Installing);
         InvalidateRect(hwnd_, nullptr, FALSE);
         setupThread_ = std::thread([this, hwnd = hwnd_]() {
             HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-            const bool ok = pachiri_setup::Install(setupError_);
+            const bool ok = pachiri_setup::Install(setupError_,[](HWND owner,pachiri_setup::InstallStep step) {
+                PostMessageW(owner,Updates::SetupProgress,(WPARAM)step,0);
+            },hwnd);
             if (SUCCEEDED(co)) CoUninitialize();
             PostMessageW(hwnd, WM_APP_SETUP_DONE, ok ? 1 : 0, 0);
         });
@@ -473,9 +480,12 @@ private:
         if (!ok) {
             setup_ = Setup::Failed;
             setupNote_ = setupError_;
+            updatePanel_.EndInstall(setupError_);
+            Updates::Show(hwnd_,Updates::State::InstallError);
             return;
         }
         if (!image_.frames.empty() || VideoActive()) { // something was opened meanwhile: do not take it away
+            updatePanel_.EndInstall();
             setup_ = Setup::None;
             ShowToast(ZENITH_TITLE L" está instalado");
             return;
@@ -491,6 +501,7 @@ private:
 
     void OnSetupLaunched(bool opened) {
         if (setupThread_.joinable()) setupThread_.join();
+        updatePanel_.EndInstall();
         if (opened && image_.frames.empty() && !VideoActive()) {
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);
             return;
@@ -918,7 +929,7 @@ private:
     }
 
     // Fast non-blocking open: loads target image immediately, scans sibling folder files asynchronously!
-    void OpenPathFast(const std::wstring& path, bool deferGpuUpload = false) {
+    void OpenPathFast(const std::wstring& path, bool deferGpuUpload = false, double startAt=0.0, bool paused=false) {
         navDir_ = 0; // no prefetching until the user actually browses
         std::error_code ec;
         std::wstring cleanPath = path;
@@ -945,7 +956,7 @@ private:
         folderFiles_.push_back(cleanPath);
         currentIndex_ = 0;
         ClearThumbCache();
-        LoadCurrentIndex(deferGpuUpload);
+        LoadCurrentIndex(deferGpuUpload,startAt,paused);
 
         StartAsyncFolderScan(cleanPath);
     }
@@ -1010,7 +1021,7 @@ private:
         RequestVisibleThumbnails();
     }
 
-    void LoadCurrentIndex(bool deferGpuUpload = false) {
+    void LoadCurrentIndex(bool deferGpuUpload = false,double startAt=0.0,bool paused=false) {
         CancelPercentZoom();
         zoomAnimActive_=false;
         photoUndo_.Clear();
@@ -1036,7 +1047,7 @@ private:
 
         const std::wstring filePath = folderFiles_[currentIndex_];
         if (IsVideoFile(filePath)) {
-            LoadVideoCurrent(filePath);
+            LoadVideoCurrent(filePath,startAt,paused);
             return;
         }
         const bool fromVideo=VideoActive();
@@ -1219,7 +1230,7 @@ private:
         return HTCLIENT;
     }
 
-    void LoadVideoCurrent(const std::wstring& filePath, double startAt = 0.0) {
+    void LoadVideoCurrent(const std::wstring& filePath, double startAt = 0.0, bool paused = false) {
         const bool fromPhoto = !VideoActive() && !image_.frames.empty();
         StopFrameClock();
         image_ = LoadedImage{};
@@ -1232,7 +1243,7 @@ private:
         // Carry over only the animation position. Both renderers read the same preference.
         if (fromPhoto) video_->ContinueStrip(GetViewportBottomMargin() / STRIP_HEIGHT);
         std::wstring err;
-        if (!video_->Open(hwnd_, filePath, dpi_, settings_.videoVolume, settings_.videoMuted, err, startAt)) {
+        if (!video_->Open(hwnd_, filePath, dpi_, settings_.videoVolume, settings_.videoMuted, err, startAt, paused)) {
             video_->Close();
             loadFailed_ = true;
             loadErrorText_ = err.empty() ? L"No se pudo abrir el vídeo" : err;
@@ -2487,10 +2498,10 @@ private:
             if (GetViewportBottomMargin() > 0) DrawThumbnailStrip(sz, GetViewportBottomMargin());
             DrawTopOverlay(sz, 1.0f, 1.0f);
             DrawToolbar();
-        } else if (image_.frames.empty() || frameBitmaps_.empty()) {
-            DrawEmptyState(sz);
+        } else if (image_.frames.empty() && folderFiles_.empty()) {
+            DrawEmptyState(rt_.Get(),sz);
             DrawTopOverlay(sz, 1.0f, 1.0f);
-        } else {
+        } else if (!image_.frames.empty() && !frameBitmaps_.empty()) {
             DrawImageCanvas();
             if (cropMode_) {
                 DrawCropOverlay();
@@ -2609,8 +2620,18 @@ private:
         }
     }
 
+    // Shells may query WM_GETICON instead of falling back to the class icon.
+    // Keep both sizes explicit. User32 owns the shared resource handles.
+    void SetWindowIcons() {
+        for (auto kind:{ICON_SMALL,ICON_BIG}) {
+            const int px=GetSystemMetricsForDpi(kind==ICON_SMALL ? SM_CXSMICON : SM_CXICON,(UINT)dpi_);
+            if (auto h=LoadImageW(hInst_,MAKEINTRESOURCEW(101),IMAGE_ICON,px,px,LR_SHARED))
+                SendMessageW(hwnd_,WM_SETICON,kind,(LPARAM)h);
+        }
+    }
+
     // Keep the welcome artwork off the path for opening a picture or a movie.
-    void DrawWelcomeIcon(D2D1_SIZE_F sz) {
+    void DrawWelcomeIcon(ID2D1RenderTarget* canvas,D2D1_SIZE_F sz) {
         if (sz.height < 410.0f) return;
         if (!welcomeIcon_ && EnsureWicFactory()) {
             HICON icon = static_cast<HICON>(LoadImageW(hInst_, MAKEINTRESOURCEW(101), IMAGE_ICON, 128, 128, 0));
@@ -2621,17 +2642,18 @@ private:
             if (FAILED(loaded)) return;
             ComPtr<IWICBitmapSource> source;
             if (SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, bitmap.Get(), &source))) {
-                rt_->CreateBitmapFromWicBitmap(source.Get(), &welcomeIcon_);
+                canvas->CreateBitmapFromWicBitmap(source.Get(), &welcomeIcon_);
             }
         }
         if (!welcomeIcon_) return;
         const float cx = sz.width * 0.5f, cy = sz.height * 0.5f - 115.0f;
-        rt_->DrawBitmap(welcomeIcon_.Get(), D2D1::RectF(cx - 36, cy - 36, cx + 36, cy + 36));
+        canvas->DrawBitmap(welcomeIcon_.Get(), D2D1::RectF(cx - 36, cy - 36, cx + 36, cy + 36));
     }
 
-    void DrawEmptyState(D2D1_SIZE_F sz) {
+    void DrawEmptyState(ID2D1RenderTarget* canvas,D2D1_SIZE_F sz) {
         if (!EnsureTextFormats()) return;
-        DrawWelcomeIcon(sz);
+        Welcome::Panorama(canvas,d2dFactory_.Get(),brush_.Get(),sz,accent_);
+        DrawWelcomeIcon(canvas,sz);
         const bool done = setup_ == Setup::Done;
         const std::wstring title = done ? ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado" : ZENITH_TITLE;
         const std::wstring sub = done ? L"Ya puedes abrirlo desde el menú Inicio."
@@ -2643,30 +2665,31 @@ private:
 
         brush_->SetColor(Palette::TextPrimary());
         D2D1_RECT_F titleRc = D2D1::RectF(0, sz.height * 0.5f - 64.0f, sz.width, sz.height * 0.5f - 14.0f);
-        rt_->DrawTextW(title.c_str(), (UINT32)title.size(), tfTitle_.Get(), titleRc, brush_.Get());
+        canvas->DrawTextW(title.c_str(), (UINT32)title.size(), tfTitle_.Get(), titleRc, brush_.Get());
 
-        brush_->SetColor(Palette::TextMuted());
+        brush_->SetColor(D2D1::ColorF(0xe0d9d7));
         D2D1_RECT_F subRc = D2D1::RectF(0, sz.height * 0.5f - 8.0f, sz.width, sz.height * 0.5f + 22.0f);
-        rt_->DrawTextW(sub.c_str(), (UINT32)sub.size(), tfUi_.Get(), subRc, brush_.Get());
+        canvas->DrawTextW(sub.c_str(), (UINT32)sub.size(), tfUi_.Get(), subRc, brush_.Get());
 
         if (!note.empty()) {
+            brush_->SetColor(D2D1::ColorF(0xccc4c2));
             const float w = (std::min)(sz.width - 40.0f, 420.0f);
             D2D1_RECT_F noteRc = D2D1::RectF((sz.width - w) * 0.5f, sz.height * 0.5f + 80.0f, (sz.width + w) * 0.5f, sz.height * 0.5f + 124.0f);
-            rt_->DrawTextW(note.c_str(), (UINT32)note.size(), tfUi_.Get(), noteRc, brush_.Get());
+            canvas->DrawTextW(note.c_str(), (UINT32)note.size(), tfUi_.Get(), noteRc, brush_.Get());
         }
 
         for (const auto& b : buttons_) {
             const bool hov = b.enabled && Hovered({b.action}, b.rect);
             const bool bright = b.primary && b.enabled;
             if (bright) {
-                ViewerBar::Highlight(rt_.Get(),brush_.Get(),b.rect,accent_,1.f,hov,true);
+                ViewerBar::Highlight(canvas,brush_.Get(),b.rect,accent_,1.f,hov,true);
                 brush_->SetColor(D2D1::ColorF(accent_.accentText));
             } else {
                 brush_->SetColor(hov ? Palette::Active() : Palette::Hover());
-                rt_->FillRoundedRectangle(D2D1::RoundedRect(b.rect, 8.0f, 8.0f), brush_.Get());
+                canvas->FillRoundedRectangle(D2D1::RoundedRect(b.rect, 8.0f, 8.0f), brush_.Get());
                 brush_->SetColor(b.enabled ? Palette::TextPrimary() : Palette::TextMuted());
             }
-            rt_->DrawTextW(b.label.c_str(), (UINT32)b.label.size(), b.primary ? tfUiBold_.Get() : tfUi_.Get(), b.rect, brush_.Get());
+            canvas->DrawTextW(b.label.c_str(), (UINT32)b.label.size(), b.primary ? tfUiBold_.Get() : tfUi_.Get(), b.rect, brush_.Get());
         }
     }
 
@@ -3262,7 +3285,9 @@ private:
             case ToolAction::Fullscreen: ToggleFullscreen(); break;
             case ToolAction::Delete: DeleteCurrentToRecycleBin(); break;
             case ToolAction::OpenFile: OpenFileDialog(); break;
-            case ToolAction::SetupInstall: StartSetup(); break;
+            case ToolAction::SetupInstall:
+                Updates::Show(hwnd_,setup_==Setup::Update ? Updates::State::Upgrade : Updates::State::Install);
+                break;
             case ToolAction::SetupDefaults: pachiri_setup::OpenDefaultAppsSettings(hwnd_); break;
             case ToolAction::CropAspectFree: SetCropAspect(0.0f); break;
             case ToolAction::CropAspect1_1:  SetCropAspect(1.0f); break;
@@ -3317,6 +3342,33 @@ private:
             if (msg==WM_CANCELMODE || msg==WM_KILLFOCUS) updatePanel_.Cancel();
         }
         switch (msg) {
+        case Updates::ConfirmSetup:
+            if (updatePanel_.TakeSetupRequest()) StartSetup();
+            return 0;
+        case Updates::SetupProgress:
+            updatePanel_.Progress((pachiri_setup::InstallStep)wp);
+            return 0;
+        case Updates::AutoCheck:
+            updatePanel_.Automatic(hwnd_);
+            return 0;
+        case WM_TIMECHANGE:
+            Updates::Check(hwnd_,false);
+            break;
+        case WM_POWERBROADCAST:
+            if (wp==PBT_APMRESUMEAUTOMATIC) Updates::Check(hwnd_,false);
+            return TRUE;
+        case Updates::RestartViewer: {
+            std::error_code err;
+            Updates::Resume resume;
+            const auto path=VideoActive() ? video_->Path() : image_.path;
+            if (!path.empty()) resume.path=std::filesystem::absolute(path,err).wstring();
+            if (VideoActive()) {
+                resume.seconds=video_->Position();
+                resume.paused=video_->Paused();
+            }
+            updatePanel_.Restart(resume);
+            return 0;
+        }
         case Updates::ShowPanel:
             CancelButtonPress();
             if (!EnsureTextFormats() || !updatePanel_.Open(hwnd_,d2dFactory_.Get(),dwriteFactory_.Get(),
@@ -3463,6 +3515,7 @@ private:
             SetWindowPos(hwnd_, nullptr, prc->left, prc->top, prc->right - prc->left, prc->bottom - prc->top,
                 SWP_NOZORDER | SWP_NOACTIVATE);
             if (fitMode_) ResetViewFit();
+            SetWindowIcons();
             UpdateThumbDecodeSize();
             SetupThumbnailsForFolder(); // re-decode thumbnails at the new screen density
             if (VideoActive()) video_->SetDpi(dpi_);
@@ -3508,6 +3561,12 @@ private:
             return 0;
 
         case WM_TIMER: {
+            if (wp==Updates::DailyTimer) { updatePanel_.Automatic(hwnd_); return 0; }
+            if (wp==Updates::BackgroundTimer) {
+                updatePanel_.PollBackground(hwnd_,!cropMode_ && setup_!=Setup::Working && !GetCapture() &&
+                                              IsWindowEnabled(hwnd_) && !IsIconic(hwnd_));
+                return 0;
+            }
             if (wp == TIMER_ANIM_GIF && image_.isAnimated && !image_.frames.empty()) {
                 currentFrame_ = (currentFrame_ + 1) % image_.frames.size();
                 SetTimer(hwnd_, TIMER_ANIM_GIF, image_.frames[currentFrame_].delayMs, nullptr);
@@ -3898,6 +3957,7 @@ private:
         }
 
         case WM_CLOSE: {
+            if (setup_==Setup::Working && setupThread_.joinable()) return 0;
             RememberWindow();
             CloseVideo(); // mpv's window lives inside ours: shut it down before destroying the parent
             DestroyWindow(hwnd_);
@@ -3905,6 +3965,8 @@ private:
         }
 
         case WM_DESTROY:
+            KillTimer(hwnd_,Updates::DailyTimer);
+            KillTimer(hwnd_,Updates::BackgroundTimer);
             updatePanel_.Close();
             KillTimer(hwnd_, TIMER_ANIM_GIF);
             KillTimer(hwnd_, TIMER_HUD_FADE);
@@ -4056,6 +4118,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     std::wstring initialFile;
+    Updates::Resume resume;
     bool justInstalled = false; // only right after installing: this command line must not bring the message back later
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -4067,7 +4130,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 LocalFree(argv);
                 return exitCode;
             }
-            if (_wcsicmp(argv[1], L"--recien-instalado") == 0)
+            if (_wcsicmp(argv[1],L"--reanudar")==0) {
+                resume=Updates::TakeResume();
+                initialFile=resume.path;
+            } else if (_wcsicmp(argv[1], L"--recien-instalado") == 0)
                 justInstalled = argc > 2 && GetTickCount64() - _wcstoui64(argv[2], nullptr, 10) < 120000;
             else initialFile = argv[1];
         } else initialFile = argv[1];
@@ -4075,6 +4141,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (argv) LocalFree(argv);
 
     PachiriApp app;
-    if (!app.Init(hInst, initialFile, justInstalled)) return 1;
+    if (!app.Init(hInst, initialFile, justInstalled,resume.seconds,resume.paused)) return 1;
     return app.Run();
 }

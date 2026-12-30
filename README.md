@@ -10,10 +10,25 @@ Esta edición independiente parte de [Pachiri 1.0.1 de DustHandler](https://gith
 Conserva el código de reproducción y decodificación de Pachiri. Cambian la identidad de Windows, la
 pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/` corresponde a Pachiri.
 
-## Probar en Windows
+## Descargar para Windows
+
+**[Descargar Zenith View 1.0.0 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.0/ZenithView-1.0.0-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
+
+1. Extrae el ZIP completo en una carpeta donde puedas escribir.
+2. Abre **ZenithView.exe**. El visor funciona con todas sus herramientas desde esa carpeta.
+3. Si quieres tenerlo en Inicio y en «Abrir con», pulsa **Instalar Zenith View**. Verás
+   la ruta antes de confirmar. **Seguir probando** mantiene la copia portátil.
+
+La instalación es para tu cuenta, en `%LOCALAPPDATA%\ZenithView`. No cambia las aplicaciones
+predeterminadas. Ambas modalidades guardan los ajustes en tu perfil. El ejecutable no tiene
+certificado Authenticode. El canal de actualizaciones tiene su propia firma.
+
+## Primeros pasos
+
+![Inicio de Zenith View con el paisaje de montaña y las opciones Abrir archivo e Instalar](docs/inicio.png)
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.6.4** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+Las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
 Las fotos dejan libres los dos laterales. Para navegar, usa la barra inferior, las miniaturas o el teclado.
@@ -111,18 +126,22 @@ Suelta el ratón sobre el mismo elemento para activarlo. Para cancelar, suelta f
 o pulsa **Esc** mientras lo mantienes pulsado. Las barras de reproducción y volumen aplican un
 clic al soltar y responden en tiempo real al arrastrar.
 
-La instalación es opcional. **Instalar Zenith View** añade el programa al menú Inicio y a «Abrir con»
-de tu cuenta. Windows conserva la elección de las aplicaciones predeterminadas. La compilación local
-carece de certificado Authenticode. El canal de actualizaciones tiene su propia firma.
-
 ### Actualizaciones de Windows
 
 En **Más → Actualizaciones** puedes consultar la versión, buscar una nueva o desactivar
-la actualización automática. Al abrir el visor se consulta GitHub una vez cada 24 horas.
-Cuando hay una versión superior firmada, se descarga y se verifica. El cambio se aplica al
-cerrar la última ventana de esa copia, sin cambiar preferencias ni asociaciones. «Buscar
-actualizaciones» permite hacer la consulta en cualquier momento y pide confirmación si hay
-una versión nueva. La edición de prueba se mantiene separada.
+la actualización automática. Zenith consulta GitHub si han pasado 24 horas desde la última
+comprobación, tanto al abrirlo como si permanece abierto. Si está cerrado, la siguiente
+comprobación pendiente se hace al abrirlo. **Buscar actualizaciones** funciona en cualquier
+momento y pide confirmación para descargar. La edición de prueba se mantiene separada.
+
+Cuando una descarga automática o manual queda verificada, el panel ofrece dos opciones.
+
+- **Reiniciar ahora** actualiza solo Zenith y vuelve a abrir la foto o el vídeo en curso.
+  En vídeo recupera la posición y la pausa. Si hay más ventanas de esa copia, ciérralas primero.
+  El archivo se comunica entre procesos locales y se omite si ya no está disponible.
+- **Al cerrar** aplica la versión al cerrar la última ventana de esa copia y deja el visor cerrado.
+
+En ambos casos se conservan las preferencias y las asociaciones.
 
 La comprobación manual se muestra en un panel fijo dentro del visor, con el acento elegido.
 Usa **Intro** para pulsar el botón seleccionado y **Esc** para cerrar el panel. Si hay una
@@ -135,10 +154,8 @@ y los símbolos respeta la opción de efectos de animación de Windows.
 
 La versión estable la determina el manifiesto firmado de la rama **windows-updates**
 de K320X/ZenithView. Subir código o crear una etiqueta por sí solo no actualiza a nadie.
-En un repositorio público el asistente consulta GitHub por HTTPS. Durante el acceso
-privado se usa Git para Windows con una cuenta que ya tenga acceso y PrivateGit=1
-en la sección [Updates] de updates.ini, junto a settings.ini. El asistente no recibe
-contraseñas ni tokens. La consulta no incluye los nombres de las fotos o vídeos.
+El asistente consulta el canal público por HTTPS sin instalar Git ni iniciar sesión.
+La consulta no incluye los nombres de las fotos o vídeos.
 Si el motor multimedia coincide se descarga solo el paquete de la aplicación.
 También se puede abrir una compilación completa más reciente sin archivo y pulsar
 **Actualizar** para sustituir una instalación anterior.
@@ -275,14 +292,15 @@ Para validar el paquete compila tests/windows_update.cs junto con src/ZenithUpda
 con UpdateChecks como clase de entrada y las mismas referencias .NET de build.ps1.
 Pasa al verificador la carpeta de paquetes y un ZenithView.exe anterior. Verifica
 la firma, el rechazo de cambios y de versiones repetidas, y la recuperación ante un archivo
-bloqueado en una carpeta temporal. Publica el código correspondiente en main con su etiqueta
+bloqueado en una carpeta temporal. Publica el código correspondiente en main con una etiqueta
+propia como `zenith-v1.0.0` para evitar colisiones con las etiquetas de Pachiri
 y actualiza juntos stable.txt, app.zip, runtime.zip y .gitattributes en windows-updates.
 El manifiesto y los paquetes son los únicos archivos de actualización. Las claves privadas
 y los ajustes locales quedan fuera del repositorio.
 
 ## Incorporar nuevas versiones de Pachiri
 
-La rama de trabajo local es `zenith`. El remoto `upstream` apunta al repositorio de DustHandler.
+La rama de trabajo es `main`. El remoto `upstream` apunta al repositorio de DustHandler.
 Usa `git fetch upstream --tags` y compara la nueva etiqueta con `v1.0.1` antes de integrar cambios en
 una rama de prueba. Revisa en especial `src/app_id.h`, `src/version.h`, los recursos de Windows,
 el instalador y las dependencias. Compila las dos ediciones, repite las pruebas y verifica la navegación

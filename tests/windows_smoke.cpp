@@ -109,6 +109,9 @@ int wmain(int argc, wchar_t** argv) try {
     check(after.videoVolume == 37 && !fs::exists(home / "Pachiri"), "isolated settings roundtrip");
     std::cout << "OK: independent settings\n";
     check(FindResourceW(nullptr,MAKEINTRESOURCEW(200),RT_RCDATA)!=nullptr,"embedded updater");
+    check(Updates::Delay(100000,100000)==86400000 && Updates::Delay(100000,186399)==1000 &&
+          Updates::Delay(100000,186400)==0 && Updates::Delay(100000,90000)==0 &&
+          Updates::Delay(0,200000)==0,"daily deadline, remaining time and clock change");
     check(Updates::Enabled() && Updates::ClaimCheck(100000,false) && !Updates::ClaimCheck(186399,false) &&
           Updates::ClaimCheck(186400,false),"one automatic check per 24 hours");
     check(Updates::Write(L"Automatic",L"0") && !Updates::Enabled() && !Updates::ClaimCheck(300000,false) &&
