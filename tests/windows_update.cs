@@ -33,13 +33,15 @@ internal static class UpdateChecks {
         }
         var original=File.ReadAllText(Path.Combine(package,"stable.txt"));
         var info=ZenithUpdate.Verify(original);
-        const string rootUrl="https://raw.githubusercontent.com/K320X/ZenithView/windows-updates/";
-        Check(ZenithUpdate.DownloadUrl("stable.txt",null)==rootUrl+"stable.txt");
-        Check(ZenithUpdate.DownloadUrl("app.zip",info[2])==rootUrl+"app.zip?sha256="+info[2]);
-        Check(ZenithUpdate.DownloadUrl("runtime.zip",info[3])==rootUrl+"runtime.zip?sha256="+info[3]);
+        const string rootUrl="https://raw.githubusercontent.com/K320X/ZenithView/";
+        string versionUrl=rootUrl+"windows-x64-"+info[1]+"/";
+        Check(ZenithUpdate.DownloadUrl("stable.txt",null)==rootUrl+"windows-updates/stable.txt");
+        Check(ZenithUpdate.DownloadUrl("app.zip",info[1])==versionUrl+"app.zip");
+        Check(ZenithUpdate.DownloadUrl("runtime.zip",info[1])==versionUrl+"runtime.zip");
         Refuse(()=>ZenithUpdate.DownloadUrl("app.zip",null));
-        Refuse(()=>ZenithUpdate.DownloadUrl("app.zip",info[2]+"&other=1"));
-        Refuse(()=>ZenithUpdate.DownloadUrl("other.zip",info[2]));
+        Refuse(()=>ZenithUpdate.DownloadUrl("app.zip",info[1]+"/../main"));
+        Refuse(()=>ZenithUpdate.DownloadUrl("runtime.zip",info[1]+"?test"));
+        Refuse(()=>ZenithUpdate.DownloadUrl("other.zip",info[1]));
         Refuse(()=>ZenithUpdate.Verify(original.Replace(info[1],"99.0.0")));
         var target=Path.Combine(root,"portable");
         var stage=Path.Combine(target,".stage");

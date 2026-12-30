@@ -1,4 +1,4 @@
-Zenith View 1.0.2 para Windows x64
+Zenith View 1.0.3 para Windows x64
 https://github.com/K320X/ZenithView
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1

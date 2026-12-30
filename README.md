@@ -12,7 +12,7 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 
 ## Descargar para Windows
 
-**[Descargar Zenith View 1.0.2 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.2/ZenithView-1.0.2-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
+**[Descargar Zenith View 1.0.3 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.3/ZenithView-1.0.3-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
 
 1. Extrae el ZIP completo en una carpeta donde puedas escribir.
 2. Abre **ZenithView.exe**. El visor funciona con todas sus herramientas desde esa carpeta.
@@ -160,8 +160,8 @@ La versión estable la determina el manifiesto firmado de la rama **windows-upda
 de K320X/ZenithView. Subir código o crear una etiqueta por sí solo no actualiza a nadie.
 El asistente consulta el canal público por HTTPS sin instalar Git ni iniciar sesión.
 La consulta no incluye los nombres de las fotos o vídeos.
-Cada descarga usa la huella SHA-256 del manifiesto firmado para distinguir versiones en
-la caché de GitHub. El visor vuelve a comprobar la huella antes de extraer el paquete.
+Cada versión tiene una ruta de descarga propia. El visor usa la versión que indica el
+manifiesto firmado y comprueba la huella SHA-256 antes de extraer cada paquete.
 Si el motor multimedia coincide se descarga solo el paquete de la aplicación.
 También se puede abrir una compilación completa más reciente sin archivo y pulsar
 **Actualizar** para sustituir una instalación anterior.
@@ -299,8 +299,15 @@ con UpdateChecks como clase de entrada y las mismas referencias .NET de build.ps
 Pasa al verificador la carpeta de paquetes y un ZenithView.exe anterior. Verifica
 la firma, el rechazo de cambios y de versiones repetidas, y la recuperación ante un archivo
 bloqueado en una carpeta temporal. Publica el código correspondiente en main con una etiqueta
-propia como `zenith-v1.0.0` para evitar colisiones con las etiquetas de Pachiri
-y actualiza juntos stable.txt, app.zip, runtime.zip y .gitattributes en windows-updates.
+propia como `zenith-v1.0.3` para evitar colisiones con las etiquetas de Pachiri.
+
+Prepara un único commit en windows-updates con stable.txt, app.zip, runtime.zip
+y .gitattributes. Publica primero la etiqueta de ese commit con el nombre
+`windows-x64-1.0.3` para la versión 1.0.3, sustituyendo el número en cada entrega.
+Comprueba que ambos ZIP de esa etiqueta se pueden descargar y coinciden con las huellas
+firmadas. Después avanza la rama windows-updates hasta el mismo commit. Conserva las etiquetas
+anteriores para las descargas pendientes. Nunca reutilices un número de versión.
+
 El manifiesto y los paquetes son los únicos archivos de actualización. Las claves privadas
 y los ajustes locales quedan fuera del repositorio.
 
