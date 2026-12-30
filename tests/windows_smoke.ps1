@@ -23,6 +23,7 @@ try {
     $exe = Join-Path $scratch 'test.exe'
     $jpg = Join-Path $scratch '01 sample.jpg'
     $mp4 = Join-Path $scratch '02 sample.mp4'
+    $mobile = Join-Path $scratch '03 mobile.mp4'
     Copy-Item -LiteralPath (Join-Path $build 'libmpv-2.dll') -Destination $scratch
     Copy-Item -LiteralPath (Join-Path $build 'vulkan') -Destination $scratch -Recurse
     # Use the release manifest for layered child windows and the same per-monitor DPI handling.
@@ -39,8 +40,13 @@ try {
     if ($LASTEXITCODE) { throw 'Failed to generate JPEG' }
     & $ffmpeg @source -c:v libx264 -pix_fmt yuv420p -t 1 $mp4
     if ($LASTEXITCODE) { throw 'Failed to generate MP4' }
-    & $exe $homeDir $jpg $mp4
+    & $ffmpeg -nostdin -v error -display_rotation 90 -i $mp4 -c copy -movflags use_metadata_tags -metadata 'com.apple.quicktime.model=Zenith Test Camera' $mobile
+    if ($LASTEXITCODE) { throw 'Failed to generate rotated MP4' }
+    $hashes = (Get-FileHash -LiteralPath $jpg,$mp4,$mobile).Hash
+    & $exe $homeDir $jpg $mp4 $mobile
     if ($LASTEXITCODE) { throw "Windows checks failed ($LASTEXITCODE)" }
+    if (Compare-Object $hashes (Get-FileHash -LiteralPath $jpg,$mp4,$mobile).Hash) { throw 'Source media changed' }
+    Write-Host 'OK: source files intact'
 } finally {
     $dir = Get-Item -LiteralPath $scratch -Force -ErrorAction SilentlyContinue
     if ($dir -and $dir.FullName -eq $scratch -and $dir.Parent.FullName -eq $work -and

@@ -35,6 +35,29 @@ inline D2D1_COLOR_F Accent() { return D2D1::ColorF(0x9cdafa); }
 inline D2D1_COLOR_F Active() { return D2D1::ColorF(0x394650); }
 inline D2D1_COLOR_F Hover() { return D2D1::ColorF(0x42454a); }
 
+// The caption hit area is the same width as Minimize. Only the smaller
+// rounded square is highlighted, leaving the three dots visually centered.
+inline void More(ID2D1RenderTarget* t, ID2D1SolidColorBrush* b, IDWriteTextFormat* font,
+                 D2D1_RECT_F r, float alpha, bool hover, bool tooltip) {
+    const float x=(r.left+r.right)/2, y=(r.top+r.bottom)/2;
+    auto color=[&](D2D1_COLOR_F c) { c.a*=alpha; b->SetColor(c); };
+    if (hover) {
+        color(Hover());
+        t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x-16,y-15,x+16,y+15),5,5),b);
+    }
+    color(hover ? Palette::PrimaryHover() : Palette::IconNormal());
+    for (float dx : {-4.75f,0.f,4.75f})
+        t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x+dx,y),1.45f,1.45f),b);
+    if (!hover || !tooltip || !font || alpha<.7f) return;
+    const auto tip=D2D1::RectF(x-23,r.bottom+6,x+23,r.bottom+34);
+    color(Palette::SurfaceSolid());
+    t->FillRoundedRectangle(D2D1::RoundedRect(tip,5,5),b);
+    color(Palette::Border());
+    t->DrawRoundedRectangle(D2D1::RoundedRect(tip,5,5),b);
+    color(Palette::TextPrimary());
+    t->DrawTextW(L"Más",3,font,tip,b);
+}
+
 // Coordinates in the 596 DIP design. Navigation and file actions stay in
 // the same slots when switching formats. Only the middle row is format-specific.
 struct Layout {

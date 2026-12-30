@@ -13,9 +13,18 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.2.1** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+En **0.3.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
+Las fotos dejan libres los dos laterales. Para navegar, usa la barra inferior, las miniaturas o el teclado.
+
+Haz **clic derecho** sobre una foto o un vídeo, o pulsa **Más (···)** a la izquierda de minimizar.
+Ambos abren el mismo menú. **Copiar** (Ctrl+C) copia
+la imagen a resolución completa con el giro y el espejo aplicados. En vídeo copia el archivo
+original para pegarlo en una carpeta o adjuntarlo. **Información** (I) muestra el panel lateral.
+Su botón **Copiar** copia los datos como texto. Las fotos muestran los datos EXIF disponibles.
+En vídeo se muestran dimensiones, duración, códecs, frecuencia y datos de grabación cuando existen.
+Los giros y el espejo de vídeo solo afectan a la reproducción actual y se reinician al pasar a otro archivo.
 
 Pulsa **B** o el botón de miniaturas para abrir o cerrar la tira. Se desliza durante 180 ms en
 ambos sentidos y frena al final. Al invertir la dirección parte de su posición actual.
@@ -24,7 +33,8 @@ al pie de la ventana. La bajada dura 180 ms. Al mover el ratón o pausar, la lí
 abajo en 50 ms. Después, la línea y los botones aparecen juntos en su posición final con un
 fundido de 100 ms, sin desplazarse hacia arriba.
 La imagen del vídeo conserva su tamaño durante el movimiento de los controles.
-Al silenciar se conserva el nivel de volumen en gris. El selector y el teclado ofrecen
+Al silenciar, el altavoz se pone rojo. La barra y el indicador conservan el nivel en gris oscuro.
+El selector y el teclado ofrecen
 0,5×, 1×, 1,25×, 1,5× y 2×.
 
 Suelta el ratón sobre el mismo elemento para activarlo. Para cancelar, suelta fuera
@@ -71,13 +81,16 @@ puedes quitarlo en **Aplicaciones instaladas**. La desinstalación también reti
 | ← → | Anterior / siguiente | Espacio | Reproducir / pausa |
 | Re Pág / Av Pág | Anterior / siguiente | ← → | −5 s / +5 s (Ctrl: 30 s, Mayús: 1 s) |
 | Inicio / Fin | Primera / última | ↑ ↓ | Volumen |
-| R / L / H | Girar / voltear | M | Silenciar |
+| L / R / H | Girar / voltear | L / R / H | Girar / voltear |
+| I | Información | I | Información |
 | C | Recortar | S / A | Cambiar subtítulos / audio |
-| Ctrl+C | Copiar imagen | , . | Fotograma anterior / siguiente |
+| Ctrl+C | Copiar imagen | Ctrl+C | Copiar archivo de vídeo |
+| T | Fondo de transparencia | M | Silenciar |
+| | | , . | Fotograma anterior / siguiente |
 | Ctrl+S | Guardar cambios | Mayús + , . | Más lenta / más rápida |
-| T / I | Fondo / información | Re Pág / Av Pág | Archivo anterior / siguiente |
+| | | Re Pág / Av Pág | Archivo anterior / siguiente |
 | Clic | Mostrar / ocultar barra | Clic / doble clic | Pausa / pantalla completa |
-| | | Clic derecho | Menú |
+| Clic derecho | Menú | Clic derecho | Menú |
 
 En los dos modos: **rueda** o **+ −** zoom (en vídeos, la rueda sobre la barra cambia el volumen),
 **arrastrar** para moverte con zoom, **0** ajustar a la ventana, **1** tamaño real, **B** miniaturas,
@@ -106,7 +119,8 @@ $llvm = Join-Path $work 'llvm-mingw-20261215-ucrt-x86_64'
 .\build.ps1 -LlvmMingw $llvm -WorkDir $work -Prueba
 ```
 
-La prueba requiere FFmpeg con libx264. Genera un JPEG y un MP4, verifica la identidad del ejecutable,
+La prueba requiere FFmpeg con libx264. Genera un JPEG y dos MP4, uno con orientación de móvil.
+Verifica la identidad del ejecutable,
 el guardado de preferencias, la decodificación WIC y la reproducción hasta el final en mpv.
 En ventanas ocultas comprueba los botones de ventana, bienvenida, foto, vídeo, recorte, información
 y miniaturas al 100, 125, 150 y 200 % de escala. Verifica qué orden se enviaría al soltar, sin abrir
@@ -117,6 +131,11 @@ el centrado común de la barra, la desaceleración de las miniaturas, la inversi
 la ocultación con el puntero quieto y la posición de la línea en las capas de Direct2D.
 Se comprueba que la línea y la barra recuperen la misma opacidad en cada fotograma de prueba
 con y sin miniaturas, incluso al interrumpir la bajada.
+Se compara el menú de **Más** con el del clic derecho y se comprueba que al pasar el ratón solo
+aparezca la etiqueta. Se prueban los laterales sin botones, la información de cámara, los giros,
+el espejo y el reinicio de la orientación al navegar. La prueba inspecciona el mapa de bits,
+el texto y la lista de archivos en memoria sin escribir en el portapapeles de Windows.
+Al terminar compara las huellas de los archivos de prueba con las originales.
 Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.
 La prueba de registro deja fuera los accesos del menú Inicio y la elección del visor predeterminado.
 

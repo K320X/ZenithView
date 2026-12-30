@@ -14,6 +14,7 @@
 #include <wincodec.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <commctrl.h>
@@ -149,19 +150,18 @@ struct InfoSecLayout {
     std::wstring title;
     std::vector<InfoRowLayout> rows;
 };
-constexpr float INFO_VAL_W = 368.0f - 14.0f * 2.0f - 132.0f - 14.0f;
 constexpr float SCRIM_HEIGHT = 54.0f;
 
 enum class ToolAction {
     None,
+    WinMore,
     WinMinimize,
     WinMaximize,
     WinClose,
     InfoClose,
     InfoCopy,
+    CopyImage,
     Thumbnail,
-    SidePrev,
-    SideNext,
     Prev,
     Next,
     ZoomOut,
@@ -1053,6 +1053,23 @@ private:
             PostMessageW(hwnd_, WM_APP_VIDEO_RECYCLE, 0, 0);
         };
         h.thumbnailPressed = [this]() { return buttonPress_.Active(); };
+        h.copyVideo = [this]() { CopyVideoToClipboard(); };
+        h.toggleInfo = [this]() { ToggleInfo(); };
+        h.showInfo = [this]() { return settings_.showInfo; };
+        h.paintInfo = [this](ID2D1RenderTarget* canvas, ID2D1SolidColorBrush* ink, bool refresh) {
+            if (refresh) {
+                const float scroll=infoScrollY_;
+                RefreshDetailsIfVisible();
+                infoScrollY_=scroll;
+            }
+            DrawInfoOverlay(canvas,ink);
+        };
+        h.hoverInfo = [this](POINT pt) {
+            const int old=ComputeHoverKey();
+            mouseX_=pt.x*96.f/dpi_;
+            mouseY_=pt.y*96.f/dpi_;
+            return old!=ComputeHoverKey();
+        };
         return h;
     }
 
@@ -1079,7 +1096,8 @@ private:
         float dx = pt.x * 96.0f / dpi_;
         float dy = pt.y * 96.0f / dpi_;
         float clientW = w * 96.0f / dpi_;
-        if (dy < TOPBAR_HEIGHT && dx < clientW - WINBTN_W * 3.0f) return HTCAPTION;
+        if (dy < TOPBAR_HEIGHT && dx < clientW - WINBTN_W * (videoOverlay || VideoActive() || HasPhotoMenu() ? 4.f : 3.f))
+            return HTCAPTION;
         // Keep native Windows 11 Snap Layouts on hover.
         if (!videoOverlay && !fullscreen_ && dy >= 0 && dy < WINBTN_H &&
             dx >= clientW - WINBTN_W * 2.0f && dx < clientW - WINBTN_W) return HTMAXBUTTON;
@@ -1091,6 +1109,8 @@ private:
         image_.path = filePath;
         frameBitmaps_.clear();
         infoSections_.clear();
+        infoPanelRect_ = {};
+        infoScrollY_ = 0;
         if (!video_) video_ = std::make_unique<pachiri_video::VideoMode>(MakeVideoHost());
         // Strip under the video: hidden if the video was opened directly, as in the photos if you come from a
         // photo, unchanged from one video to the next
@@ -1115,9 +1135,15 @@ private:
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
+    float InfoPanelWidth() const {
+        return std::clamp(GetClientDips().width-32.f,224.f,368.f);
+    }
+
     void BuildInfoLayouts() {
         infoLayouts_.clear();
         if (!EnsureTextFormats()) return;
+        infoLayoutWidth_=InfoPanelWidth();
+        const float valueWidth=infoLayoutWidth_-14.f*2-132.f-14.f;
         float contentH = 8.0f;
         for (size_t s = 0; s < infoSections_.size(); ++s) {
             InfoSecLayout ms;
@@ -1128,7 +1154,7 @@ private:
                 InfoRowLayout mr;
                 mr.label = r.label;
                 if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
-                    r.value.c_str(), (UINT32)r.value.size(), tfSmallLeft_.Get(), INFO_VAL_W, 200.0f, &mr.valLayout))) {
+                    r.value.c_str(), (UINT32)r.value.size(), tfSmallLeft_.Get(), valueWidth, 200.0f, &mr.valLayout))) {
                     DWRITE_TEXT_METRICS tm{};
                     mr.valLayout->GetMetrics(&tm);
                     mr.height = (std::max)(18.0f, std::ceil(tm.height) + 4.0f);
@@ -1143,8 +1169,15 @@ private:
 
     void RefreshDetailsIfVisible() {
         infoScrollY_ = 0.0f;
-        if (!settings_.showInfo || image_.path.empty() || image_.frames.empty()) {
+        if (!settings_.showInfo || image_.path.empty() || (!VideoActive() && image_.frames.empty())) {
             infoSections_.clear();
+            infoLayouts_.clear();
+            infoPanelRect_={};
+            return;
+        }
+        if (VideoActive()) {
+            infoSections_=video_->Details();
+            BuildInfoLayouts();
             return;
         }
         float iw = 0, ih = 0;
@@ -1154,23 +1187,83 @@ private:
         BuildInfoLayouts();
     }
 
+#ifdef ZENITH_SMOKE_TESTS
+    // Inspect the exact payloads in the test process without touching Windows' clipboard.
+    std::function<bool(UINT,HGLOBAL)> testClipboard_;
+#endif
+    // Each movable block is either transferred to Windows or freed here.
+    bool PublishClipboard(std::initializer_list<std::pair<UINT,HGLOBAL>> formats) {
+        bool copied=false;
+#ifdef ZENITH_SMOKE_TESTS
+        if (testClipboard_) {
+            for (auto [format,block] : formats) if (block) {
+                if (format && testClipboard_(format,block)) copied=true;
+                GlobalFree(block);
+            }
+            return copied;
+        }
+#endif
+        const bool open=OpenClipboard(hwnd_)!=FALSE;
+        bool ready=open && EmptyClipboard();
+        for (auto [format,block] : formats) if (block) {
+            if (ready && format && SetClipboardData(format,block)) copied=true;
+            else {
+                if (format==CF_HDROP) ready=false; // Never publish the drop effect alone.
+                GlobalFree(block);
+            }
+        }
+        if (open) CloseClipboard();
+        if (!copied) ShowToast(L"No se pudo copiar al portapapeles. Inténtalo de nuevo");
+        return copied;
+    }
+
     void CopyDetailsToClipboard() {
         if (infoSections_.empty()) return;
         std::wstring text = SerializeDetailsToText(infoSections_);
         size_t bytes = (text.size() + 1) * sizeof(wchar_t);
         HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if (!hMem) return;
-        void* ptr = GlobalLock(hMem);
+        void* ptr = hMem ? GlobalLock(hMem) : nullptr;
+        if (!ptr) {
+            if (hMem) GlobalFree(hMem);
+            ShowToast(L"No se pudo copiar la información");
+            return;
+        }
         memcpy(ptr, text.c_str(), bytes);
         GlobalUnlock(hMem);
-        if (OpenClipboard(hwnd_)) {
-            EmptyClipboard();
-            SetClipboardData(CF_UNICODETEXT, hMem);
-            CloseClipboard();
-            ShowToast(L"Detalles copiados al portapapeles");
-        } else {
-            GlobalFree(hMem);
+        if (PublishClipboard({{CF_UNICODETEXT,hMem}})) ShowToast(L"Información copiada al portapapeles");
+    }
+
+    void CopyVideoToClipboard() {
+        if (!VideoActive() || video_->Path().empty()) return;
+        std::error_code error;
+        const auto path=std::filesystem::absolute(video_->Path(),error);
+        if (error || !std::filesystem::is_regular_file(path,error)) {
+            ShowToast(L"El archivo de vídeo no está disponible");
+            return;
         }
+        // Explorer's file list contains one absolute UTF-16 path and two NULs.
+        // A copy references the source file, regardless of its size or playback transforms.
+        const size_t bytes=(path.native().size()+1)*sizeof(wchar_t);
+        HGLOBAL data=GlobalAlloc(GHND,sizeof(DROPFILES)+bytes+sizeof(wchar_t));
+        auto* drop=data ? static_cast<DROPFILES*>(GlobalLock(data)) : nullptr;
+        if (!drop) {
+            if (data) GlobalFree(data);
+            ShowToast(L"No se pudo copiar el vídeo");
+            return;
+        }
+        drop->pFiles=sizeof(DROPFILES);
+        drop->fWide=TRUE;
+        memcpy(drop+1,path.c_str(),bytes);
+        GlobalUnlock(data);
+        HGLOBAL effect=GlobalAlloc(GHND,sizeof(DWORD));
+        if (effect) {
+            if (auto* value=static_cast<DWORD*>(GlobalLock(effect))) {
+                *value=DROPEFFECT_COPY;
+                GlobalUnlock(effect);
+            } else { GlobalFree(effect); effect=nullptr; }
+        }
+        if (PublishClipboard({{CF_HDROP,data},{RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT),effect}}))
+            ShowToast(L"Archivo de vídeo copiado al portapapeles");
     }
 
     std::wstring BuildTopHeaderText() const {
@@ -1275,7 +1368,7 @@ private:
     void RotateBy(int deltaSteps) {
         if (image_.frames.empty()) return;
         if (cropMode_) ExitCropMode();
-        rotationSteps_ = ((rotationSteps_ + deltaSteps) % 4 + 4) % 4;
+        rotationSteps_ = ((rotationSteps_ + (flipH_ ? -deltaSteps : deltaSteps)) % 4 + 4) % 4;
         ResetViewFit();
         RefreshDetailsIfVisible();
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1506,6 +1599,7 @@ private:
         settings_.showInfo = !settings_.showInfo;
         settings_.Save();
         RefreshDetailsIfVisible();
+        if (VideoActive()) video_->DrawInfo();
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
@@ -1532,6 +1626,42 @@ private:
         if (fitMode_) ResetViewFit();
         if (VideoActive()) video_->Layout();
         InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
+    bool HasPhotoMenu() const { return !cropMode_ && !image_.frames.empty(); }
+
+    HMENU BuildPhotoMenu() const {
+        HMENU menu=CreatePopupMenu();
+        if (!menu) return nullptr;
+        MediaMenu::Append(menu,settings_.showInfo,flipH_);
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(menu,MF_STRING,1,L"Mostrar en el Explorador\tCtrl+E");
+        return menu;
+    }
+
+    void PhotoCommand(UINT id) {
+        switch (id) {
+            case MediaMenu::Copy: ExecuteAction(ToolAction::CopyImage); break;
+            case MediaMenu::Info: ExecuteAction(ToolAction::InfoToggle); break;
+            case MediaMenu::Left: ExecuteAction(ToolAction::RotateLeft); break;
+            case MediaMenu::Right: ExecuteAction(ToolAction::RotateRight); break;
+            case MediaMenu::Mirror: ExecuteAction(ToolAction::FlipH); break;
+            case 1: RevealInExplorer(); break;
+        }
+    }
+
+    void ShowPhotoMenu(POINT pt, bool fromButton = false) {
+        if (!HasPhotoMenu() || photoMenuOpen_) return;
+        HMENU menu=BuildPhotoMenu();
+        if (!menu) return;
+        photoMenuOpen_=true;
+        InvalidateRect(hwnd_,nullptr,FALSE);
+        const auto cmd=MediaMenu::Track(menu,pt,hwnd_,fromButton);
+        photoMenuOpen_=false;
+        DestroyMenu(menu);
+        photoMenuDismissed_=GetTickCount();
+        InvalidateRect(hwnd_,nullptr,FALSE);
+        PhotoCommand(cmd);
     }
 
     void CopyImageToClipboard() {
@@ -1644,21 +1774,8 @@ private:
         }
         GlobalUnlock(hDib);
 
-        if (!OpenClipboard(hwnd_)) {
-            GlobalFree(hDib);
-            if (hPng) GlobalFree(hPng);
-            ShowToast(L"El portapapeles está ocupado, prueba otra vez");
-            return;
-        }
-        EmptyClipboard();
-        if (hPng) {
-            UINT cfPng = RegisterClipboardFormatW(L"PNG");
-            if (!cfPng || !SetClipboardData(cfPng, hPng)) GlobalFree(hPng);
-        }
-        bool okDib = SetClipboardData(CF_DIB, hDib) != nullptr;
-        if (!okDib) GlobalFree(hDib);
-        CloseClipboard();
-        ShowToast(okDib ? L"Imagen copiada al portapapeles" : L"No se pudo copiar la imagen");
+        if (PublishClipboard({{RegisterClipboardFormatW(L"PNG"),hPng},{CF_DIB,hDib}}))
+            ShowToast(L"Imagen copiada al portapapeles");
     }
 
     void DeleteCurrentToRecycleBin() {
@@ -1758,7 +1875,7 @@ private:
 
     bool IsNearWindowButtons(D2D1_SIZE_F sz) const {
         if (!mouseInsideWindow_) return false;
-        float zoneLeft = sz.width - (WINBTN_W * 3.0f + 36.0f);
+        float zoneLeft = sz.width - (WINBTN_W * (HasPhotoMenu() ? 4.f : 3.f) + 36.0f);
         float zoneBottom = WINBTN_H + 28.0f;
         return mouseX_ >= zoneLeft && mouseX_ <= sz.width && mouseY_ >= 0.0f && mouseY_ <= zoneBottom;
     }
@@ -1793,13 +1910,6 @@ private:
             if (InButton(buttons_[i].rect, x, y)) return 300 + (int)i;
         size_t t = 0;
         if (HitTestThumbStrip(x, y, t)) return 100000 + (int)t;
-        if (!cropMode_ && folderFiles_.size() > 1) {
-            D2D1_SIZE_F sz = GetClientDips();
-            if (InButton(ChevronRect(true), x, y)) return 401;
-            if (InButton(ChevronRect(false), x, y)) return 402;
-            if (x >= 0.0f && x < 110.0f) return 403;
-            if (x > sz.width - 110.0f) return 404;
-        }
         return 0;
     }
 
@@ -1856,15 +1966,8 @@ private:
     }
 
     // ---- Layout UI Buttons ----
-    D2D1_RECT_F ChevronRect(bool left) const {
-        const auto vp = GetViewportRect();
-        const float cx = left ? 32.0f : GetClientDips().width - 32.0f;
-        const float cy = (vp.top + vp.bottom) * 0.5f;
-        return D2D1::RectF(cx - 20.0f, cy - 28.0f, cx + 20.0f, cy + 28.0f);
-    }
-
     bool OverInfoPanel(float x, float y) const {
-        return settings_.showInfo && !cropMode_ && !image_.frames.empty() && InButton(infoPanelRect_, x, y);
+        return settings_.showInfo && !cropMode_ && (VideoActive() || !image_.frames.empty()) && InButton(infoPanelRect_, x, y);
     }
 
     // Both ends of the gesture use the live layout, including scrolling and disabled states.
@@ -1891,10 +1994,6 @@ private:
         }
         size_t index = 0;
         if (HitTestThumbStrip(x, y, index)) return {ToolAction::Thumbnail, index};
-        if (!VideoActive() && !cropMode_ && hudAlpha_ > 0.25f && folderFiles_.size() > 1) {
-            if (InButton(ChevronRect(true), x, y)) return {ToolAction::SidePrev};
-            if (InButton(ChevronRect(false), x, y)) return {ToolAction::SideNext};
-        }
         return {};
     }
 
@@ -1915,6 +2014,8 @@ private:
     void BuildWindowButtons(D2D1_SIZE_F sz) {
         winButtons_.clear();
         float x = sz.width - WINBTN_W * 3.0f;
+        if (HasPhotoMenu())
+            winButtons_.push_back({ToolAction::WinMore,D2D1::RectF(x-WINBTN_W,0,x,WINBTN_H),L"",L"Más"});
         winButtons_.push_back({ ToolAction::WinMinimize, D2D1::RectF(x, 0, x + WINBTN_W, WINBTN_H), L"", L"Minimizar", false, false, false, true, false });
         x += WINBTN_W;
         winButtons_.push_back({ ToolAction::WinMaximize, D2D1::RectF(x, 0, x + WINBTN_W, WINBTN_H), L"", IsZoomed(hwnd_) ? L"Restaurar" : L"Maximizar", false, false, false, true, false });
@@ -2193,7 +2294,6 @@ private:
         if (image_.frames.empty() && loadFailed_) {
             DrawErrorState(sz);
             if (GetViewportBottomMargin() > 0) DrawThumbnailStrip(sz, GetViewportBottomMargin());
-            DrawSideChevrons(sz);
             DrawTopOverlay(sz, 1.0f, 1.0f);
             DrawToolbar();
         } else if (image_.frames.empty() || frameBitmaps_.empty()) {
@@ -2205,9 +2305,8 @@ private:
                 DrawCropOverlay();
                 DrawTopOverlay(sz, 1.0f, 1.0f);
             } else {
-                if (settings_.showInfo) DrawInfoOverlay();
+                if (settings_.showInfo) DrawInfoOverlay(rt_.Get(),brush_.Get());
                 if (GetViewportBottomMargin() > 0) DrawThumbnailStrip(sz, GetViewportBottomMargin());
-                DrawSideChevrons(sz);
                 DrawTopOverlay(sz, hudAlpha_, winBtnsAlpha_);
             }
             DrawToolbar();
@@ -2282,14 +2381,14 @@ private:
 
             // Left: filename & compact metadata
             std::wstring header = BuildTopHeaderText();
-            float rightReserve = WINBTN_W * 3.0f + 16.0f;
+            float rightReserve = WINBTN_W * winButtons_.size() + 16.0f;
             D2D1_RECT_F titleRc = D2D1::RectF(16.0f, 0.0f, (std::max)(16.0f, sz.width - rightReserve), TOPBAR_HEIGHT);
             D2D1_COLOR_F tc = Palette::TextPrimary(); tc.a *= hudA;
             brush_->SetColor(tc);
             rt_->DrawTextW(header.c_str(), (UINT32)header.size(), tfTopTitle_.Get(), titleRc, brush_.Get());
         }
 
-        // Right: Minimize, Maximize/Restore, Close overlaid buttons (visible with HUD OR when cursor approaches top-right!)
+        // The extra menu shares the hover area with the existing caption buttons.
         float btnA = (std::max)(hudA, winBtnsA);
         if (btnA < 0.02f) return;
 
@@ -2308,6 +2407,11 @@ private:
 
         for (const auto& b : winButtons_) {
             bool hov = Hovered({b.action}, b.rect);
+            if (b.action == ToolAction::WinMore) {
+                ViewerBar::More(rt_.Get(),brush_.Get(),tfUi_.Get(),b.rect,btnA,hov,
+                                !photoMenuOpen_ && !buttonPress_.Active());
+                continue;
+            }
             if (hov) {
                 D2D1_COLOR_F fill = b.danger ? Palette::CloseHover() : Palette::Hover();
                 fill.a *= btnA;
@@ -2499,33 +2603,6 @@ private:
         }
     }
 
-    void DrawSideChevrons(D2D1_SIZE_F sz) {
-        if (folderFiles_.size() <= 1 || hudAlpha_ < 0.02f) return;
-
-        auto drawChevron = [&](bool isLeft) {
-            D2D1_RECT_F rc = ChevronRect(isLeft);
-            bool hov = Hovered({isLeft ? ToolAction::SidePrev : ToolAction::SideNext}, rc);
-            bool nearEdge = isLeft ? (mouseX_ < 110.0f) : (mouseX_ > sz.width - 110.0f);
-            float a = hudAlpha_ * (hov ? 1.0f : (nearEdge ? 0.85f : 0.35f));
-            if (a < 0.02f) return;
-
-            D2D1_COLOR_F bg = hov ? Palette::Hover() : Palette::Surface();
-            bg.a *= a;
-            brush_->SetColor(bg);
-            rt_->FillRoundedRectangle(D2D1::RoundedRect(rc, 10.0f, 10.0f), brush_.Get());
-
-            D2D1_COLOR_F bd = Palette::Border(); bd.a *= a;
-            brush_->SetColor(bd);
-            rt_->DrawRoundedRectangle(D2D1::RoundedRect(rc, 10.0f, 10.0f), brush_.Get(), 1.0f);
-
-            D2D1_COLOR_F ic = Palette::IconNormal(); ic.a *= a;
-            DrawVectorIcon(isLeft ? ToolAction::Prev : ToolAction::Next, rc, ic);
-        };
-
-        drawChevron(true);
-        drawChevron(false);
-    }
-
     void DrawToolbar() {
         float a = cropMode_ ? 1.0f : hudAlpha_;
         if (a < 0.02f || !EnsureTextFormats()) return;
@@ -2671,25 +2748,24 @@ private:
         rt_->PopAxisAlignedClip();
     }
 
-    void DrawInfoOverlay() {
+    void DrawInfoOverlay(ID2D1RenderTarget* canvas, ID2D1SolidColorBrush* ink) {
         if (image_.path.empty() || !EnsureTextFormats()) return;
         if (infoSections_.empty()) RefreshDetailsIfVisible();
 
-        D2D1_SIZE_F sz = rt_->GetSize();
-        const float panelW = 368.0f;
+        D2D1_SIZE_F sz = GetClientDips();
+        const float panelW = InfoPanelWidth();
+        if (infoLayoutWidth_ != panelW) BuildInfoLayouts();
         const float padX = 14.0f;
         const float headerH = 38.0f;
         const float labelW = 132.0f;
-        const float valW = panelW - padX * 2.0f - labelW - 14.0f; // Extra room for thin scrollbar
-
-        // Layouts are cached per image in BuildInfoLayouts() (no DirectWrite measuring per frame)
-        (void)valW;
         const auto& measured = infoLayouts_;
         float contentH = infoContentH_;
 
-        float topY = TOPBAR_HEIGHT + 12.0f;
-        float bottomLimit = sz.height - GetViewportBottomMargin() - 78.0f;
-        float maxPanelH = (std::max)(160.0f, bottomLimit - topY);
+        // On narrow windows leave space for the Más hint below the caption.
+        float topY = sz.width<panelW+196.f ? 74.f : TOPBAR_HEIGHT+12.f;
+        const float strip = VideoActive() ? (VideoStripVisible() ? STRIP_HEIGHT : 0.f) : GetViewportBottomMargin();
+        float bottomLimit = sz.height - strip - (sz.width < 521 ? 106.f : 78.f);
+        float maxPanelH = (std::max)(90.0f, bottomLimit - topY);
         float panelH = (std::min)(maxPanelH, headerH + contentH);
 
         infoPanelRect_ = D2D1::RectF(16.0f, topY, 16.0f + panelW, topY + panelH);
@@ -2700,71 +2776,73 @@ private:
         // Subtle shadow + neutral dark card
         D2D1_RECT_F shRc = infoPanelRect_;
         shRc.top += 3.0f; shRc.bottom += 5.0f; shRc.left -= 1.0f; shRc.right += 1.0f;
-        brush_->SetColor(Palette::Shadow());
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(shRc, 12.0f, 12.0f), brush_.Get());
+        ink->SetColor(Palette::Shadow());
+        canvas->FillRoundedRectangle(D2D1::RoundedRect(shRc, 12.0f, 12.0f), ink);
 
-        brush_->SetColor(Palette::Surface());
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(infoPanelRect_, 11.0f, 11.0f), brush_.Get());
-        brush_->SetColor(Palette::Border());
-        rt_->DrawRoundedRectangle(D2D1::RoundedRect(infoPanelRect_, 11.0f, 11.0f), brush_.Get(), 1.0f);
+        ink->SetColor(Palette::Surface());
+        canvas->FillRoundedRectangle(D2D1::RoundedRect(infoPanelRect_, 11.0f, 11.0f), ink);
+        ink->SetColor(Palette::Border());
+        canvas->DrawRoundedRectangle(D2D1::RoundedRect(infoPanelRect_, 11.0f, 11.0f), ink, 1.0f);
 
-        // Header bar: "Detalles" + "Copiar" button + "×" close button
+        // Header bar: "Información" + "Copiar" button + "×" close button
         D2D1_RECT_F titleRc = D2D1::RectF(infoPanelRect_.left + padX, infoPanelRect_.top, infoPanelRect_.right - 104.0f, infoPanelRect_.top + headerH);
-        brush_->SetColor(Palette::TextPrimary());
-        rt_->DrawTextW(L"Detalles", 8, tfTopTitle_.Get(), titleRc, brush_.Get());
+        ink->SetColor(Palette::TextPrimary());
+        canvas->DrawTextW(L"Información", 11, tfTopTitle_.Get(), titleRc, ink);
 
         infoCloseBtnRect_ = D2D1::RectF(infoPanelRect_.right - 32.0f, infoPanelRect_.top + 6.0f, infoPanelRect_.right - 8.0f, infoPanelRect_.top + headerH - 6.0f);
         infoCopyBtnRect_  = D2D1::RectF(infoCloseBtnRect_.left - 62.0f, infoPanelRect_.top + 6.0f, infoCloseBtnRect_.left - 6.0f, infoPanelRect_.top + headerH - 6.0f);
 
         bool copyHov = Hovered({ToolAction::InfoCopy}, infoCopyBtnRect_);
-        brush_->SetColor(copyHov ? Palette::Active() : Palette::Hover());
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(infoCopyBtnRect_, 6.0f, 6.0f), brush_.Get());
-        brush_->SetColor(Palette::TextPrimary());
-        rt_->DrawTextW(L"Copiar", 6, tfUi_.Get(), infoCopyBtnRect_, brush_.Get());
+        ink->SetColor(copyHov ? Palette::Active() : Palette::Hover());
+        canvas->FillRoundedRectangle(D2D1::RoundedRect(infoCopyBtnRect_, 6.0f, 6.0f), ink);
+        ink->SetColor(Palette::TextPrimary());
+        canvas->DrawTextW(L"Copiar", 6, tfUi_.Get(), infoCopyBtnRect_, ink);
 
         bool closeHov = Hovered({ToolAction::InfoClose}, infoCloseBtnRect_);
         if (closeHov) {
-            brush_->SetColor(Palette::Hover());
-            rt_->FillRoundedRectangle(D2D1::RoundedRect(infoCloseBtnRect_, 6.0f, 6.0f), brush_.Get());
+            ink->SetColor(Palette::Hover());
+            canvas->FillRoundedRectangle(D2D1::RoundedRect(infoCloseBtnRect_, 6.0f, 6.0f), ink);
         }
-        DrawVectorIcon(ToolAction::WinClose, infoCloseBtnRect_, closeHov ? Palette::PrimaryHover() : Palette::IconNormal());
+        ink->SetColor(closeHov ? Palette::PrimaryHover() : Palette::IconNormal());
+        UiIcons::WinClose(canvas,ink,(infoCloseBtnRect_.left+infoCloseBtnRect_.right)*.5f,
+                          (infoCloseBtnRect_.top+infoCloseBtnRect_.bottom)*.5f);
 
-        brush_->SetColor(Palette::BorderSubtle());
-        rt_->DrawLine(D2D1::Point2F(infoPanelRect_.left + 1.0f, infoPanelRect_.top + headerH),
-                      D2D1::Point2F(infoPanelRect_.right - 1.0f, infoPanelRect_.top + headerH), brush_.Get(), 1.0f);
+        ink->SetColor(Palette::BorderSubtle());
+        canvas->DrawLine(D2D1::Point2F(infoPanelRect_.left + 1.0f, infoPanelRect_.top + headerH),
+                      D2D1::Point2F(infoPanelRect_.right - 1.0f, infoPanelRect_.top + headerH), ink, 1.0f);
 
         // Scrollable body
         D2D1_RECT_F bodyRc = D2D1::RectF(infoPanelRect_.left + 1.0f, infoPanelRect_.top + headerH + 1.0f,
                                          infoPanelRect_.right - 1.0f, infoPanelRect_.bottom - 1.0f);
-        rt_->PushAxisAlignedClip(bodyRc, D2D1_ANTIALIAS_MODE_ALIASED);
+        canvas->PushAxisAlignedClip(bodyRc, D2D1_ANTIALIAS_MODE_ALIASED);
 
         float y = bodyRc.top + 8.0f - infoScrollY_;
         for (size_t s = 0; s < measured.size(); ++s) {
             if (s > 0) {
                 y += 4.0f;
                 if (y >= bodyRc.top - 2.0f && y <= bodyRc.bottom + 2.0f) {
-                    brush_->SetColor(Palette::BorderSubtle());
-                    rt_->DrawLine(D2D1::Point2F(infoPanelRect_.left + padX, y),
-                                  D2D1::Point2F(infoPanelRect_.right - padX - 6.0f, y), brush_.Get(), 1.0f);
+                    ink->SetColor(Palette::BorderSubtle());
+                    canvas->DrawLine(D2D1::Point2F(infoPanelRect_.left + padX, y),
+                                  D2D1::Point2F(infoPanelRect_.right - padX - 6.0f, y), ink, 1.0f);
                 }
                 y += 6.0f;
             }
             if (y + 22.0f >= bodyRc.top && y <= bodyRc.bottom) {
-                brush_->SetColor(Palette::TextMuted());
+                ink->SetColor(Palette::TextMuted());
                 D2D1_RECT_F shR = D2D1::RectF(infoPanelRect_.left + padX, y, infoPanelRect_.right - padX, y + 20.0f);
-                rt_->DrawTextW(measured[s].title.c_str(), (UINT32)measured[s].title.size(), tfSectionHdr_.Get(), shR, brush_.Get());
+                canvas->DrawTextW(measured[s].title.c_str(), (UINT32)measured[s].title.size(), tfSectionHdr_.Get(), shR, ink);
             }
             y += 22.0f;
 
             for (const auto& mr : measured[s].rows) {
                 if (y + mr.height >= bodyRc.top && y <= bodyRc.bottom) {
-                    brush_->SetColor(Palette::TextMuted());
+                    ink->SetColor(Palette::TextMuted());
                     D2D1_RECT_F lr = D2D1::RectF(infoPanelRect_.left + padX, y, infoPanelRect_.left + padX + labelW - 6.0f, y + mr.height);
-                    rt_->DrawTextW(mr.label.c_str(), (UINT32)mr.label.size(), tfSmallLeft_.Get(), lr, brush_.Get());
+                    canvas->DrawTextW(mr.label.c_str(), (UINT32)mr.label.size(), tfSmallLeft_.Get(), lr, ink);
 
                     if (mr.valLayout) {
-                        brush_->SetColor(Palette::TextPrimary());
-                        rt_->DrawTextLayout(D2D1::Point2F(infoPanelRect_.left + padX + labelW, y), mr.valLayout.Get(), brush_.Get());
+                        ink->SetColor(Palette::TextPrimary());
+                        canvas->DrawTextLayout(D2D1::Point2F(infoPanelRect_.left + padX + labelW, y), mr.valLayout.Get(), ink);
                     }
                 }
                 y += mr.height + 2.0f;
@@ -2778,11 +2856,11 @@ private:
             float thumbH = (std::max)(26.0f, trackH * (bodyH / contentH));
             float thumbY = trackTop + (trackH - thumbH) * (infoScrollY_ / infoMaxScrollY_);
             D2D1_RECT_F sb = D2D1::RectF(infoPanelRect_.right - 7.0f, thumbY, infoPanelRect_.right - 3.5f, thumbY + thumbH);
-            brush_->SetColor(Palette::Active());
-            rt_->FillRoundedRectangle(D2D1::RoundedRect(sb, 2.0f, 2.0f), brush_.Get());
+            ink->SetColor(Palette::Active());
+            canvas->FillRoundedRectangle(D2D1::RoundedRect(sb, 2.0f, 2.0f), ink);
         }
 
-        rt_->PopAxisAlignedClip();
+        canvas->PopAxisAlignedClip();
     }
 
     void DrawToast(D2D1_SIZE_F sz) {
@@ -2928,16 +3006,20 @@ private:
         if (testCommands_) { testCommands_->push_back({act, thumbnail}); return; }
 #endif
         switch (act) {
+            case ToolAction::WinMore:
+                ShowPhotoMenu(MediaMenu::BelowButton(hwnd_,GetClientDips().width-3*WINBTN_W,WINBTN_H,dpi_),true);
+                break;
             case ToolAction::WinMinimize: ShowWindow(hwnd_, SW_MINIMIZE); break;
             case ToolAction::WinMaximize:
                 if (fullscreen_) ToggleFullscreen();
                 else ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
                 break;
             case ToolAction::WinClose: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
-            case ToolAction::SidePrev: case ToolAction::Prev: Navigate(-1); break;
-            case ToolAction::SideNext: case ToolAction::Next: Navigate(1); break;
+            case ToolAction::Prev: Navigate(-1); break;
+            case ToolAction::Next: Navigate(1); break;
             case ToolAction::InfoClose: if (settings_.showInfo) ToggleInfo(); break;
             case ToolAction::InfoCopy: CopyDetailsToClipboard(); break;
+            case ToolAction::CopyImage: CopyImageToClipboard(); break;
             case ToolAction::Thumbnail:
                 if (thumbnail != currentIndex_ && thumbnail < folderFiles_.size()) {
                     navDir_ = thumbnail > currentIndex_ ? 1 : -1;
@@ -3310,8 +3392,25 @@ private:
             return 0;
         }
 
+        case WM_CONTEXTMENU: {
+            if (VideoActive() || !HasPhotoMenu()) break;
+            POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            RECT area{};
+            GetClientRect(hwnd_,&area);
+            if (pt.x==-1 && pt.y==-1) {
+                pt={area.right/2,area.bottom/2};
+                ClientToScreen(hwnd_,&pt);
+            } else {
+                POINT client=pt;
+                ScreenToClient(hwnd_,&client);
+                if (!PtInRect(&area,client)) break;
+            }
+            ShowPhotoMenu(pt);
+            return 0;
+        }
         case WM_LBUTTONDBLCLK:
         case WM_LBUTTONDOWN: {
+            if (photoMenuDismissed_ && (LONG)((DWORD)GetMessageTime()-photoMenuDismissed_)<=0) return 0;
             mouseX_ = GET_X_LPARAM(lp) * 96.0f / dpi_;
             mouseY_ = GET_Y_LPARAM(lp) * 96.0f / dpi_;
             mouseInsideWindow_ = true;
@@ -3406,17 +3505,17 @@ private:
             ScreenToClient(hwnd_, &pt);
             float mx = pt.x * 96.0f / dpi_;
             float my = pt.y * 96.0f / dpi_;
-            if (VideoActive() && !(VideoStripVisible() && my >= GetClientDips().height - STRIP_HEIGHT)) {
-                video_->OnWheel(delta, screenPt); // zoom over the video, volume over its controls
-                return 0;
-            }
-
             // Scroll details info panel when cursor is over it
-            if (settings_.showInfo && !cropMode_ && !image_.frames.empty() && PtInRectF(infoPanelRect_, mx, my)) {
+            if (OverInfoPanel(mx,my)) {
                 if (infoMaxScrollY_ > 0.0f) {
                     infoScrollY_ = std::clamp(infoScrollY_ - (delta / 120.0f) * 44.0f, 0.0f, infoMaxScrollY_);
-                    InvalidateRect(hwnd_, nullptr, FALSE);
+                    if (VideoActive()) video_->DrawInfo();
+                    else InvalidateRect(hwnd_, nullptr, FALSE);
                 }
+                return 0;
+            }
+            if (VideoActive() && !(VideoStripVisible() && my >= GetClientDips().height - STRIP_HEIGHT)) {
+                video_->OnWheel(delta, screenPt); // zoom over the video, volume over its controls
                 return 0;
             }
 
@@ -3482,6 +3581,10 @@ private:
                 return 0;
             }
 
+            if (const UINT cmd=MediaMenu::Shortcut(wp,ctrl)) {
+                if (!image_.frames.empty()) PhotoCommand(cmd);
+                return 0;
+            }
             switch (wp) {
                 case VK_LEFT:
                     if (ctrl) RotateBy(-1); else Navigate(-1);
@@ -3521,16 +3624,9 @@ private:
                 case '1': case VK_NUMPAD1:
                     SetZoom100();
                     break;
-                case 'R': RotateBy(1); break;
-                case 'L': RotateBy(-1); break;
-                case 'H': ToggleFlipH(); break;
-                case 'C':
-                    if (ctrl) CopyImageToClipboard();
-                    else EnterCropMode();
-                    break;
+                case 'C': EnterCropMode(); break;
                 case 'B': ToggleThumbnails(); break;
                 case 'T': ToggleCheckerboard(); break;
-                case 'I': ToggleInfo(); break;
                 case 'F': case VK_F11: ToggleFullscreen(); break;
                 case 'O': if (ctrl) OpenFileDialog(); break;
                 case 'E': if (ctrl) RevealInExplorer(); break;
@@ -3600,6 +3696,8 @@ private:
     bool comInitialized_ = false;
     bool minimized_ = false;
     ButtonPress<ButtonTarget> buttonPress_;
+    DWORD photoMenuDismissed_ = 0;
+    bool photoMenuOpen_ = false;
     bool loadFailed_ = false;
     std::wstring loadErrorText_;
     Setup setup_ = Setup::None;     // welcome screen
@@ -3623,6 +3721,7 @@ private:
     bool trackingNc_ = false;
     std::vector<InfoSecLayout> infoLayouts_;
     float infoContentH_ = 0.0f;
+    float infoLayoutWidth_ = 0.0f;
 
     // Folder scan async state
     std::atomic<uint64_t> folderScanGen_{ 0 };

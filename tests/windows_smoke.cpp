@@ -87,7 +87,7 @@ static void checkVideo(const fs::path& file) {
 }
 
 int wmain(int argc, wchar_t** argv) try {
-    check(argc == 4, "usage: smoke <empty directory> <test.jpg> <test.mp4>");
+    check(argc == 5, "usage: smoke <empty directory> <test.jpg> <test.mp4> <mobile.mp4>");
     const auto home = fs::absolute(argv[1]);
     check(fs::is_directory(home) && fs::is_empty(home), "need an empty directory");
     check(SetEnvironmentVariableW(L"LOCALAPPDATA", home.c_str()), "isolate settings");
@@ -112,7 +112,7 @@ int wmain(int argc, wchar_t** argv) try {
         std::cout << "OK: JPEG decoded before loading video engine\n";
     }
     checkVideo(argv[3]);
-    CaptionTests::Run(argv[3]);
+    CaptionTests::Run(argv[2],argv[3],argv[4]);
     CoUninitialize();
     return 0;
 } catch (const std::exception& e) {

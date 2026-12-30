@@ -10,6 +10,7 @@
 //             window never takes the keyboard focus from Pachiri
 //   bottom  - floating controls with a separate transparent progress layer
 //   top     - layered window with the title, window buttons and messages
+//   info    - optional side panel, shared with the photo viewer
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -36,6 +37,8 @@
 #include "button_press.h"
 #include "ui_draw.h"
 #include "viewer_bar.h"
+#include "media_menu.h"
+#include "image_props.h"
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
 
@@ -79,6 +82,9 @@ struct MpvApi {
     decltype(&mpv_terminate_destroy) terminate_destroy = nullptr;
     decltype(&mpv_set_option_string) set_option_string = nullptr;
     decltype(&mpv_command) command = nullptr;
+    decltype(&mpv_get_property) get_property = nullptr;
+    decltype(&mpv_get_property_string) get_property_string = nullptr;
+    decltype(&mpv_free) free_data = nullptr;
     decltype(&mpv_set_property) set_property = nullptr;
     decltype(&mpv_set_property_string) set_property_string = nullptr;
     decltype(&mpv_observe_property) observe_property = nullptr;
@@ -130,6 +136,9 @@ struct MpvApi {
         get(terminate_destroy, "mpv_terminate_destroy");
         get(set_option_string, "mpv_set_option_string");
         get(command, "mpv_command");
+        get(get_property, "mpv_get_property");
+        get(get_property_string, "mpv_get_property_string");
+        get(free_data, "mpv_free");
         get(set_property, "mpv_set_property");
         get(set_property_string, "mpv_set_property_string");
         get(observe_property, "mpv_observe_property");
@@ -285,6 +294,11 @@ public:
         std::function<void()> toggleThumbnails;
         std::function<void()> recycle;
         std::function<bool()> thumbnailPressed;
+        std::function<void()> copyVideo;
+        std::function<void()> toggleInfo;
+        std::function<bool()> showInfo;
+        std::function<void(ID2D1RenderTarget*, ID2D1SolidColorBrush*, bool)> paintInfo;
+        std::function<bool(POINT)> hoverInfo;
     };
 
     explicit VideoMode(Host host) : host_(std::move(host)) {}
@@ -298,6 +312,7 @@ public:
         Activity();
         UpdateStrip(true);
         DrawBottom();
+        DrawInfo();
     }
     void ContinueStrip(float shown) {
         stripMotion_.Reset(std::clamp(shown,0.f,1.f));
@@ -386,6 +401,7 @@ public:
         PushZoom();
         UpdateSubtitleMargin(true);
         RedrawAll();
+        DrawInfo();
     }
 
     // True when the click being handled is the one that closed one of our menus: Windows passes that
@@ -401,6 +417,87 @@ public:
 
     void RefreshHeader() { RedrawAll(); }
 
+    void DrawInfo(bool refresh = false) {
+        if (!loaded_ || !host_.showInfo || !host_.showInfo() || !host_.paintInfo) {
+            if (info_.hwnd) {
+                ShowWindow(info_.hwnd,SW_HIDE);
+                info_.Release();
+            }
+            return;
+        }
+        if (!factory_ || !parent_) return;
+        RECT rc{};
+        GetClientRect(parent_,&rc);
+        const int width=(std::min)((int)rc.right,Px(400));
+        if (width<=0 || rc.bottom<=0) return;
+        if (!info_.hwnd) {
+            info_.hwnd=CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY | WS_EX_NOACTIVATE,
+                PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
+                0,0,width,rc.bottom,parent_,nullptr,GetModuleHandleW(nullptr),this);
+            if (!info_.hwnd) return;
+            SetWindowPos(info_.hwnd,HWND_TOP,0,0,0,0,SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+        }
+        if (!info_.Begin(factory_.Get(),width,rc.bottom,dpi_,0)) return;
+        host_.paintInfo(info_.rt.Get(),info_.brush.Get(),refresh);
+        info_.EndAndPresent();
+        if (!IsWindowVisible(info_.hwnd)) ShowWindow(info_.hwnd,SW_SHOWNA);
+    }
+
+    // Read the current file only when opening or refreshing the information
+    // panel. No second decoder or shell thumbnail pass on a network drive.
+    std::vector<PropSection> Details() const {
+        if (!mpv_ || !loaded_) return {};
+        PropSection video{L"VÍDEO",{}}, audio{L"AUDIO",{}}, tags{L"GRABACIÓN",{}}, file{L"ARCHIVO",{}};
+        auto add = [](PropSection& s, const wchar_t* name, const std::wstring& value) {
+            if (!value.empty()) s.rows.push_back({name, value});
+        };
+        auto dimensions = [](int64_t w, int64_t h) -> std::wstring {
+            if (w<=0 || h<=0) return {};
+            return std::to_wstring(w)+L" × "+std::to_wstring(h)+L" px";
+        };
+        const auto original = dimensions(Integer("width"), Integer("height"));
+        const auto display = dimensions(Integer("dwidth"), Integer("dheight"));
+        add(video, L"Dimensiones", original);
+        if (display != original) add(video, L"En pantalla", display);
+        double duration=0, fps=0;
+        if (Api().get_property(mpv_, "duration", MPV_FORMAT_DOUBLE, &duration)>=0 && duration>0)
+            add(video, L"Duración", FormatTime(duration));
+        if (Api().get_property(mpv_, "container-fps", MPV_FORMAT_DOUBLE, &fps)>=0 && fps>0) {
+            std::wostringstream rate;
+            rate << std::setprecision(5) << fps << L" fps";
+            auto text=rate.str();
+            std::replace(text.begin(),text.end(),L'.',L',');
+            add(video, L"Frecuencia", text);
+        }
+        add(video, L"Códec", Property("video-format"));
+        add(video, L"Espacio de color", Property("video-params/primaries"));
+        const auto sourceRotation = Integer("video-dec-params/rotate");
+        if (sourceRotation) add(video, L"Giro de origen", std::to_wstring(sourceRotation)+L"°");
+        if (rotation_) add(video, L"Giro del visor", std::to_wstring(rotation_)+L"°");
+        if (mirrored_) add(video, L"Espejo", L"Horizontal");
+        add(audio, L"Códec", Property("audio-codec-name"));
+        add(audio, L"Canales", Property("audio-params/hr-channels"));
+        const auto hz = Integer("audio-params/samplerate");
+        if (hz>0) add(audio, L"Muestreo", std::to_wstring(hz)+L" Hz");
+        auto metadata = [&](const char* key, const char* alternative) {
+            auto value=Property(key);
+            return value.empty() ? Property(alternative) : value;
+        };
+        add(tags, L"Fecha", metadata("metadata/by-key/com.apple.quicktime.creationdate","metadata/by-key/creation_time"));
+        add(tags, L"Fabricante", metadata("metadata/by-key/com.apple.quicktime.make","metadata/by-key/make"));
+        add(tags, L"Modelo", metadata("metadata/by-key/com.apple.quicktime.model","metadata/by-key/model"));
+        const std::filesystem::path path(path_);
+        add(file, L"Nombre", path.filename().wstring());
+        add(file, L"Formato", Property("file-format"));
+        const auto bytes=Integer("file-size");
+        if (bytes>0) add(file, L"Tamaño", FormatBytesHuman(bytes));
+        add(file, L"Carpeta", path.parent_path().wstring());
+        std::vector<PropSection> result;
+        for (auto s : {&video,&audio,&tags,&file})
+            if (!s->rows.empty()) result.push_back(std::move(*s));
+        return result;
+    }
+
     // Messages from Pachiri (e.g. "Enviado a la Papelera") shown over the video
     void Toast(const std::wstring& text) { if (IsActive()) ShowToast(text); }
 
@@ -411,6 +508,10 @@ public:
     bool HandleKey(WPARAM vk, bool ctrl, bool shift) {
         if (!mpv_) return false;
         if (speedMenu_ && vk == VK_ESCAPE) { CloseSpeedMenu(); return true; }
+        if (const UINT cmd = MediaMenu::Shortcut(vk, ctrl)) {
+            MediaCommand(cmd);
+            return true;
+        }
         switch (vk) {
             case VK_SPACE: case 'K': TogglePause(); return true;
             case VK_LEFT:  SeekRelative(ctrl ? -30.0 : shift ? -1.0 : -5.0, shift); return true;
@@ -473,7 +574,7 @@ private:
     static constexpr UINT_PTR kTimerAnim = 1;
 
     enum Item { ItemNone, ItemPrev, ItemPlay, ItemNext, ItemVolume, ItemVolSlider, ItemSeek, ItemSubs,
-                ItemAudio, ItemSpeed, ItemFullscreen, ItemThumbs, ItemDelete, ItemWinMin, ItemWinMax, ItemWinClose,
+                ItemAudio, ItemSpeed, ItemFullscreen, ItemThumbs, ItemDelete, ItemWinMore, ItemWinMin, ItemWinMax, ItemWinClose,
                 ItemRate0, ItemRate1, ItemRate2, ItemRate3, ItemRate4 };
     static_assert(ItemRate4 - ItemRate0 + 1 == std::size(kSpeeds));
     struct HudItem { Item id; D2D1_RECT_F r; const wchar_t* tip; };
@@ -585,7 +686,7 @@ private:
         wakeupPending_ = false;
         if (!mpv_) return;
         auto& api = Api();
-        bool redrawBottom = false, redrawTop = false;
+        bool redrawBottom = false, redrawTop = false, refreshInfo = false;
         for (int guard = 0; guard < 1000; ++guard) {
             mpv_event* e = api.wait_event(mpv_, 0);
             if (!e || e->event_id == MPV_EVENT_NONE) break;
@@ -611,7 +712,7 @@ private:
                 case 4: eof_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data); redrawBottom = true; if (eof_) Activity(); break;
                 case 5: if (p->format == MPV_FORMAT_DOUBLE) volume_ = *static_cast<double*>(p->data); redrawBottom = true; break;
                 case 6: muted_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data); redrawBottom = true; break;
-                case 7: ParseTracks(p); redrawBottom = true; break;
+                case 7: ParseTracks(p); redrawBottom = refreshInfo = true; break;
                 case 8: width_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; redrawTop = true; ClampPan(); PushZoom(); break;
                 case 9: height_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; redrawTop = true; ClampPan(); PushZoom(); break;
                 case 10: if (p->format == MPV_FORMAT_DOUBLE) speed_ = *static_cast<double*>(p->data); redrawBottom = true; StartAnim(); break;
@@ -620,6 +721,7 @@ private:
             }
             case MPV_EVENT_FILE_LOADED:
                 loaded_ = true;
+                refreshInfo = true;
                 Activity();
                 errorText_.clear();
                 if (pendingSeek_ > 0.0) {
@@ -631,7 +733,9 @@ private:
                 redrawTop = redrawBottom = true;
                 break;
             case MPV_EVENT_VIDEO_RECONFIG:
-                KeepFocusOnPachiri();
+            case MPV_EVENT_AUDIO_RECONFIG:
+                refreshInfo = true;
+                if (e->event_id==MPV_EVENT_VIDEO_RECONFIG) KeepFocusOnPachiri();
                 break;
             case MPV_EVENT_END_FILE: {
                 auto* ef = static_cast<mpv_event_end_file*>(e->data);
@@ -640,6 +744,7 @@ private:
                     const char* why = api.error_string(ef->error);
                     if (why && *why) errorText_ += L" (" + FromUtf8(why) + L")";
                     loaded_ = false;
+                    refreshInfo = true;
                     Activity();
                     redrawTop = redrawBottom = true;
                 }
@@ -650,6 +755,7 @@ private:
         }
         if (redrawTop) DrawTop();
         if (redrawBottom) DrawBottom();
+        if (refreshInfo) DrawInfo(true);
     }
 
     void ParseTracks(mpv_event_property* p) {
@@ -914,7 +1020,71 @@ private:
         Activity();
     }
 
+    int64_t Integer(const char* key) const {
+        int64_t value=0;
+        return Api().get_property(mpv_,key,MPV_FORMAT_INT64,&value)>=0 ? value : 0;
+    }
+
+    std::wstring Property(const char* key) const {
+        char* value=Api().get_property_string(mpv_,key);
+        if (!value) return {};
+        std::wstring result=FromUtf8(value);
+        Api().free_data(value);
+        return result;
+    }
+
+    bool SetMirrorFilter(int angle, bool enable) {
+        // mpv filters see source pixels before the display rotation. A
+        // vertical flip there becomes a horizontal mirror on a portrait clip.
+        const bool sideways = (Integer("video-dec-params/rotate")+angle)%180 != 0;
+        const char* filter = sideways ? "@zenith-mirror:vflip" : "@zenith-mirror:hflip";
+        auto set = [&](const char* key, const char* value) {
+            return Api().set_property_string(mpv_,key,value)>=0;
+        };
+        if (enable && !mirrored_ && !set("hwdec","auto-copy")) return false;
+        // This player runs without mpv.conf or user scripts. The only vf
+        // installed by the viewer is this reversible preview filter.
+        if (!set("vf",enable ? filter : "")) {
+            if (!mirrored_) set("hwdec","auto-safe");
+            return false;
+        }
+        if (!enable) set("hwdec","auto-safe");
+        return true;
+    }
+
+    void MediaCommand(UINT cmd) {
+        Activity();
+        if (cmd==MediaMenu::Copy) { if (host_.copyVideo) host_.copyVideo(); return; }
+        if (cmd==MediaMenu::Info) { if (host_.toggleInfo) host_.toggleInfo(); return; }
+        if (!loaded_ || !mpv_) return;
+        if (cmd==MediaMenu::Mirror) {
+            if (!SetMirrorFilter(rotation_,!mirrored_)) { ShowToast(L"No se pudo voltear el vídeo"); return; }
+            mirrored_=!mirrored_;
+            ShowToast(mirrored_ ? L"Espejo horizontal" : L"Espejo desactivado");
+        } else if (cmd==MediaMenu::Left || cmd==MediaMenu::Right) {
+            const int delta = cmd==MediaMenu::Right ? 90 : -90;
+            // A reflected image reverses the direction of a source rotation.
+            const int next = (rotation_+(mirrored_ ? -delta : delta)+360)%360;
+            auto rotate = [&](int angle) {
+                return Api().set_property_string(mpv_,"video-rotate",std::to_string(angle).c_str())>=0;
+            };
+            if (!rotate(next) || (mirrored_ && !SetMirrorFilter(next,true))) {
+                rotate(rotation_);
+                ShowToast(L"No se pudo girar el vídeo");
+                return;
+            }
+            rotation_=next;
+            ResetZoom();
+            ShowToast(delta>0 ? L"Giro de 90° a la derecha" : L"Giro de 90° a la izquierda");
+        } else return;
+        DrawInfo(true);
+    }
+
     void ResetFileState() {
+        if (mpv_ && mirrored_) SetMirrorFilter(0,false);
+        if (mpv_ && rotation_) Api().set_property_string(mpv_,"video-rotate","0");
+        rotation_=0;
+        mirrored_=false;
         loaded_ = false;
         timePos_ = 0.0;
         clockPos_ = 0;
@@ -1017,7 +1187,9 @@ private:
         top_.Release();
         bottom_.Release();
         timeline_.Release();
-        HWND wnds[] = { topWnd_, bottomWnd_, timelineWnd_, inputWnd_, hostWnd_ };
+        info_.Release();
+        HWND wnds[] = { info_.hwnd, topWnd_, bottomWnd_, timelineWnd_, inputWnd_, hostWnd_ };
+        info_.hwnd = nullptr;
         topWnd_ = bottomWnd_ = timelineWnd_ = inputWnd_ = hostWnd_ = nullptr;
         for (HWND w : wnds) if (w) DestroyWindow(w);
         top_.hwnd = bottom_.hwnd = timeline_.hwnd = nullptr;
@@ -1147,6 +1319,7 @@ private:
         std::vector<HudItem> items;
         float W = HudW();
         float x = W - kWinBtnW * 3.0f;
+        items.push_back({ItemWinMore,D2D1::RectF(x-kWinBtnW,0,x,kWinBtnH),L"Más"});
         items.push_back({ ItemWinMin, D2D1::RectF(x, 0, x + kWinBtnW, kWinBtnH), nullptr }); x += kWinBtnW;
         items.push_back({ ItemWinMax, D2D1::RectF(x, 0, x + kWinBtnW, kWinBtnH), nullptr }); x += kWinBtnW;
         items.push_back({ ItemWinClose, D2D1::RectF(x, 0, x + kWinBtnW, kWinBtnH), nullptr });
@@ -1242,11 +1415,15 @@ private:
             D2D1_COLOR_F tc = Palette::TextPrimary(); tc.a *= a;
             b->SetColor(tc);
             t->DrawTextW(header.c_str(), (UINT32)header.size(), tfTitle_.Get(),
-                         D2D1::RectF(16.0f, 0.0f, (std::max)(16.0f, W - kWinBtnW * 3.0f - 16.0f), kTopBarH), b);
+                         D2D1::RectF(16.0f, 0.0f, (std::max)(16.0f, W - kWinBtnW * 4.0f - 16.0f), kTopBarH), b);
             bool fs = host_.isFullscreen && host_.isFullscreen();
             bool maxed = host_.isMaximized && host_.isMaximized();
             for (auto& it : TopItems()) {
                 bool hov = hoverPart_ == Part::Top && hoverItem_ == it.id && buttonPress_.CanHighlight(it.id);
+                if (it.id==ItemWinMore) {
+                    ViewerBar::More(t,b,tfUi_.Get(),it.r,a,hov,!menuOpen_ && !buttonPress_.Active());
+                    continue;
+                }
                 if (hov) {
                     D2D1_COLOR_F f = it.id == ItemWinClose ? Palette::CloseHover() : Palette::Hover();
                     f.a *= a;
@@ -1304,6 +1481,7 @@ private:
         if (speedMenu_) ViewerBar::Frame(t,b,SpeedBox(bar),a);
         const auto items = BottomItems();
         const HudItem* hovered = nullptr;
+        const bool quiet = muted_ || volume_ <= 0.;
         for (const auto& it : items) {
             const float cx = (it.r.left + it.r.right)/2, cy = (it.r.top + it.r.bottom)/2;
             const bool enabled = Enabled(it.id);
@@ -1313,9 +1491,9 @@ private:
             if (it.id == ItemVolSlider) {
                 const float start = it.r.left+4, end = it.r.right-4;
                 const float x = start + (end-start)*(float)std::clamp(volume_/100.,0.,1.);
-                col(D2D1::ColorF(muted_ ? 0x474a50 : 0x56595f));
+                col(D2D1::ColorF(quiet ? 0x474a50 : 0x56595f));
                 t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,cy-1.5f,end,cy+1.5f),1.5f,1.5f),b);
-                col(muted_ ? D2D1::ColorF(0x969aa2) : ViewerBar::Accent());
+                col(quiet ? D2D1::ColorF(0x696d74) : ViewerBar::Accent());
                 if (x > start) t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,cy-1.5f,x,cy+1.5f),1.5f,1.5f),b);
                 const float radius = hov || draggingVolume_ ? 5.5f : 4.5f;
                 t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,cy),radius,radius), b);
@@ -1325,14 +1503,14 @@ private:
             const bool active = (it.id == ItemSubs && SubtitlesOn()) ||
                 (it.id == ItemThumbs && enabled && host_.thumbnailsOn && host_.thumbnailsOn()) ||
                 (it.id == ItemSpeed && speedMenu_) || (rate && std::abs(speed_-kSpeeds[it.id-ItemRate0]) < .01);
-            const bool silent = it.id == ItemVolume && (muted_ || volume_ <= 0.);
+            const bool silent = it.id == ItemVolume && quiet;
             if (hov || active || silent) {
-                col(hov ? (it.id==ItemDelete ? Palette::DangerHover() : ViewerBar::Hover()) :
-                    (silent ? D2D1::ColorF(0x303236) : ViewerBar::Active()));
+                col(silent ? D2D1::ColorF(hov ? 0x582b30 : 0x402529) :
+                    hov ? (it.id==ItemDelete ? Palette::DangerHover() : ViewerBar::Hover()) : ViewerBar::Active());
                 t->FillRoundedRectangle(D2D1::RoundedRect(it.r,6,6),b);
             }
             col(!enabled ? Palette::IconDisabled() : active ? ViewerBar::Accent() :
-                silent ? D2D1::ColorF(0xbdc1c8) : hov ? Palette::PrimaryHover() : Palette::IconNormal());
+                silent ? D2D1::ColorF(0xff5d62) : hov ? Palette::PrimaryHover() : Palette::IconNormal());
             if (rate || it.id == ItemSpeed) {
                 ViewerBar::Digits(t,b,dwrite_.Get(),tfUi_.Get(),
                     SpeedLabel(rate ? kSpeeds[it.id-ItemRate0] : speed_), it.r);
@@ -1694,6 +1872,7 @@ private:
         case ItemSpeed: ShowSpeedMenu(); break;
         case ItemFullscreen: if (host_.toggleFullscreen) host_.toggleFullscreen(); break;
         case ItemThumbs: if (host_.toggleThumbnails) host_.toggleThumbnails(); break;
+        case ItemWinMore: ShowContextMenu(true); break;
         case ItemWinMin: if (host_.minimize) host_.minimize(); break;
         case ItemWinMax:
             if (host_.isFullscreen && host_.isFullscreen()) { if (host_.toggleFullscreen) host_.toggleFullscreen(); }
@@ -1704,12 +1883,16 @@ private:
         }
     }
 
-    UINT PopupMenu(HMENU m) {
-        POINT pt; GetCursorPos(&pt);
+    UINT PopupMenu(HMENU m, bool fromButton=false) {
+        POINT pt{};
+        if (fromButton) pt=MediaMenu::BelowButton(parent_,HudW()-3*kWinBtnW,kWinBtnH,dpi_);
+        else GetCursorPos(&pt);
         menuOpen_ = true;
+        if (fromButton) DrawTop();
         StartAnim();
-        UINT cmd = (UINT)TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, parent_, nullptr);
+        UINT cmd = MediaMenu::Track(m,pt,parent_,fromButton);
         menuOpen_ = false;
+        if (fromButton) DrawTop();
         menuDismissTick_ = GetTickCount();
         if (menuDismissTick_ == 0) menuDismissTick_ = 1;
         Activity();
@@ -1754,8 +1937,11 @@ private:
         DrawBottom();
     }
 
-    void ShowContextMenu() {
+    HMENU BuildContextMenu() const {
         HMENU m = CreatePopupMenu();
+        if (!m) return nullptr;
+        MediaMenu::Append(m, host_.showInfo && host_.showInfo(), mirrored_, loaded_);
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 1, (paused_ || eof_) ? L"Reproducir\tEspacio" : L"Pausa\tEspacio");
         AppendMenuW(m, MF_STRING, 2, (host_.isFullscreen && host_.isFullscreen()) ? L"Salir de pantalla completa\tF" : L"Pantalla completa\tF");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -1769,7 +1955,13 @@ private:
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 6, L"Mostrar en el Explorador\tCtrl+E");
-        UINT cmd = PopupMenu(m);
+        return m;
+    }
+
+    void ShowContextMenu(bool fromButton=false) {
+        HMENU m = BuildContextMenu();
+        if (!m) return;
+        UINT cmd = PopupMenu(m,fromButton);
         DestroyMenu(m);
         switch (cmd) {
             case 1: TogglePause(); break;
@@ -1780,6 +1972,7 @@ private:
             case 6: if (host_.revealInExplorer) host_.revealInExplorer(); break;
             case 7: ZoomFit(); break;
             case 8: Zoom100(); break;
+            default: if (cmd) MediaCommand(cmd); break;
         }
     }
 
@@ -1802,6 +1995,34 @@ private:
     }
 
     LRESULT OverlayMsg(HWND h, UINT m, WPARAM w, LPARAM l) {
+        // The panel shares the parent origin and its existing press/release
+        // logic. Transparent pixels fall through to the video automatically.
+        if (h==info_.hwnd) {
+            switch (m) {
+                case WM_MOUSEMOVE: {
+                    POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+                    PointerActivity(pt);
+                    TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, h, 0};
+                    TrackMouseEvent(&track);
+                    if (host_.hoverInfo && host_.hoverInfo(pt)) DrawInfo();
+                    return 0;
+                }
+                case WM_MOUSELEAVE:
+                    if (host_.hoverInfo && host_.hoverInfo({-1,-1})) DrawInfo();
+                    return 0;
+                case WM_LBUTTONDOWN:
+                case WM_LBUTTONDBLCLK:
+                    if (ClickClosedMenu()) return 0;
+                    Activity();
+                    return SendMessageW(parent_,WM_LBUTTONDOWN,w,l);
+                case WM_LBUTTONUP:
+                case WM_MOUSEWHEEL:
+                    return SendMessageW(parent_,m,w,l);
+                case WM_SETCURSOR:
+                    SetCursor(LoadCursorW(nullptr,IDC_ARROW));
+                    return TRUE;
+            }
+        }
         Part part = h == topWnd_ ? Part::Top : h == bottomWnd_ ? Part::Bottom : Part::Input;
         switch (m) {
         case WM_APP_MPV_WAKEUP:
@@ -1858,7 +2079,9 @@ private:
                 if (videoPanning_) PanBy(dx, dy);
                 return 0;
             }
-            if (!PointerActivity(pc)) return 0;
+            // The caption can appear underneath a stationary pointer. Update
+            // its hover hint without restarting the inactivity countdown.
+            if (!PointerActivity(pc) && part!=Part::Top) return 0;
             Item it = HitItem(part, x, y);
             Part hp = (part == Part::Input) ? Part::Input : part;
             bool hudPart = part != Part::Input && (it != ItemNone || part == Part::Bottom || y < kTopBarH);
@@ -1892,7 +2115,7 @@ private:
             Item it = HitItem(part, x, y);
             if (speedMenu_ && it != ItemSpeed && !(it >= ItemRate0 && it <= ItemRate4)) {
                 CloseSpeedMenu();
-                return 0;
+                if (it != ItemWinMore) return 0;
             }
             if (it != ItemNone) {
                 if (it == ItemSeek && (!loaded_ || duration_ <= 0.0)) return 0;
@@ -2019,6 +2242,8 @@ private:
     bool muted_ = false;
     double speed_ = 1.0;
     long long width_ = 0, height_ = 0;
+    int rotation_ = 0;
+    bool mirrored_ = false;
     std::vector<TrackInfo> tracks_;
     std::wstring errorText_;
 
@@ -2069,7 +2294,7 @@ private:
     ComPtr<IDWriteFactory> dwrite_;
     ComPtr<IDWriteTextFormat> tfTitle_, tfUi_, tfUiBold_, tfTime_;
     ComPtr<ID2D1PathGeometry> playGeo_, speakerGeo_;
-    LayeredSurface top_, bottom_, timeline_;
+    LayeredSurface top_, bottom_, timeline_, info_;
 };
 
 } // namespace pachiri_video

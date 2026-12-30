@@ -3,7 +3,7 @@
 // Use the viewer's real window procedures and a hidden parent. Only these test
 // children can be minimized or maximized. No physical input or media is needed.
 struct CaptionTests {
-    static void Run(const fs::path& clip) {
+    static void Run(const fs::path& photoPath, const fs::path& clip, const fs::path& mobile) {
         PachiriApp app;
         const auto inst = GetModuleHandleW(nullptr);
         HWND root = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
@@ -62,7 +62,24 @@ struct CaptionTests {
                     check(!GetCapture() && !app.buttonPress_.Active() && !player.buttonPress_.Active(),
                           "clear press and release capture");
                 };
-                for (int button : { 22, 66, 110 }) {
+                std::vector<std::wstring> menus;
+                bool anchored=false;
+                MediaMenu::testSelection=[&](HMENU menu,POINT pt,bool fromButton) -> UINT {
+                    ScreenToClient(photo,&pt);
+                    RECT area{};
+                    GetClientRect(photo,&area);
+                    if (fromButton) anchored=pt.x==area.right-MulDiv(132,dpi,96) && pt.y==MulDiv(38,dpi,96);
+                    std::wstring snapshot;
+                    for (int i=0;i<GetMenuItemCount(menu);++i) {
+                        wchar_t label[128]{};
+                        GetMenuStringW(menu,i,label,128,MF_BYPOSITION);
+                        snapshot+=std::to_wstring(GetMenuItemID(menu,i))+L"/"+label+L"/"+
+                                  std::to_wstring(GetMenuState(menu,i,MF_BYPOSITION))+L"\n";
+                    }
+                    menus.push_back(snapshot);
+                    return 0;
+                };
+                for (int button : { 22, 66, 110, 154 }) {
                     for (auto off : { point(22, 100), point(-1), point(button, -1), point(button == 22 ? 66 : 22) }) {
                         down(button);
                         SendMessageW(h, WM_LBUTTONUP, 0, off);
@@ -89,6 +106,19 @@ struct CaptionTests {
                     SendMessageW(h, WM_LBUTTONUP, 0, point(button));
                     idle();
                 }
+                check(SendMessageW(photo,WM_NCHITTEST,0,screen(point(154)))==HTCLIENT,"More is not a drag handle");
+                SendMessageW(h,WM_MOUSEMOVE,0,point(154));
+                down(154);
+                check(menus.empty(),"More does not open on hover, down or cancelled press");
+                SendMessageW(h,WM_LBUTTONUP,0,point(154));
+                check(menus.size()==1 && anchored,"More opens below its button on release");
+                idle();
+                app.photoMenuDismissed_=player.menuDismissTick_=0;
+                SendMessageW(h,WM_RBUTTONDOWN,MK_RBUTTON,point(236,120));
+                SendMessageW(h,WM_RBUTTONUP,0,point(236,120));
+                check(menus.size()==2 && !menus[0].empty() && menus[0]==menus[1],"More and right click share all commands");
+                MediaMenu::testSelection=nullptr;
+                app.photoMenuDismissed_=player.menuDismissTick_=0;
                 down(22);
                 SendMessageW(h, WM_MOUSEMOVE, MK_LBUTTON, point(22, 110));
                 SendMessageW(h, WM_MOUSEMOVE, MK_LBUTTON, point(22));
@@ -114,7 +144,7 @@ struct CaptionTests {
                 ShowWindow(photo, SW_RESTORE);
                 idle();
                 check(!IsWindowVisible(photo), "test must stay hidden");
-                std::cout << "OK: " << (h == photo ? "photo" : "video") << " caption at " << dpi << " dpi\n";
+                std::cout << "OK: " << (h == photo ? "photo" : "video") << " caption and same More/context menu at " << dpi << " dpi\n";
             }
         }
         DestroyWindow(player.topWnd_);
@@ -141,7 +171,8 @@ struct CaptionTests {
         }
         MotionChecks();
         Overlay(app,player);
-        Playback(player, clip);
+        PhotoMenu(app,photoPath);
+        Playback(app,player,clip,mobile);
         app.video_.reset();
         DestroyWindow(root);
     }
@@ -192,8 +223,16 @@ struct CaptionTests {
         app.flipH_ = true; // include the Save button
         toolbar();
         app.flipH_ = false;
-        Gesture(app.hwnd_, xy(app.ChevronRect(true)), xy(app.buttons_[0].rect), ButtonTarget{ToolAction::SidePrev}, actions);
-        Gesture(app.hwnd_, xy(app.ChevronRect(false)), xy(app.buttons_[1].rect), ButtonTarget{ToolAction::SideNext}, actions);
+        const auto viewport=app.GetViewportRect();
+        for (float x : {32.f,app.GetClientDips().width-32.f}) {
+            app.mouseX_=x;
+            app.mouseY_=(viewport.top+viewport.bottom)*.5f;
+            check(app.ButtonAt({app.video_->Px(x),app.video_->Px(app.mouseY_)}).action==ToolAction::None &&
+                  app.ComputeHoverKey()==0,"no hidden navigation or hover targets at photo edges");
+        }
+        for (auto action : {ToolAction::Prev,ToolAction::Next})
+            check(std::any_of(app.buttons_.begin(),app.buttons_.end(),[&](const auto& b){return b.action==action && b.enabled;}),
+                  "bottom navigation remains available");
         const int cx = app.video_->Px(450), cy = app.video_->Px(540 - STRIP_HEIGHT / 2);
         Gesture(app.hwnd_, MAKELPARAM(cx, cy), MAKELPARAM(cx + app.video_->Px(THUMB_STEP), cy),
                 ButtonTarget{ToolAction::Thumbnail, 1}, actions);
@@ -300,6 +339,20 @@ struct CaptionTests {
         p.Layout();
         check(p.StripPixels()==p.Px(STRIP_HEIGHT), "strip shown");
         check(p.timeline_.bits && p.bottom_.bits, "render controls and seek line");
+        const auto dots=p.TopItems().front();
+        check(dots.id==Player::ItemWinMore && !wcscmp(dots.tip,L"Más"), "caption starts with More");
+        auto tipPixels=[&]() {
+            const auto pixels=static_cast<const unsigned*>(p.top_.bits);
+            int bright=0;
+            for (int j=p.Px(42); j<p.Px(66); ++j)
+                for (int i=p.Px(dots.r.left); i<p.Px(dots.r.right); ++i)
+                    if ((pixels[j*p.top_.w+i]&255)>160) ++bright;
+            return bright;
+        };
+        SendMessageW(p.topWnd_,WM_MOUSEMOVE,0,Center(dots.r,p.dpi_));
+        check(tipPixels()>0 && !p.menuOpen_,"hover alone displays More hint");
+        SendMessageW(p.topWnd_,WM_MOUSELEAVE,0,0);
+        check(tipPixels()==0,"More hint disappears on exit");
         for (float a : {.1f,.35f,.7f,1.f}) {
             p.hudAlpha_=a;
             p.DrawBottom();
@@ -396,7 +449,131 @@ struct CaptionTests {
         std::cout << "OK: native Direct2D overlays, idle, 50/100ms synchronized fade with/without strip, reversal\n";
     }
 
-    static void Playback(Player& p, const fs::path& clip) {
+    static void CommonMenu(HMENU menu, bool info, bool mirrored) {
+        check(menu!=nullptr, "native context menu");
+        const wchar_t* labels[]={L"Copiar\tCtrl+C",L"Información\tI",L"Girar 90° a la izquierda\tL",
+                                L"Girar 90° a la derecha\tR",L"Voltear horizontalmente\tH"};
+        UINT id=MediaMenu::Copy;
+        for (auto label : labels) {
+            wchar_t name[96]{};
+            check(GetMenuStringW(menu,id++,name,96,MF_BYCOMMAND)>0 && !wcscmp(label,name), "shared menu command and key");
+        }
+        check(!!(GetMenuState(menu,MediaMenu::Info,MF_BYCOMMAND)&MF_CHECKED)==info,"panel checkmark");
+        check(!!(GetMenuState(menu,MediaMenu::Mirror,MF_BYCOMMAND)&MF_CHECKED)==mirrored,"mirror checkmark");
+        DestroyMenu(menu);
+    }
+
+    static void RightClickCopy(HWND window) {
+        MediaMenu::testSelection=[](HMENU,POINT,bool) -> UINT { return MediaMenu::Copy; };
+        SendMessageW(window,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(260,240));
+        SendMessageW(window,WM_RBUTTONUP,0,MAKELPARAM(260,240));
+        MediaMenu::testSelection=nullptr;
+    }
+
+    static void PhotoMenu(PachiriApp& app, const fs::path& path) {
+        app.EnsureWicFactory();
+        check(LoadImageFile(app.wicFactory_.Get(),path.wstring(),app.image_),"open test photo for menu");
+        app.image_.path=path.wstring();
+        CommonMenu(app.BuildPhotoMenu(),false,false);
+        app.PhotoCommand(MediaMenu::Right);
+        app.PhotoCommand(MediaMenu::Mirror);
+        app.PhotoCommand(MediaMenu::Info);
+        check(app.rotationSteps_==1 && app.flipH_ && !app.infoSections_.empty(),"photo actions reuse toolbar");
+        CommonMenu(app.BuildPhotoMenu(),true,true);
+        bool bitmap=false;
+        app.testClipboard_=[&](UINT format,HGLOBAL data) {
+            if (format==CF_DIB) {
+                auto* header=static_cast<BITMAPINFOHEADER*>(GlobalLock(data));
+                bitmap=header && header->biWidth==180 && std::abs(header->biHeight)==320;
+                if (header) GlobalUnlock(data);
+            }
+            return true;
+        };
+        RightClickCopy(app.hwnd_);
+        check(bitmap,"right click copies full rotated bitmap");
+        app.photoMenuDismissed_=0;
+        app.testClipboard_={};
+        for (auto key : {'I','H','L'}) SendMessageW(app.hwnd_,WM_KEYDOWN,key,0);
+        check(!app.settings_.showInfo && !app.flipH_ && app.rotationSteps_==0,"photo shortcuts");
+        app.image_=LoadedImage{};
+        std::cout << "OK: photo menu, I/L/H, rotated bitmap payload, isolated clipboard\n";
+    }
+
+    static void VideoMenu(PachiriApp& app, Player& p, const fs::path& clip, bool portrait) {
+        p.path_=app.image_.path=clip.wstring();
+        auto waitSize=[&](int w,int h) {
+            const auto deadline=GetTickCount64()+3000;
+            while (GetTickCount64()<deadline) {
+                if (p.Integer("dwidth")==w && p.Integer("dheight")==h) return;
+                video::Api().wait_event(p.mpv_,.02);
+            }
+            check(false,"mpv display dimensions after rotation");
+        };
+        if (portrait) waitSize(180,320); else waitSize(320,180);
+        CommonMenu(p.BuildContextMenu(),false,false);
+        p.MediaCommand(MediaMenu::Right);
+        if (portrait) waitSize(320,180); else waitSize(180,320);
+        check(p.Integer("video-rotate")==90, "right rotation on top of camera metadata");
+        check(p.HandleKey('L',false,false),"L shortcut");
+        if (portrait) waitSize(180,320); else waitSize(320,180);
+        check(p.Integer("video-rotate")==0,"left undoes right");
+        p.MediaCommand(MediaMenu::Mirror);
+        auto mirror=[&](bool vertical) {
+            check(p.Property("vf")== (vertical ? L"@zenith-mirror:vflip" : L"@zenith-mirror:hflip"),
+                  "horizontal in displayed coordinates");
+        };
+        mirror(portrait);
+        p.HandleKey('R',false,false);
+        mirror(!portrait);
+        p.HandleKey('L',false,false);
+        mirror(portrait);
+        p.HandleKey('I',false,false);
+        CommonMenu(p.BuildContextMenu(),true,true);
+        const auto text=SerializeDetailsToText(app.infoSections_);
+        check(p.info_.hwnd && p.info_.presentedAlpha==255 && text.find(L"320 × 180")!=text.npos &&
+              text.find(L"h264")!=text.npos && text.find(clip.filename().wstring())!=text.npos,"video side panel");
+        if (portrait) check(text.find(L"Zenith Test Camera")!=text.npos,"phone camera tag");
+        int copies=0, effects=0, details=0;
+        app.testClipboard_=[&](UINT format,HGLOBAL data) {
+            if (format==CF_HDROP) {
+                wchar_t name[8192]{};
+                const auto drop=reinterpret_cast<HDROP>(data);
+                if (DragQueryFileW(drop,0xffffffff,nullptr,0)==1 && DragQueryFileW(drop,0,name,8192) &&
+                    fs::path(name)==clip) ++copies;
+            } else if (format==RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT)) {
+                auto* flag=static_cast<DWORD*>(GlobalLock(data));
+                if (flag && *flag==DROPEFFECT_COPY) ++effects;
+                if (flag) GlobalUnlock(data);
+            } else if (format==CF_UNICODETEXT) {
+                auto* s=static_cast<const wchar_t*>(GlobalLock(data));
+                if (s && text==s) ++details;
+                if (s) GlobalUnlock(data);
+            }
+            return true;
+        };
+        RightClickCopy(p.inputWnd_);
+        p.menuDismissTick_=0;
+        check(p.HandleKey('C',true,false) && copies==2 && effects==2,"menu and Ctrl+C copy video as file");
+        auto click=[&](D2D1_RECT_F rect) {
+            auto xy=Center(rect,app.dpi_);
+            SendMessageW(p.info_.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+            check(GetCapture()==app.hwnd_,"panel captures on press");
+            SendMessageW(app.hwnd_,WM_LBUTTONUP,0,xy);
+        };
+        click(app.infoCopyBtnRect_);
+        check(details==1,"copy information separately from video");
+        click(app.infoCloseBtnRect_);
+        check(!app.settings_.showInfo && !p.info_.bits,"close video panel on release");
+        app.testClipboard_={};
+        p.HandleKey('H',false,false);
+        check(!p.mirrored_ && p.Property("vf").empty(),"turn mirror off");
+        int paused=0;
+        check(video::Api().get_property(p.mpv_,"pause",MPV_FORMAT_FLAG,&paused)>=0 && paused,
+              "menu actions leave playback paused");
+        std::cout << "OK: video menu, rotated source=" << portrait << ", I/L/R/H, metadata and file drop\n";
+    }
+
+    static void Playback(PachiriApp& app, Player& p, const fs::path& clip, const fs::path& mobile) {
         auto& api = video::Api();
         p.mpv_ = api.create();
         check(p.mpv_ != nullptr, "create player for control checks");
@@ -404,18 +581,28 @@ struct CaptionTests {
         api.set_option_string(p.mpv_, "vo", "null");
         api.set_option_string(p.mpv_, "pause", "yes");
         check(api.initialize(p.mpv_) >= 0, "init player for control checks");
-        const auto path = video::ToUtf8(clip.wstring());
-        p.Command({"loadfile", path.c_str()});
-        const auto until = GetTickCount64() + 5000;
-        while (GetTickCount64() < until) {
-            if (api.wait_event(p.mpv_, 0.1)->event_id == MPV_EVENT_FILE_LOADED) { p.loaded_ = true; break; }
-        }
-        check(p.loaded_, "open test clip paused");
+        auto load=[&](const fs::path& file) {
+            const auto path=video::ToUtf8(file.wstring());
+            p.Command({"loadfile",path.c_str()});
+            const auto until=GetTickCount64()+5000;
+            while (GetTickCount64()<until) {
+                if (api.wait_event(p.mpv_,.1)->event_id==MPV_EVENT_FILE_LOADED) { p.loaded_=true; break; }
+            }
+            check(p.loaded_,"open test clip paused");
+        };
+        load(mobile);
+        VideoMenu(app,p,mobile,true);
+        p.HandleKey('R',false,false);
+        p.HandleKey('H',false,false);
+        p.ResetFileState();
+        load(clip);
+        check(p.Integer("video-rotate")==0 && p.Property("vf").empty(), "new file resets preview transforms");
+        VideoMenu(app,p,clip,false);
         p.duration_ = 1.0;
         p.paused_=true;
         p.hudAlpha_=1;
         p.hudMotion_.Reset(1);
-        auto get = reinterpret_cast<decltype(&mpv_get_property)>(GetProcAddress(api.dll, "mpv_get_property"));
+        auto get = api.get_property;
         auto paused = [&]() {
             int value = 0;
             check(get && get(p.mpv_, "pause", MPV_FORMAT_FLAG, &value) >= 0, "read pause");
@@ -442,10 +629,34 @@ struct CaptionTests {
         check(paused(), "stay paused on down");
         up(Player::ItemVolume);
         check(paused() && !p.muted_, "cancel play over mute");
+        p.SetVolume(60,false);
         down(Player::ItemVolume);
         check(!p.muted_, "mute waits");
         up(Player::ItemVolume);
         check(p.muted_, "mute on up");
+        auto volumePixels=[&](bool muted) {
+            const auto bar=p.Bar();
+            auto slider=bar.Middle(210,74);
+            const float start=slider.left+4, width=slider.right-4-start;
+            const int y=p.Px((slider.top+slider.bottom)/2);
+            const auto pixels=static_cast<const unsigned*>(p.bottom_.bits);
+            auto color=[&](float at) { return pixels[y*p.bottom_.w+p.Px(start+at*width)]; };
+            const auto fill=muted ? 0xff696d74u : 0xff9cdafau;
+            check(color(.25f)==fill && color(.6f)==fill, "volume fill and knob share color and position");
+            check(color(.9f)==(muted ? 0xff474a50u : 0xff56595fu), "volume track color preserved");
+            const auto icon=bar.Middle(154);
+            bool red=false;
+            for (int j=p.Px(icon.top); j<p.Px(icon.bottom); ++j)
+                for (int i=p.Px(icon.left); i<p.Px(icon.right); ++i)
+                    red |= pixels[j*p.bottom_.w+i]==0xffff5d62u;
+            check(red==muted, "red speaker only when silent");
+        };
+        volumePixels(true);
+        p.HandleKey('M',false,false);
+        check(!p.muted_ && p.volume_==60,"unmute retains the original level");
+        volumePixels(false);
+        p.HandleKey('M',false,false);
+        std::cout << "OK: red muted speaker, darker volume fill and knob, original volume on unmute\n";
         const auto oldVolume = p.volume_;
         down(Player::ItemVolSlider);
         check(p.volume_ == oldVolume, "volume waits");
