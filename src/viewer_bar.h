@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui_draw.h"
+#include "appearance.h"
 #include <algorithm>
 #include <dwrite.h>
 #include <string>
@@ -12,13 +13,19 @@ namespace ViewerBar {
 struct Motion {
     float value = 0, from = 0, to = 0;
     ULONGLONG start = 0, duration = 0;
+    bool gentleOpen = false;
     void Reset(float v) { value = from = to = v; duration = 0; }
     bool Moving() const { return duration != 0; }
     bool Tick(ULONGLONG now) {
         if (!Moving()) return false;
         const float u = (float)(now - start) / duration;
         if (u >= 1.f) Reset(to);
-        else value = to + (from - to)*(1-u)*(1-u)*(1-u);
+        else {
+            const float remaining=1-u;
+            // A quadratic opening makes a smaller first step. Keep the
+            // original cubic curve for closing and for the player HUD.
+            value = to + (from-to)*remaining*remaining*(gentleOpen && to==1.f ? 1.f : remaining);
+        }
         return true;
     }
     void Aim(float target, ULONGLONG now, ULONGLONG ms = 180) {
@@ -31,9 +38,28 @@ struct Motion {
     }
 };
 
-inline D2D1_COLOR_F Accent() { return D2D1::ColorF(0x9cdafa); }
-inline D2D1_COLOR_F Active() { return D2D1::ColorF(0x394650); }
+struct StripMotion : Motion {
+    StripMotion() { gentleOpen=true; }
+};
+
 inline D2D1_COLOR_F Hover() { return D2D1::ColorF(0x42454a); }
+
+inline void Highlight(ID2D1RenderTarget* t, ID2D1SolidColorBrush* b, D2D1_RECT_F r,
+                      const Appearance::Style& style, float alpha, bool hover, bool solid=false) {
+    const auto box=D2D1::RoundedRect(r,6,6);
+    b->SetColor(D2D1::ColorF(solid ? style.accent : style.selected,alpha));
+    t->FillRoundedRectangle(box,b);
+    if (style.edge || hover) {
+        b->SetColor(D2D1::ColorF(style.edge ? 0xffffff : (solid ? style.accentText : style.selectedText),
+                                 alpha*(style.edge ? .8f : .45f)));
+        t->DrawRoundedRectangle(box,b,1.f);
+    }
+}
+
+inline void MoreDots(ID2D1RenderTarget* t, ID2D1Brush* b, float x, float y) {
+    for (float dx : {-4.75f,0.f,4.75f})
+        t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x+dx,y),1.45f,1.45f),b);
+}
 
 // The caption hit area is the same width as Minimize. Only the smaller
 // rounded square is highlighted, leaving the three dots visually centered.
@@ -46,8 +72,7 @@ inline void More(ID2D1RenderTarget* t, ID2D1SolidColorBrush* b, IDWriteTextForma
         t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x-16,y-15,x+16,y+15),5,5),b);
     }
     color(hover ? Palette::PrimaryHover() : Palette::IconNormal());
-    for (float dx : {-4.75f,0.f,4.75f})
-        t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x+dx,y),1.45f,1.45f),b);
+    MoreDots(t,b,x,y);
     if (!hover || !tooltip || !font || alpha<.7f) return;
     const auto tip=D2D1::RectF(x-23,r.bottom+6,x+23,r.bottom+34);
     color(Palette::SurfaceSolid());

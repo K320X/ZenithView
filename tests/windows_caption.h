@@ -169,6 +169,7 @@ struct CaptionTests {
             Alignment(app,player);
             std::cout << "OK: photo, crop, thumbnails and video controls at " << dpi << " dpi\n";
         }
+        ColorChecks(app,player);
         MotionChecks();
         Overlay(app,player);
         PhotoMenu(app,photoPath);
@@ -302,9 +303,48 @@ struct CaptionTests {
         }
     }
 
+    static void ColorChecks(PachiriApp& app, Player& p) {
+        using namespace Appearance;
+        auto parse=[](const wchar_t* s) { return Parse(std::wstring_view(s)); };
+        check(parse(L"  #abc ")==0xaabbcc && parse(L"Ff4017")==0xff4017 && parse(L"#000000")==0,
+              "paste shorthand, mixed case or black");
+        check(!parse(L"#") && !parse(L"0xff00ff") && !parse(L"#ff00ff80") && !parse(L"12345g"),"reject malformed hex");
+        check(Ink(0xfff2d6)==0 && Ink(0x030403)==0xffffff && Ink(0xff4017)==0,"automatic foreground");
+        for (unsigned r=0;r<256;r+=17) for (unsigned g=0;g<256;g+=17) for (unsigned b=0;b<256;b+=17) {
+            Style s((r<<16)|(g<<8)|b);
+            check(Contrast(s.accent,s.accentText)>=4.5 && Contrast(s.selected,s.selectedText)>=4.5,
+                  "contrast on solid and selected buttons");
+            check(s.selectedText==s.accent || s.selected==s.accent,"preserve the chosen RGB");
+        }
+        Picker model{Sky};
+        HWND dlg=CreateDialogParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_ACCENT),
+                                    app.hwnd_,Picker::Proc,(LPARAM)&model);
+        check(dlg && !IsWindowVisible(dlg) && IsWindowEnabled(GetDlgItem(dlg,IDOK)),"native hex dialog");
+        SetDlgItemTextW(dlg,IDC_HEX,L"bad input");
+        check(!model.valid && !IsWindowEnabled(GetDlgItem(dlg,IDOK)),"disable invalid hex");
+        SetDlgItemTextW(dlg,IDC_HEX,L"#ff4017");
+        check(model.valid && model.rgb==0xff4017 && IsWindowEnabled(GetDlgItem(dlg,IDOK)),"live hex preview");
+        DestroyWindow(dlg);
+        check(app.settings_.accentRgb==Sky,"editing the preview has no side effects");
+        app.PhotoCommand(MediaMenu::ColorBase+2);
+        AppSettings stored;
+        stored.Load();
+        check(stored.accentRgb==Presets[2].rgb && p.AccentStyle().accent==stored.accentRgb,"shared persistent accent");
+        Swatches dots;
+        auto menu=app.BuildPhotoMenu(&dots);
+        const auto sub=GetSubMenu(menu,7);
+        check(sub && (GetMenuState(sub,MediaMenu::ColorBase+2,MF_BYCOMMAND)&MF_CHECKED) && dots.items[2],
+              "checked preset with a color sample");
+        DestroyMenu(menu);
+        app.PhotoCommand(MediaMenu::ColorBase);
+        stored.Load();
+        check(stored.accentRgb==Sky && p.AccentStyle().accent==Sky,"restore original color in both modes");
+        std::cout << "OK: native hexadecimal dialog, shared accents and contrast on 4096 colors\n";
+    }
+
     static void MotionChecks() {
         for (float end : {0.f,1.f}) {
-            ViewerBar::Motion m;
+            ViewerBar::StripMotion m;
             m.Reset(1-end);
             m.Aim(end,1000);
             float previousStep = 1.f;
@@ -312,6 +352,7 @@ struct CaptionTests {
                 const float before = m.value;
                 m.Tick(1000+i*15);
                 const float step = std::abs(m.value-before);
+                if (end==1 && i==1) check(step<.17f,"gentle first opening step");
                 check(step>0 && step<previousStep && m.value>=0 && m.value<=1, "strip deceleration without overshoot");
                 previousStep = step;
             }
@@ -339,6 +380,27 @@ struct CaptionTests {
         p.Layout();
         check(p.StripPixels()==p.Px(STRIP_HEIGHT), "strip shown");
         check(p.timeline_.bits && p.bottom_.bits, "render controls and seek line");
+        app.BuildWindowButtons(app.GetClientDips());
+        app.mouseX_=app.mouseY_=-1000;
+        auto& top=p.top_;
+        check(top.Begin(p.factory_.Get(),top.w,top.h,p.dpi_,0),"prepare transparent caption");
+        app.DrawWindowButtons(top.rt.Get(),top.brush.Get(),0,1);
+        top.EndAndPresent();
+        unsigned seen=0;
+        for (int j=0;j<p.Px(36);++j) for (int i=top.w-p.Px(178);i<top.w;++i) {
+            if (!static_cast<const unsigned*>(top.bits)[j*top.w+i]) continue;
+            int button=(top.w-1-i)/p.Px(44);
+            check(button<4 && std::abs(top.w-i-p.Px(22+44*button))<=p.Px(9) &&
+                  std::abs(j-p.Px(17))<=p.Px(9),"no residual rectangle behind caption icons");
+            seen|=1u<<button;
+        }
+        check(seen==15,"all four icons remain visible");
+        p.MediaCommand(MediaMenu::ColorBase+4);
+        const int row=p.VideoAreaHeight()-p.Px(p.kBotH)+p.Px(p.Bar().box.top)-p.lastRailY_-1;
+        check(row>=0 && row<p.timeline_.h &&
+              static_cast<const unsigned*>(p.timeline_.bits)[row*p.timeline_.w+p.timeline_.w/4]==
+              (0xff000000u|Appearance::Presets[4].rgb),"accent updates while paused");
+        p.MediaCommand(MediaMenu::ColorBase);
         const auto dots=p.TopItems().front();
         check(dots.id==Player::ItemWinMore && !wcscmp(dots.tip,L"Más"), "caption starts with More");
         auto tipPixels=[&]() {
@@ -444,6 +506,12 @@ struct CaptionTests {
         p.paused_=true;
         check(p.HudWanted(), "pause keeps controls");
         reveal(0);
+        p.hudMotion_.Reset(0);
+        p.hudAlpha_=0;
+        p.ShowFileControls();
+        p.Layout();
+        check(!p.hudMotion_.Moving() && p.hudAlpha_==1.f && p.bottom_.presentedAlpha==255 &&
+              p.timeline_.presentedAlpha==255,"file changes start with the whole bar visible");
         p.ResetFileState();
         p.lastActivity_=GetTickCount64();
         std::cout << "OK: native Direct2D overlays, idle, 50/100ms synchronized fade with/without strip, reversal\n";
@@ -460,6 +528,10 @@ struct CaptionTests {
         }
         check(!!(GetMenuState(menu,MediaMenu::Info,MF_BYCOMMAND)&MF_CHECKED)==info,"panel checkmark");
         check(!!(GetMenuState(menu,MediaMenu::Mirror,MF_BYCOMMAND)&MF_CHECKED)==mirrored,"mirror checkmark");
+        const auto colors=GetSubMenu(menu,7);
+        check(colors && GetMenuItemCount(colors)==(int)std::size(Appearance::Presets)+2 &&
+              GetMenuItemID(colors,GetMenuItemCount(colors)-1)==MediaMenu::CustomColor &&
+              (GetMenuState(colors,MediaMenu::ColorBase,MF_BYCOMMAND)&MF_CHECKED),"default and custom colors");
         DestroyMenu(menu);
     }
 

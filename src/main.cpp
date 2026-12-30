@@ -21,6 +21,7 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -271,6 +272,7 @@ public:
         }
 
         settings_.Load();
+        accent_=Appearance::Style(settings_.accentRgb);
 
         if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
             if (parallelDecodeThread.joinable()) parallelDecodeThread.join();
@@ -402,7 +404,9 @@ public:
 
     int Run() {
         MSG msg{};
-        while (GetMessageW(&msg, nullptr, 0, 0)) {
+        for (;;) {
+            if (PumpStripFrame()) continue;
+            if (GetMessageW(&msg,nullptr,0,0)<=0) break;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -410,6 +414,7 @@ public:
     }
 
     ~PachiriApp() {
+        StopStripClock();
         if (setupThread_.joinable()) setupThread_.join(); // closed while installing: let it finish
         video_.reset();
         if (folderScanThread_.joinable()) folderScanThread_.join();
@@ -767,6 +772,64 @@ private:
         }
     }
 
+    static ULONGLONG StripTime() {
+        using namespace std::chrono;
+        return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    }
+
+    void StopStripClock() {
+        if (stripClock_) CloseHandle(stripClock_);
+        stripClock_=nullptr;
+    }
+
+    void ScheduleStripFrame() {
+        if (!photoStrip_.Moving() || minimized_ || VideoActive()) { StopStripClock(); return; }
+        // A one-shot timer for this 180 ms transition only. Schedule against
+        // the start time, so drawing a slow frame never adds delay to the rest.
+        if (!stripClock_) {
+            constexpr DWORD highResolution=0x2; // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+            stripClock_=CreateWaitableTimerExW(nullptr,nullptr,highResolution,TIMER_MODIFY_STATE|SYNCHRONIZE);
+            if (!stripClock_) return; // older Windows: use the existing HUD timer
+        }
+        const auto elapsed=StripTime()-photoStrip_.start;
+        const auto frame=elapsed*60/1000+1;
+        const auto next=(std::min)(photoStrip_.duration,(frame*1000+59)/60);
+        LARGE_INTEGER due{};
+        due.QuadPart=-10000LL*(LONGLONG)(next>elapsed ? next-elapsed : 1);
+        if (!SetWaitableTimer(stripClock_,&due,0,nullptr,nullptr,FALSE)) StopStripClock();
+    }
+
+    void AnimateStrip(bool show) {
+        photoStrip_.Aim(show ? 1.f : 0.f,StripTime());
+        ScheduleStripFrame();
+        KickAnim();
+    }
+
+    bool AdvancePhotoStrip() {
+        if (!photoStrip_.Moving() || !photoStrip_.Tick(StripTime()) || VideoActive()) return false;
+        if (fitMode_) ResetViewFit();
+        return true;
+    }
+
+    bool PumpStripFrame() {
+        if (!stripClock_) return false;
+        const auto result=MsgWaitForMultipleObjectsEx(1,&stripClock_,50,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        if (result==WAIT_OBJECT_0+1) {
+            MSG pending{};
+            // Handle sent messages too, without blocking on GetMessage if
+            // the queue contains no posted input after the callback returns.
+            return !PeekMessageW(&pending,nullptr,0,0,PM_NOREMOVE);
+        }
+        if (result!=WAIT_OBJECT_0) { StopStripClock(); return false; }
+        const bool changed=AdvancePhotoStrip();
+        ScheduleStripFrame();
+        if (changed) {
+            InvalidateRect(hwnd_,nullptr,FALSE);
+            UpdateWindow(hwnd_);
+        }
+        return true;
+    }
+
     float GetViewportBottomMargin() const {
         if (cropMode_ || folderFiles_.size() <= 1) return 0;
         if (photoStrip_.Moving()) return STRIP_HEIGHT * photoStrip_.value;
@@ -907,8 +970,7 @@ private:
 
         if (!VideoActive() && folderFiles_.size() <= 1 && files.size() > 1 && settings_.showThumbnails) {
             photoStrip_.Reset(0);
-            photoStrip_.Aim(1,GetTickCount64());
-            KickAnim();
+            AnimateStrip(true);
         }
         folderFiles_ = std::move(files);
         currentIndex_ = foundIdx;
@@ -953,15 +1015,7 @@ private:
             LoadVideoCurrent(filePath);
             return;
         }
-        if (VideoActive() && folderFiles_.size() > 1) {
-            photoStrip_.Reset(std::clamp(video_->StripPixels()*96.f / dpi_ / STRIP_HEIGHT, 0.f, 1.f));
-            photoStrip_.Aim(settings_.showThumbnails ? 1.f : 0.f,GetTickCount64());
-        }
-        // Back to photos: the video player is destroyed completely (no memory or CPU left behind)
-        CloseVideo();
-        stripContext_ = StripContext::Photo;
-        SyncThumbWorker();
-
+        const bool fromVideo=VideoActive();
         const LoadOptions opts = DisplayLoadOptions();
         LoadedImage loaded;
         // Use the background-prefetched decode if available (instant navigation)
@@ -970,6 +1024,17 @@ private:
             EnsureWicFactory();
             ok = wicFactory_ && LoadImageFile(wicFactory_.Get(), filePath, loaded, opts);
         }
+
+        // Keep the previous controls on screen through the photo decode.
+        if (fromVideo) {
+            const float shown=video_->StripPixels()*96.f/dpi_/STRIP_HEIGHT;
+            CloseVideo();
+            photoStrip_.Reset(std::clamp(shown,0.f,1.f));
+            AnimateStrip(settings_.showThumbnails && folderFiles_.size()>1);
+            if (settings_.showHud) hudAlpha_=winBtnsAlpha_=1.f;
+        }
+        stripContext_ = StripContext::Photo;
+        SyncThumbWorker();
 
         if (ok) {
             image_ = std::move(loaded);
@@ -1003,6 +1068,7 @@ private:
         KickAnim();
         if (!deferGpuUpload) {
             InvalidateRect(hwnd_, nullptr, FALSE);
+            if (fromVideo) UpdateWindow(hwnd_);
         }
     }
 
@@ -1025,6 +1091,8 @@ private:
 
     pachiri_video::VideoMode::Host MakeVideoHost() {
         pachiri_video::VideoMode::Host h;
+        h.accent=&accent_;
+        h.chooseAccent=[this](UINT cmd) { ChangeAccent(cmd); };
         // Navigation and closing are posted: they may destroy the very control that was clicked
         h.navigate = [this](int d) { PostMessageW(hwnd_, WM_APP_VIDEO_NAV, (WPARAM)(d > 0 ? 1 : 0), 0); };
         h.fileCount = [this]() { return (int)folderFiles_.size(); };
@@ -1105,6 +1173,7 @@ private:
     }
 
     void LoadVideoCurrent(const std::wstring& filePath, double startAt = 0.0) {
+        StopStripClock();
         image_ = LoadedImage{};
         image_.path = filePath;
         frameBitmaps_.clear();
@@ -1575,14 +1644,14 @@ private:
         }
         if (!photoStrip_.Moving()) photoStrip_.Reset(settings_.showThumbnails ? 1.f : 0.f);
         settings_.showThumbnails = !settings_.showThumbnails;
-        photoStrip_.Aim(settings_.showThumbnails ? 1.f : 0.f, GetTickCount64());
-        KickAnim();
         settings_.Save();
         thumbWorker_.SetEnabled(settings_.showThumbnails);
         if (settings_.showThumbnails) {
             CenterThumbStripOnCurrent();
             RequestVisibleThumbnails();
         }
+        // Start after settings I/O, so a slow write cannot skip the opening frames.
+        AnimateStrip(settings_.showThumbnails);
         if (fitMode_) ResetViewFit();
         ShowToast(settings_.showThumbnails ? L"Miniaturas activadas" : L"Miniaturas ocultas");
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1628,18 +1697,34 @@ private:
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
-    bool HasPhotoMenu() const { return !cropMode_ && !image_.frames.empty(); }
+    bool HasPhotoMenu() const { return !cropMode_; }
 
-    HMENU BuildPhotoMenu() const {
+    void ChangeAccent(UINT cmd) {
+        if (!MediaMenu::IsColor(cmd)) return;
+        const auto chosen=cmd==MediaMenu::CustomColor ? Appearance::Picker{accent_.accent}.Show(hwnd_) :
+            std::optional<unsigned>(Appearance::Presets[cmd-MediaMenu::ColorBase].rgb);
+        if (!chosen || *chosen==accent_.accent) return;
+        settings_.accentRgb=*chosen;
+        accent_=Appearance::Style(*chosen);
+        settings_.Save();
+        InvalidateRect(hwnd_,nullptr,FALSE);
+    }
+
+    HMENU BuildPhotoMenu(Appearance::Swatches* swatches=nullptr) const {
         HMENU menu=CreatePopupMenu();
         if (!menu) return nullptr;
-        MediaMenu::Append(menu,settings_.showInfo,flipH_);
+        if (image_.frames.empty()) {
+            MediaMenu::AddColors(menu,accent_.accent,dpi_,swatches);
+            return menu;
+        }
+        MediaMenu::Append(menu,settings_.showInfo,flipH_,accent_.accent,dpi_,swatches);
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         AppendMenuW(menu,MF_STRING,1,L"Mostrar en el Explorador\tCtrl+E");
         return menu;
     }
 
     void PhotoCommand(UINT id) {
+        if (MediaMenu::IsColor(id)) { ChangeAccent(id); return; }
         switch (id) {
             case MediaMenu::Copy: ExecuteAction(ToolAction::CopyImage); break;
             case MediaMenu::Info: ExecuteAction(ToolAction::InfoToggle); break;
@@ -1652,7 +1737,8 @@ private:
 
     void ShowPhotoMenu(POINT pt, bool fromButton = false) {
         if (!HasPhotoMenu() || photoMenuOpen_) return;
-        HMENU menu=BuildPhotoMenu();
+        Appearance::Swatches swatches;
+        HMENU menu=BuildPhotoMenu(&swatches);
         if (!menu) return;
         photoMenuOpen_=true;
         InvalidateRect(hwnd_,nullptr,FALSE);
@@ -1937,13 +2023,13 @@ private:
     }
 
     void DrainReadyThumbnails() {
-        if (!StripOn() || !EnsureDeviceResources()) return;
+        thumbsPending_=false;
+        if (!StripOn()) return;
         auto ready = thumbWorker_.DrainReady();
         uint64_t curGen = thumbWorker_.GetGeneration();
         D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
 
-        bool any = false;
         for (const auto& item : ready) {
             if (item.generation != curGen) continue;
             ComPtr<ID2D1Bitmap> bmp;
@@ -1959,10 +2045,8 @@ private:
                     thumbBitmaps_.erase(evict);
                     thumbLoadedSet_.erase(evict);
                 }
-                any = true;
             }
         }
-        if (any) InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
     // ---- Layout UI Buttons ----
@@ -2187,18 +2271,6 @@ private:
         const float sw = 1.55f;
 
         switch (act) {
-        case ToolAction::WinMinimize: {
-            UiIcons::WinMinimize(rt_.Get(), brush_.Get(), cx, cy);
-            break;
-        }
-        case ToolAction::WinMaximize: {
-            UiIcons::WinMaximize(rt_.Get(), brush_.Get(), cx, cy, IsZoomed(hwnd_) != FALSE);
-            break;
-        }
-        case ToolAction::WinClose: {
-            UiIcons::WinClose(rt_.Get(), brush_.Get(), cx, cy);
-            break;
-        }
         case ToolAction::Prev: {
             UiIcons::Prev(rt_.Get(), brush_.Get(), cx, cy, sw);
             break;
@@ -2283,6 +2355,7 @@ private:
     // ---- Render ----
     void Render() {
         if (!EnsureDeviceResources()) return;
+        if (thumbsPending_) DrainReadyThumbnails();
         if (VideoActive()) { RenderUnderVideo(); return; }
         BuildButtons();
 
@@ -2388,39 +2461,44 @@ private:
             rt_->DrawTextW(header.c_str(), (UINT32)header.size(), tfTopTitle_.Get(), titleRc, brush_.Get());
         }
 
-        // The extra menu shares the hover area with the existing caption buttons.
-        float btnA = (std::max)(hudA, winBtnsA);
-        if (btnA < 0.02f) return;
+        DrawWindowButtons(rt_.Get(),brush_.Get(),hudA,winBtnsA);
+    }
 
-        // When main HUD is hidden and only top-right buttons are peeking out, draw a crisp dark neutral backdrop so they stay legible over bright photos
-        float standaloneA = (std::max)(0.0f, winBtnsA - hudA);
-        if (standaloneA > 0.02f && !winButtons_.empty()) {
-            D2D1_RECT_F groupRc = D2D1::RectF(winButtons_.front().rect.left, 0.0f, sz.width, WINBTN_H);
-            D2D1_COLOR_F bg = Palette::Surface(); bg.a *= (0.90f * standaloneA);
-            brush_->SetColor(bg);
-            rt_->FillRectangle(groupRc, brush_.Get());
-            D2D1_COLOR_F bd = Palette::Border(); bd.a *= (0.85f * standaloneA);
-            brush_->SetColor(bd);
-            rt_->DrawLine(D2D1::Point2F(groupRc.left, 0.0f), D2D1::Point2F(groupRc.left, groupRc.bottom), brush_.Get(), 1.0f);
-            rt_->DrawLine(D2D1::Point2F(groupRc.left, groupRc.bottom), D2D1::Point2F(groupRc.right, groupRc.bottom), brush_.Get(), 1.0f);
-        }
-
+    void DrawWindowButtons(ID2D1RenderTarget* canvas, ID2D1SolidColorBrush* ink, float hudA, float winBtnsA) {
+        const float btnA=(std::max)(hudA,winBtnsA);
+        if (btnA<.02f) return;
         for (const auto& b : winButtons_) {
-            bool hov = Hovered({b.action}, b.rect);
-            if (b.action == ToolAction::WinMore) {
-                ViewerBar::More(rt_.Get(),brush_.Get(),tfUi_.Get(),b.rect,btnA,hov,
-                                !photoMenuOpen_ && !buttonPress_.Active());
+            const bool hov=Hovered({b.action},b.rect);
+            const float x=(b.rect.left+b.rect.right)*.5f, y=(b.rect.top+b.rect.bottom)*.5f;
+            auto glyph=[&](float cy) {
+                switch (b.action) {
+                    case ToolAction::WinMore: ViewerBar::MoreDots(canvas,ink,x,cy); break;
+                    case ToolAction::WinMinimize: UiIcons::WinMinimize(canvas,ink,x,cy); break;
+                    case ToolAction::WinMaximize: UiIcons::WinMaximize(canvas,ink,x,cy,IsZoomed(hwnd_)!=FALSE); break;
+                    case ToolAction::WinClose: UiIcons::WinClose(canvas,ink,x,cy); break;
+                    default: break;
+                }
+            };
+            // Keep the photo visible between the controls. Only the strokes
+            // get a fine shadow when the full-width header has faded away.
+            if (!hov && btnA>hudA) {
+                ink->SetColor(D2D1::ColorF(0x000000,.65f*(btnA-hudA)));
+                glyph(y+1.f);
+            }
+            if (b.action==ToolAction::WinMore) {
+                ViewerBar::More(canvas,ink,tfUi_.Get(),b.rect,btnA,hov,!photoMenuOpen_ && !buttonPress_.Active());
                 continue;
             }
             if (hov) {
-                D2D1_COLOR_F fill = b.danger ? Palette::CloseHover() : Palette::Hover();
-                fill.a *= btnA;
-                brush_->SetColor(fill);
-                rt_->FillRectangle(b.rect, brush_.Get());
+                auto fill=b.danger ? Palette::CloseHover() : Palette::Hover();
+                fill.a*=btnA;
+                ink->SetColor(fill);
+                canvas->FillRectangle(b.rect,ink);
             }
-            D2D1_COLOR_F ic = hov ? Palette::PrimaryHover() : Palette::IconNormal();
-            ic.a *= btnA;
-            DrawVectorIcon(b.action, b.rect, ic);
+            auto ic=hov ? Palette::PrimaryHover() : Palette::IconNormal();
+            ic.a*=btnA;
+            ink->SetColor(ic);
+            glyph(y);
         }
     }
 
@@ -2473,10 +2551,14 @@ private:
         for (const auto& b : buttons_) {
             const bool hov = b.enabled && Hovered({b.action}, b.rect);
             const bool bright = b.primary && b.enabled;
-            brush_->SetColor(bright ? (hov ? Palette::PrimaryHover() : Palette::PrimaryFill())
-                                    : (hov ? Palette::Active() : Palette::Hover()));
-            rt_->FillRoundedRectangle(D2D1::RoundedRect(b.rect, 8.0f, 8.0f), brush_.Get());
-            brush_->SetColor(bright ? Palette::PrimaryText() : (b.enabled ? Palette::TextPrimary() : Palette::TextMuted()));
+            if (bright) {
+                ViewerBar::Highlight(rt_.Get(),brush_.Get(),b.rect,accent_,1.f,hov,true);
+                brush_->SetColor(D2D1::ColorF(accent_.accentText));
+            } else {
+                brush_->SetColor(hov ? Palette::Active() : Palette::Hover());
+                rt_->FillRoundedRectangle(D2D1::RoundedRect(b.rect, 8.0f, 8.0f), brush_.Get());
+                brush_->SetColor(b.enabled ? Palette::TextPrimary() : Palette::TextMuted());
+            }
             rt_->DrawTextW(b.label.c_str(), (UINT32)b.label.size(), b.primary ? tfUiBold_.Get() : tfUi_.Get(), b.rect, brush_.Get());
         }
     }
@@ -2516,7 +2598,7 @@ private:
         D2D1_RECT_F dst = D2D1::RectF(0, 0, bmpSz.width, bmpSz.height);
         if (dc_) {
             // Crisp high-quality downscaling at rest; cheap linear while panning/zooming for max fluidity
-            bool interacting = panning_ || zoomAnimActive_ || cropDragging_ != CropHandle::None;
+            bool interacting = panning_ || zoomAnimActive_ || photoStrip_.Moving() || cropDragging_ != CropHandle::None;
             D2D1_INTERPOLATION_MODE im = D2D1_INTERPOLATION_MODE_LINEAR;
             if (physZoom >= 3.5f) im = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
             else if (!interacting && physZoom * bmpScale < 0.999f) im = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
@@ -2620,21 +2702,24 @@ private:
             bool hov = b.enabled && Hovered({b.action}, b.rect);
             if (hov) hoveredBtn = &b;
 
-            if (b.primary) {
+            const bool save=b.action==ToolAction::SaveEdit;
+            if (save || b.toggled) {
+                ViewerBar::Highlight(rt_.Get(),brush_.Get(),b.rect,accent_,a,hov,save);
+            } else if (b.primary) {
                 D2D1_COLOR_F fill = hov ? Palette::PrimaryHover() : Palette::PrimaryFill();
                 fill.a *= a;
                 brush_->SetColor(fill);
                 rt_->FillRoundedRectangle(D2D1::RoundedRect(b.rect, 7.0f, 7.0f), brush_.Get());
-            } else if (hov || b.toggled) {
-                D2D1_COLOR_F fill = b.danger && hov ? Palette::DangerHover()
-                                  : (b.toggled ? ViewerBar::Active() : ViewerBar::Hover());
+            } else if (hov) {
+                D2D1_COLOR_F fill = b.danger ? Palette::DangerHover() : ViewerBar::Hover();
                 fill.a *= a;
                 brush_->SetColor(fill);
                 rt_->FillRoundedRectangle(D2D1::RoundedRect(b.rect, 7.0f, 7.0f), brush_.Get());
             }
 
             if (b.isText) {
-                D2D1_COLOR_F tc = b.primary ? Palette::PrimaryText() : Palette::TextPrimary();
+                D2D1_COLOR_F tc = save ? D2D1::ColorF(accent_.accentText) : b.toggled ? D2D1::ColorF(accent_.selectedText) :
+                    b.primary ? Palette::PrimaryText() : Palette::TextPrimary();
                 tc.a *= a;
                 brush_->SetColor(tc);
                 if (unified) ViewerBar::Digits(rt_.Get(),brush_.Get(),dwriteFactory_.Get(),
@@ -2642,7 +2727,7 @@ private:
                 else rt_->DrawTextW(b.label.c_str(), (UINT32)b.label.size(),
                     b.primary ? tfUiBold_.Get() : tfUi_.Get(), b.rect, brush_.Get());
             } else {
-                D2D1_COLOR_F ic = b.enabled ? (b.toggled ? ViewerBar::Accent() : Palette::IconNormal()) : Palette::IconDisabled();
+                D2D1_COLOR_F ic = b.enabled ? (b.toggled ? D2D1::ColorF(accent_.selectedText) : Palette::IconNormal()) : Palette::IconDisabled();
                 ic.a *= a;
                 DrawVectorIcon(b.action, b.rect, ic);
             }
@@ -2734,7 +2819,11 @@ private:
             }
 
             if (isSel) {
-                brush_->SetColor(Palette::PrimaryFill());
+                if (accent_.edge) {
+                    brush_->SetColor(D2D1::ColorF(0xffffff,.8f));
+                    rt_->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), brush_.Get(), 4.0f);
+                }
+                brush_->SetColor(D2D1::ColorF(accent_.accent));
                 rt_->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), brush_.Get(), 2.0f);
             } else if (isHov) {
                 brush_->SetColor(Palette::TextMuted());
@@ -3256,7 +3345,10 @@ private:
             return 0;
 
         case WM_APP_THUMB_READY:
-            DrainReadyThumbnails();
+            thumbsPending_=true;
+            // Batch new bitmaps into the next animation frame. A paint per
+            // decoded file can starve the lower-priority WM_TIMER messages.
+            if (VideoActive() || !photoStrip_.Moving()) InvalidateRect(hwnd_,nullptr,FALSE);
             return 0;
 
         case WM_APP_FOLDER_READY:
@@ -3271,11 +3363,10 @@ private:
             } else if (wp == TIMER_HUD_FADE) {
                 bool needRepaint = false;
                 ULONGLONG now = GetTickCount64();
-                if (photoStrip_.Tick(now) && !VideoActive()) {
-                    if (fitMode_) ResetViewFit();
-                    if (!photoStrip_.Moving() && !settings_.showThumbnails) ClearThumbCache();
-                    needRepaint = true;
-                }
+                // Modal loops can temporarily take over dispatch. Settle
+                // any overdue motion there and keep WM_TIMER as the fallback.
+                if (stripClock_ && StripTime()-photoStrip_.start>photoStrip_.duration+24) StopStripClock();
+                if (!stripClock_ && AdvancePhotoStrip()) needRepaint=true;
 
                 // Main HUD: visible if (crop/empty) OR (saved ShowHud is active AND cursor is inside window)
                 const bool keepHud = buttonPress_.Active() && hudAlpha_ > 0.25f;
@@ -3666,6 +3757,7 @@ private:
     float dpi_ = 96.0f;
 
     AppSettings settings_;
+    Appearance::Style accent_;
     ComPtr<ID2D1Factory> d2dFactory_;
     ComPtr<IDWriteFactory> dwriteFactory_;
     ComPtr<IWICImagingFactory> wicFactory_;
@@ -3687,7 +3779,9 @@ private:
     std::unique_ptr<pachiri_video::VideoMode> video_; // created the first time a video is opened
     enum class StripContext { Opened, Photo, Video };
     std::wstring pendingRecycle_;
-    ViewerBar::Motion photoStrip_;
+    ViewerBar::StripMotion photoStrip_;
+    HANDLE stripClock_=nullptr;
+    bool thumbsPending_=false;
     StripContext stripContext_ = StripContext::Opened; // what was on screen before the current file
     bool videoStrip_ = false;                          // thumbnail strip under videos
     bool fullResRequested_ = false;

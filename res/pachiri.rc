@@ -1,10 +1,25 @@
 #include "version.h" // in src
 #include "app_id.h"
+#include "color_ids.h"
 
 101 ICON "zenith.ico"
 
 // Manifest: Per-Monitor V2 DPI, modern dialogs (Common Controls 6), long paths
 1 24 "pachiri.manifest"
+
+// Popup with caption, system menu, centered, modal frame, Segoe UI.
+IDD_ACCENT DIALOGEX 0, 0, 217, 122
+STYLE 0x80C808C0
+CAPTION "Color de acento"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Código &hexadecimal", -1, 12, 10, 193, 11
+    EDITTEXT        IDC_HEX, 12, 24, 106, 16, 0x80
+    PUSHBUTTON      "&Paleta…", IDC_PICK, 125, 23, 80, 18
+    CONTROL         "", IDC_SAMPLE, "STATIC", 0x5000000D, 12, 49, 193, 32
+    DEFPUSHBUTTON   "Aplicar", 1, 82, 93, 59, 18
+    PUSHBUTTON      "Cancelar", 2, 146, 93, 59, 18
+END
 
 1 VERSIONINFO
 FILEVERSION     PACHIRI_VERSION_NUM

@@ -6,18 +6,20 @@
 #include <windows.h>
 #include <d2d1.h>
 
-// Windows 11's interface font. Windows 10 does not have it, and DirectWrite does not say so: it would draw with
-// whatever it finds.
-inline const wchar_t* UiFontFamily() {
-    static const wchar_t* family = [] {
+inline DWORD WindowsBuildNumber() {
+    static const DWORD build = [] {
         using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
         OSVERSIONINFOW v{};
         v.dwOSVersionInfoSize = sizeof(v);
         const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
         const auto getVersion = ntdll ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
-        return (getVersion && getVersion(&v) == 0 && v.dwBuildNumber >= 22000) ? L"Segoe UI Variable" : L"Segoe UI";
+        return getVersion && getVersion(&v)==0 ? v.dwBuildNumber : 0UL;
     }();
-    return family;
+    return build;
+}
+
+inline const wchar_t* UiFontFamily() {
+    return WindowsBuildNumber()>=22000 ? L"Segoe UI Variable" : L"Segoe UI";
 }
 
 // Pure desaturated neutral dark gray palette (ZERO blue tint)

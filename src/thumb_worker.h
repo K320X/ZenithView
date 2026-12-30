@@ -210,8 +210,10 @@ private:
                 {
                     std::lock_guard<std::mutex> lk(mtx_);
                     if (running_ && enabled_ && gen == generation_) {
+                        // One pending notification covers the whole batch. The UI
+                        // drains it on the next frame, keeping its timer responsive.
+                        shouldNotify = readyList_.empty();
                         readyList_.push_back(ReadyThumb{ gen, idx, std::move(data) });
-                        shouldNotify = true;
                     }
                 }
                 if (shouldNotify && hwnd_) {

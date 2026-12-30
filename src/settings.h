@@ -8,12 +8,14 @@
 #include <cstring>
 
 #include "app_id.h"
+#include "appearance.h"
 
 struct AppSettings {
     bool showHud = true;
     bool showThumbnails = true;
     bool showCheckerboard = false;
     bool showInfo = false;
+    Appearance::RGB24 accentRgb = Appearance::Sky;
     int windowX = CW_USEDEFAULT;
     int windowY = CW_USEDEFAULT;
     int windowW = 1200;
@@ -84,6 +86,7 @@ struct AppSettings {
             else if (k == "ShowThumbnails")   showThumbnails = (iv != 0);
             else if (k == "ShowCheckerboard") showCheckerboard = (iv != 0);
             else if (k == "ShowInfo")         showInfo = (iv != 0);
+            else if (k == "AccentRGB")        accentRgb = Appearance::Parse(std::string_view(v)).value_or(Appearance::Sky);
             else if (k == "HasPos")           hasPos = (iv != 0);
             else if (k == "X")                tmpX = iv;
             else if (k == "Y")                tmpY = iv;
@@ -109,9 +112,10 @@ struct AppSettings {
         char buf[640]{};
         int n = std::snprintf(buf, sizeof(buf),
             "[UI]\r\nShowHud=%d\r\nShowThumbnails=%d\r\nShowCheckerboard=%d\r\nShowInfo=%d\r\n"
+            "AccentRGB=%06X\r\n"
             "[Video]\r\nVideoVolume=%d\r\nVideoMuted=%d\r\n",
             showHud ? 1 : 0, showThumbnails ? 1 : 0, showCheckerboard ? 1 : 0, showInfo ? 1 : 0,
-            videoVolume, videoMuted ? 1 : 0);
+            accentRgb, videoVolume, videoMuted ? 1 : 0);
         if (n <= 0 || n >= (int)sizeof(buf)) return;
         if (windowX != CW_USEDEFAULT && windowY != CW_USEDEFAULT) {
             int m = std::snprintf(buf + n, sizeof(buf) - (size_t)n,

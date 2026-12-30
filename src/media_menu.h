@@ -3,10 +3,85 @@
 #include <windows.h>
 #include <cmath>
 #include <functional>
+#include "ui_draw.h"
+#include "accent_picker.h"
 
 namespace MediaMenu {
 // Leave the low IDs to each viewer's own playback and navigation commands.
-enum Command : UINT { Copy = 101, Info, Left, Right, Mirror };
+enum Command : UINT { Copy = 101, Info, Left, Right, Mirror, ColorBase=120, CustomColor=140 };
+
+inline bool IsColor(UINT cmd) {
+    return cmd==CustomColor || (cmd>=ColorBase && cmd<ColorBase+std::size(Appearance::Presets));
+}
+
+inline void AddColors(HMENU menu, unsigned current, float dpi, Appearance::Swatches* swatches) {
+    HMENU sub=CreatePopupMenu();
+    if (!sub) return;
+    bool preset=false;
+    // Some native themes use the checkmark column for the swatch itself.
+    // Put the current value on the selected row even on these themes.
+    const auto value=L"\t"+Appearance::Hex(current)+L"   ✓";
+    for (UINT i=0;i<std::size(Appearance::Presets);++i) {
+        const auto& choice=Appearance::Presets[i];
+        const bool active=choice.rgb==current;
+        preset|=active;
+        auto label=std::wstring(choice.name);
+        if (active) label+=value;
+        AppendMenuW(sub,MF_STRING | (active ? MF_CHECKED : 0),ColorBase+i,label.c_str());
+        if (swatches) swatches->Attach(sub,ColorBase+i,i,choice.rgb,dpi);
+    }
+    AppendMenuW(sub,MF_SEPARATOR,0,nullptr);
+    auto custom=std::wstring(L"Personalizado…");
+    if (!preset) custom+=value;
+    AppendMenuW(sub,MF_STRING | (!preset ? MF_CHECKED : 0),CustomColor,custom.c_str());
+    if (!preset && swatches) swatches->Attach(sub,CustomColor,std::size(Appearance::Presets),current,dpi);
+    if (GetMenuItemCount(menu)>0) AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    if (!AppendMenuW(menu,MF_POPUP | MF_STRING,(UINT_PTR)sub,L"Color de acento")) DestroyMenu(sub);
+}
+
+// Standard Win32 popup menus need an opt-in separate from the DWM frame.
+// These optional UxTheme exports are undocumented (also used by PowerToys
+// ZoomIt). Ordinal 135 had a different signature before Windows 10 1903.
+class NativePopupTheme {
+    enum Mode : int { Default, AllowDark };
+    using SetMode = Mode (WINAPI*)(Mode);
+    using Flush = void (WINAPI*)();
+    using Refresh = bool (WINAPI*)();
+    struct Api {
+        SetMode set = nullptr;
+        Flush flush = nullptr;
+        Refresh refresh = nullptr;
+        Api() {
+            if (WindowsBuildNumber()<18362) return;
+            auto dll=LoadLibraryExW(L"uxtheme.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (!dll) return;
+            set=reinterpret_cast<SetMode>(GetProcAddress(dll,MAKEINTRESOURCEA(135)));
+            flush=reinterpret_cast<Flush>(GetProcAddress(dll,MAKEINTRESOURCEA(136)));
+            refresh=reinterpret_cast<Refresh>(GetProcAddress(dll,MAKEINTRESOURCEA(104)));
+        }
+    };
+    const Api* api_=nullptr;
+    Mode previous_=Default;
+public:
+    NativePopupTheme() {
+        static const Api api;
+        if (!api.set || !api.flush) return;
+        HIGHCONTRASTW contrast{sizeof(contrast)};
+        if (!SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0) ||
+            (contrast.dwFlags & HCF_HIGHCONTRASTON)) return;
+        // Let Windows select its app theme afresh, including after a change
+        // while the viewer was open. No user preference is written.
+        if (api.refresh) api.refresh();
+        previous_=api.set(AllowDark);
+        api.flush();
+        api_=&api;
+    }
+    ~NativePopupTheme() {
+        if (api_) { api_->set(previous_); api_->flush(); }
+    }
+    NativePopupTheme(const NativePopupTheme&)=delete;
+    NativePopupTheme& operator=(const NativePopupTheme&)=delete;
+};
 
 #ifdef ZENITH_SMOKE_TESTS
 inline std::function<UINT(HMENU,POINT,bool)> testSelection;
@@ -20,6 +95,7 @@ inline POINT BelowButton(HWND owner, float right, float bottom, float dpi) {
 }
 
 inline UINT Track(HMENU menu, POINT pt, HWND owner, bool fromButton=false) {
+    NativePopupTheme followWindows;
 #ifdef ZENITH_SMOKE_TESTS
     if (testSelection) return testSelection(menu,pt,fromButton);
 #endif
@@ -38,7 +114,8 @@ inline UINT Shortcut(WPARAM key, bool ctrl) {
     }
 }
 
-inline void Append(HMENU menu, bool info, bool mirrored, bool canTransform = true) {
+inline void Append(HMENU menu, bool info, bool mirrored, unsigned rgb, float dpi,
+                   Appearance::Swatches* swatches, bool canTransform = true) {
     const UINT enabled = canTransform ? MF_STRING : MF_STRING | MF_GRAYED;
     AppendMenuW(menu, MF_STRING, Copy, L"Copiar\tCtrl+C");
     AppendMenuW(menu, MF_STRING | (info ? MF_CHECKED : 0), Info, L"Información\tI");
@@ -46,5 +123,6 @@ inline void Append(HMENU menu, bool info, bool mirrored, bool canTransform = tru
     AppendMenuW(menu, enabled, Left, L"Girar 90° a la izquierda\tL");
     AppendMenuW(menu, enabled, Right, L"Girar 90° a la derecha\tR");
     AppendMenuW(menu, enabled | (mirrored ? MF_CHECKED : 0), Mirror, L"Voltear horizontalmente\tH");
+    AddColors(menu,rgb,dpi,swatches);
 }
 }

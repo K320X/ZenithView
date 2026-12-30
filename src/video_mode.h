@@ -277,6 +277,8 @@ class VideoMode {
 public:
     // What the video mode needs from the rest of Pachiri
     struct Host {
+        const Appearance::Style* accent=nullptr;
+        std::function<void(UINT)> chooseAccent;
         std::function<void(int)> navigate;              // previous (-1) / next (+1) file of the folder
         std::function<int()> fileCount;
         std::function<std::wstring()> indexText;        // "3 / 10" (empty for a single file)
@@ -357,9 +359,16 @@ public:
             return false;
         }
         Api().set_property_string(mpv_, "pause", "no");
-        Layout();
+        // A file change replaces the contents of the existing toolbar. It
+        // must never run the two-phase return from the idle progress line.
+        ShowFileControls();
         Activity();
-        RedrawAll();
+        Layout();
+        // The first frame of the controls is already presented before a
+        // newly created player can cover the photo underneath.
+        constexpr UINT reveal=SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+        SetWindowPos(hostWnd_,nullptr,0,0,0,0,reveal);
+        SetWindowPos(inputWnd_,nullptr,0,0,0,0,reveal);
         return true;
     }
 
@@ -1052,8 +1061,19 @@ private:
         return true;
     }
 
+    const Appearance::Style& AccentStyle() const {
+        static const Appearance::Style fallback;
+        return host_.accent ? *host_.accent : fallback;
+    }
+
     void MediaCommand(UINT cmd) {
         Activity();
+        if (MediaMenu::IsColor(cmd)) {
+            if (host_.chooseAccent) host_.chooseAccent(cmd);
+            Activity();
+            DrawBottom();
+            return;
+        }
         if (cmd==MediaMenu::Copy) { if (host_.copyVideo) host_.copyVideo(); return; }
         if (cmd==MediaMenu::Info) { if (host_.toggleInfo) host_.toggleInfo(); return; }
         if (!loaded_ || !mpv_) return;
@@ -1154,9 +1174,9 @@ private:
         }
         RECT rc{};
         GetClientRect(parent_, &rc);
-        hostWnd_ = CreateWindowExW(WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoHost", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        hostWnd_ = CreateWindowExW(WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoHost", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                    0, 0, rc.right, rc.bottom, parent_, nullptr, inst, nullptr);
-        inputWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        inputWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                     0, 0, rc.right, rc.bottom, parent_, nullptr, inst, this);
         bottomWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                      0, 0, rc.right, 10, parent_, nullptr, inst, this);
@@ -1383,12 +1403,18 @@ private:
         t->FillRectangle(D2D1::RectF(left,top,right,bottom),b);
         b->SetColor(D2D1::ColorF(0xb5bfcc,.50f*a));
         t->FillRectangle(D2D1::RectF(left,top,right,bottom),b);
-        b->SetColor(ViewerBar::Accent());
-        t->FillRectangle(D2D1::RectF(left,top,x,bottom),b);
-        if (a > .01f) {
-            const float radius = (hoverItem_==ItemSeek || draggingSeek_ ? 5.f : 3.5f)*a;
-            t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,bottom-1.5f),radius,radius),b);
+        const auto& style=AccentStyle();
+        const float radius = (hoverItem_==ItemSeek || draggingSeek_ ? 5.f : 3.5f)*a;
+        const auto center=D2D1::Point2F(x,bottom-1.5f);
+        // The idle line can be superimposed on *any* video frame.
+        if (a<=.01f || style.accent!=Appearance::Sky) {
+            b->SetColor(D2D1::ColorF(style.accentText,.8f));
+            if (x>left) t->FillRectangle(D2D1::RectF(left,top-1.f,x,bottom),b);
+            if (a>.01f) t->FillEllipse(D2D1::Ellipse(center,radius+a,radius+a),b);
         }
+        b->SetColor(D2D1::ColorF(style.accent));
+        t->FillRectangle(D2D1::RectF(left,top,x,bottom),b);
+        if (a>.01f) t->FillEllipse(D2D1::Ellipse(center,radius,radius),b);
         timeline_.EndAndPresent(frame.opacity);
         if (!IsWindowVisible(timelineWnd_)) ShowWindow(timelineWnd_, SW_SHOWNA);
     }
@@ -1482,6 +1508,7 @@ private:
         const auto items = BottomItems();
         const HudItem* hovered = nullptr;
         const bool quiet = muted_ || volume_ <= 0.;
+        const auto& style=AccentStyle();
         for (const auto& it : items) {
             const float cx = (it.r.left + it.r.right)/2, cy = (it.r.top + it.r.bottom)/2;
             const bool enabled = Enabled(it.id);
@@ -1493,10 +1520,15 @@ private:
                 const float x = start + (end-start)*(float)std::clamp(volume_/100.,0.,1.);
                 col(D2D1::ColorF(quiet ? 0x474a50 : 0x56595f));
                 t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,cy-1.5f,end,cy+1.5f),1.5f,1.5f),b);
-                col(quiet ? D2D1::ColorF(0x696d74) : ViewerBar::Accent());
-                if (x > start) t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,cy-1.5f,x,cy+1.5f),1.5f,1.5f),b);
                 const float radius = hov || draggingVolume_ ? 5.5f : 4.5f;
-                t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,cy),radius,radius), b);
+                auto level=[&](unsigned rgb, float pad) {
+                    col(D2D1::ColorF(rgb));
+                    const float h=1.5f+pad;
+                    if (x>start) t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start-pad,cy-h,x,cy+h),h,h),b);
+                    t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,cy),radius+pad,radius+pad),b);
+                };
+                if (!quiet && style.railEdge) level(style.accentText,1.f);
+                level(quiet ? 0x696d74 : style.accent,0.f);
                 continue;
             }
             const bool rate = it.id >= ItemRate0 && it.id <= ItemRate4;
@@ -1504,12 +1536,14 @@ private:
                 (it.id == ItemThumbs && enabled && host_.thumbnailsOn && host_.thumbnailsOn()) ||
                 (it.id == ItemSpeed && speedMenu_) || (rate && std::abs(speed_-kSpeeds[it.id-ItemRate0]) < .01);
             const bool silent = it.id == ItemVolume && quiet;
-            if (hov || active || silent) {
+            if (active) {
+                ViewerBar::Highlight(t,b,it.r,style,a,hov);
+            } else if (hov || silent) {
                 col(silent ? D2D1::ColorF(hov ? 0x582b30 : 0x402529) :
-                    hov ? (it.id==ItemDelete ? Palette::DangerHover() : ViewerBar::Hover()) : ViewerBar::Active());
+                    it.id==ItemDelete ? Palette::DangerHover() : ViewerBar::Hover());
                 t->FillRoundedRectangle(D2D1::RoundedRect(it.r,6,6),b);
             }
-            col(!enabled ? Palette::IconDisabled() : active ? ViewerBar::Accent() :
+            col(!enabled ? Palette::IconDisabled() : active ? D2D1::ColorF(style.selectedText) :
                 silent ? D2D1::ColorF(0xff5d62) : hov ? Palette::PrimaryHover() : Palette::IconNormal());
             if (rate || it.id == ItemSpeed) {
                 ViewerBar::Digits(t,b,dwrite_.Get(),tfUi_.Get(),
@@ -1628,6 +1662,13 @@ private:
     // ---------------------------------------------------------------------------------------
     // HUD visibility
     // ---------------------------------------------------------------------------------------
+    void ShowFileControls() {
+        hudAlpha_=1.f;
+        hudMotion_.Reset(1.f);
+        returnFrame_={1.f,255,false};
+        pinControls_=false;
+    }
+
     void Activity() {
         lastActivity_ = GetTickCount64();
         StartAnim();
@@ -1937,10 +1978,10 @@ private:
         DrawBottom();
     }
 
-    HMENU BuildContextMenu() const {
+    HMENU BuildContextMenu(Appearance::Swatches* swatches=nullptr) const {
         HMENU m = CreatePopupMenu();
         if (!m) return nullptr;
-        MediaMenu::Append(m, host_.showInfo && host_.showInfo(), mirrored_, loaded_);
+        MediaMenu::Append(m, host_.showInfo && host_.showInfo(), mirrored_, AccentStyle().accent,dpi_,swatches,loaded_);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 1, (paused_ || eof_) ? L"Reproducir\tEspacio" : L"Pausa\tEspacio");
         AppendMenuW(m, MF_STRING, 2, (host_.isFullscreen && host_.isFullscreen()) ? L"Salir de pantalla completa\tF" : L"Pantalla completa\tF");
@@ -1959,7 +2000,8 @@ private:
     }
 
     void ShowContextMenu(bool fromButton=false) {
-        HMENU m = BuildContextMenu();
+        Appearance::Swatches swatches;
+        HMENU m = BuildContextMenu(&swatches);
         if (!m) return;
         UINT cmd = PopupMenu(m,fromButton);
         DestroyMenu(m);
@@ -2249,7 +2291,8 @@ private:
 
     // UI state
     float hudAlpha_ = 0.0f;
-    ViewerBar::Motion hudMotion_, stripMotion_;
+    ViewerBar::Motion hudMotion_;
+    ViewerBar::StripMotion stripMotion_;
     int stripPx_ = 0, stripFullPx_ = 0;
     int controlsInset_ = 0;
     bool pinControls_ = false;

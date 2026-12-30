@@ -13,13 +13,24 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.3.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+En **0.4.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
 Las fotos dejan libres los dos laterales. Para navegar, usa la barra inferior, las miniaturas o el teclado.
 
 Haz **clic derecho** sobre una foto o un vídeo, o pulsa **Más (···)** a la izquierda de minimizar.
-Ambos abren el mismo menú. **Copiar** (Ctrl+C) copia
+Ambos abren el mismo menú y siguen el modo claro u oscuro de las aplicaciones de Windows.
+En sistemas sin soporte para menús oscuros o con alto contraste se respeta el menú nativo.
+Al ocultar la cabecera, los botones de ventana dejan ver la foto entre los iconos.
+
+En **Más → Color de acento** elige una de las ocho muestras o abre **Personalizado…**.
+Puedes pegar un hexadecimal como `#FF4017`, usar tres dígitos como `#F81` o abrir la paleta.
+El prefijo `#` es opcional. **Aplicar** guarda el color en esta edición del visor.
+**Azul cielo** recupera el original. Los controles eligen el contraste del texto y los iconos
+automáticamente. El acento se aplica también al progreso, al volumen activo y a la miniatura
+seleccionada. **Más** permite cambiarlo incluso antes de abrir un archivo.
+
+**Copiar** (Ctrl+C) copia
 la imagen a resolución completa con el giro y el espejo aplicados. En vídeo copia el archivo
 original para pegarlo en una carpeta o adjuntarlo. **Información** (I) muestra el panel lateral.
 Su botón **Copiar** copia los datos como texto. Las fotos muestran los datos EXIF disponibles.
@@ -28,6 +39,8 @@ Los giros y el espejo de vídeo solo afectan a la reproducción actual y se rein
 
 Pulsa **B** o el botón de miniaturas para abrir o cerrar la tira. Se desliza durante 180 ms en
 ambos sentidos y frena al final. Al invertir la dirección parte de su posición actual.
+Al ocultarla se conservan hasta 72 miniaturas de la carpeta para reutilizarlas al volver a abrir.
+Al pasar de foto a vídeo los controles se muestran desde el primer fotograma de la barra.
 Mientras se reproduce un vídeo, tras tres segundos sin actividad queda solo la línea de progreso
 al pie de la ventana. La bajada dura 180 ms. Al mover el ratón o pausar, la línea se desvanece
 abajo en 50 ms. Después, la línea y los botones aparecen juntos en su posición final con un
@@ -124,7 +137,7 @@ Verifica la identidad del ejecutable,
 el guardado de preferencias, la decodificación WIC y la reproducción hasta el final en mpv.
 En ventanas ocultas comprueba los botones de ventana, bienvenida, foto, vídeo, recorte, información
 y miniaturas al 100, 125, 150 y 200 % de escala. Verifica qué orden se enviaría al soltar, sin abrir
-diálogos ni modificar archivos. Prueba la cancelación al soltar fuera, cambiar de botón, perder la
+diálogos visibles ni modificar las fotos o vídeos. Prueba la cancelación al soltar fuera, cambiar de botón, perder la
 captura, pulsar Esc o desactivar la ventana. Con el MP4 comprueba también reproducción, silencio,
 volumen, las cinco velocidades y desplazamiento por la línea de tiempo. También se comprueban
 el centrado común de la barra, la desaceleración de las miniaturas, la inversión de la animación,
@@ -132,7 +145,9 @@ la ocultación con el puntero quieto y la posición de la línea en las capas de
 Se comprueba que la línea y la barra recuperen la misma opacidad en cada fotograma de prueba
 con y sin miniaturas, incluso al interrumpir la bajada.
 Se compara el menú de **Más** con el del clic derecho y se comprueba que al pasar el ratón solo
-aparezca la etiqueta. Se prueban los laterales sin botones, la información de cámara, los giros,
+aparezca la etiqueta. También se prueban el selector hexadecimal, el contraste de 4096 colores,
+el cambio de acento con el vídeo pausado y la transparencia entre los botones de ventana.
+Se prueban los laterales sin botones, la información de cámara, los giros,
 el espejo y el reinicio de la orientación al navegar. La prueba inspecciona el mapa de bits,
 el texto y la lista de archivos en memoria sin escribir en el portapapeles de Windows.
 Al terminar compara las huellas de los archivos de prueba con las originales.
