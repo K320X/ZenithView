@@ -316,18 +316,49 @@ struct CaptionTests {
         RECT before{},after{};
         GetClientRect(p.hostWnd_,&before);
         auto hidden = [&]() {
-            p.lastActivity_=GetTickCount64()-3100;
+            const auto begin=GetTickCount64();
+            p.lastActivity_=begin-3100;
             p.hoverPart_=Player::Part::Bottom;
-            check(!p.HudWanted(),"stationary cursor does not prevent hiding");
-            p.OnAnimTimer();
-            p.stripMotion_.start-=181;
-            p.hudMotion_.start-=181;
-            p.OnAnimTimer();
+            check(!p.HudWanted(begin),"stationary cursor does not prevent hiding");
+            p.OnAnimTimer(begin);
+            check(p.hudMotion_.duration==180, "preserve descent duration");
+            p.OnAnimTimer(begin+180);
             check(!p.StripPixels() && p.hudAlpha_==0, "controls and thumbnails hidden");
             auto& line=p.timeline_;
             const auto pixels=static_cast<const unsigned*>(line.bits);
             check(p.lastRailY_+line.h==before.bottom && pixels[(line.h-1)*line.w+5]==0xff9cdafa,
                   "progress flush with bottom edge");
+        };
+        auto reveal = [&](int inset) {
+            const auto begin=GetTickCount64();
+            const int lower=p.lastRailY_;
+            const int anchor=before.bottom-inset-p.Px(p.kBotH);
+            const int upper=anchor+p.Px(ViewerBar::Layout(p.HudW(),p.kBotH).box.top)-p.Px(7)-p.Px(1.5f);
+            int previous=255;
+            // Sample the real layered window presents, not just the easing function.
+            for (int ms : {0, 15, 25, 40, 50, 65, 80, 100, 115, 135, 150, 180}) {
+                p.OnAnimTimer(begin+ms);
+                const int alpha=p.timeline_.presentedAlpha;
+                check(alpha>=0 && alpha<=255, "native seek layer presented");
+                if (ms==0) check(p.hudMotion_.duration==150 && (!inset || p.stripMotion_.duration==180),
+                                 "separate reveal timings");
+                if (ms<=50) {
+                    check(alpha<=previous && (ms!=50 || alpha==0), "bottom line fades out");
+                    if (ms<50) check(p.lastRailY_==lower, "bottom line never rises during fade-out");
+                }
+                if (ms>50) {
+                    check(alpha>=previous && (ms!=150 || alpha==255), "toolbar fades in");
+                    check(p.bottom_.presentedAlpha==alpha, "line and buttons share the same opacity");
+                    RECT box{};
+                    GetWindowRect(p.bottomWnd_,&box);
+                    MapWindowPoints(nullptr,p.parent_,reinterpret_cast<POINT*>(&box),2);
+                    check(box.top==anchor && p.lastRailY_==upper, "line and controls fixed at final position");
+                }
+                if (ms==25 || ms==100) check(alpha==128, "half opacity in each phase");
+                if (ms==100 && inset) check(p.StripPixels()>0 && p.StripPixels()<inset, "strip slides independently");
+                previous=alpha;
+            }
+            check(p.StripPixels()==inset && p.hudAlpha_==1 && !p.pinControls_, "controls back");
         };
         p.paused_=false;
         p.lastMouse_={20,30};
@@ -336,21 +367,33 @@ struct CaptionTests {
         check(EqualRect(&before,&after), "video size stable");
         check(!p.PointerActivity({20,30}) && !p.HudWanted(), "synthetic move ignored");
         check(p.PointerActivity({20,34}) && p.HudWanted(), "movement wakes controls");
-        p.OnAnimTimer();
-        check(p.stripMotion_.duration==180 && p.hudMotion_.duration==150,"separate reveal timings");
-        p.stripMotion_.start-=181;
-        p.hudMotion_.start-=181;
-        p.OnAnimTimer();
-        check(p.StripPixels()==p.Px(STRIP_HEIGHT) && p.hudAlpha_==1, "controls back");
+        reveal(p.Px(STRIP_HEIGHT));
+        // Interrupt a downward slide and skip the exact transparent tick.
+        const auto start=GetTickCount64();
+        p.lastActivity_=start-3100;
+        p.OnAnimTimer(start);
+        p.OnAnimTimer(start+45);
+        const int interrupted=p.lastRailY_;
+        check(p.PointerActivity({20,40}), "movement interrupts descent");
+        p.lastActivity_=start+60;
+        p.OnAnimTimer(start+60);
+        p.OnAnimTimer(start+90);
+        check(p.lastRailY_==interrupted && p.timeline_.presentedAlpha==p.bottom_.presentedAlpha,
+              "interrupted slide fades where it was");
+        p.OnAnimTimer(start+125);
+        check(p.lastRailY_<interrupted && p.timeline_.presentedAlpha==p.bottom_.presentedAlpha,
+              "skipped tick returns as a group");
+        p.OnAnimTimer(start+240);
         p.Sample(4,1000);
         check(p.DisplayTime(1017)>4 && p.DisplayTime(1017)<p.DisplayTime(1033) && p.DisplayTime(1600)<4.23, "smooth and bounded clock");
         app.videoStrip_=false;
         hidden();
         p.paused_=true;
         check(p.HudWanted(), "pause keeps controls");
+        reveal(0);
         p.ResetFileState();
         p.lastActivity_=GetTickCount64();
-        std::cout << "OK: native Direct2D overlays, idle, bottom line with/without strip, no bounce\n";
+        std::cout << "OK: native Direct2D overlays, idle, 50/100ms synchronized fade with/without strip, reversal\n";
     }
 
     static void Playback(Player& p, const fs::path& clip) {

@@ -235,13 +235,19 @@ struct LayeredSurface {
         return true;
     }
 
-    void EndAndPresent() {
+#ifdef ZENITH_SMOKE_TESTS
+    int presentedAlpha = -1;
+#endif
+    void EndAndPresent(BYTE opacity = 255) {
         HRESULT hr = rt->EndDraw();
         if (hr == D2DERR_RECREATE_TARGET) { scrim.Reset(); brush.Reset(); rt.Reset(); return; }
         SIZE sz{ w, h };
         POINT src{ 0, 0 };
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        UpdateLayeredWindow(hwnd, nullptr, nullptr, &sz, memDC, &src, 0, &bf, ULW_ALPHA);
+        BLENDFUNCTION bf{ AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA };
+        [[maybe_unused]] const BOOL ok = UpdateLayeredWindow(hwnd, nullptr, nullptr, &sz, memDC, &src, 0, &bf, ULW_ALPHA);
+#ifdef ZENITH_SMOKE_TESTS
+        presentedAlpha = ok ? bf.SourceConstantAlpha : -1;
+#endif
     }
 };
 
@@ -359,14 +365,15 @@ public:
         hudAlpha_ = 0.0f;
         hudMotion_.Reset(0);
         stripMotion_.Reset(0);
-        stripPx_ = stripFullPx_ = 0;
+        stripPx_ = stripFullPx_ = controlsInset_ = 0;
+        pinControls_ = false;
     }
 
     void Layout() {
         if (!parent_ || !hostWnd_) return;
         RECT rc{};
         GetClientRect(parent_, &rc);
-        int cw = rc.right, ch = VideoAreaHeight();
+        int cw = rc.right, ch = ControlsHeight();
         int topH = Px(kTopH), botH = (std::min)(ch, Px(kBotH));
         HDWP dwp = BeginDeferWindowPos(4);
         dwp = DeferWindowPos(dwp, hostWnd_, HWND_BOTTOM, 0, 0, cw, rc.bottom, SWP_NOACTIVATE);
@@ -459,6 +466,8 @@ private:
     static constexpr float kBotH = 136.0f;
     static constexpr double kSpeeds[] = { .5, 1., 1.25, 1.5, 2. };
     static constexpr ULONGLONG kIdleMs = 3000;
+    static constexpr ULONGLONG kFadeOutMs = 50;
+    static constexpr ULONGLONG kReturnMs = kFadeOutMs + 100;
     static constexpr float kWinBtnW = 44.0f;
     static constexpr float kWinBtnH = 34.0f;
     static constexpr UINT_PTR kTimerAnim = 1;
@@ -1067,12 +1076,30 @@ private:
 
     float HudW() const { RECT rc{}; if (parent_) GetClientRect(parent_, &rc); return Dip(rc.right); }
 
+    struct BarFrame {
+        float extension; // 0 at the lower edge, 1 docked to the toolbar
+        BYTE opacity;
+        bool outgoing;
+    };
+
+    // On wake, swap positions only at zero opacity. If input interrupts the
+    // descent, fade the last frame in place instead of completing the slide.
+    static BarFrame RevealFrame(ULONGLONG elapsed, float from) {
+        const bool outgoing = elapsed < kFadeOutMs;
+        const float t = outgoing ? 1.f - float(elapsed)/kFadeOutMs :
+            (std::min)(1.f,float(elapsed-kFadeOutMs)/(kReturnMs-kFadeOutMs));
+        const float smooth = t*t*(3-2*t);
+        return {outgoing ? from : 1.f, (BYTE)std::lround(255*smooth), outgoing};
+    }
+
+    BarFrame CurrentFrame() const {
+        return hudMotion_.Moving() && hudMotion_.to == 1.f ? returnFrame_ : BarFrame{hudAlpha_,255,false};
+    }
+
     ViewerBar::Layout Bar() const {
-        const float h = Dip((std::min)(Px(kBotH), VideoAreaHeight()));
+        const float h = Dip((std::min)(Px(kBotH), ControlsHeight()));
         ViewerBar::Layout bar(HudW(), h);
-        // The entire toolbar travels behind the edge of the strip. Its top
-        // and the line stay together throughout the transition and on reversal.
-        const float shift = (h - bar.box.top)*(1.f-hudAlpha_);
+        const float shift = (h - bar.box.top)*(1.f-CurrentFrame().extension);
         bar.box.top += shift;
         bar.box.bottom += shift;
         return bar;
@@ -1145,7 +1172,7 @@ private:
         timePos_ = pos;
     }
 
-    void DrawTimeline(bool force = true) {
+    void DrawTimeline(BarFrame frame, bool force = true) {
         if (!timelineWnd_ || !factory_) return;
         if (!loaded_ || duration_ <= 0.) {
             if (IsWindowVisible(timelineWnd_)) ShowWindow(timelineWnd_, SW_HIDE);
@@ -1155,7 +1182,7 @@ private:
         GetClientRect(parent_, &rc);
         if (rc.right <= 0 || rc.bottom <= 0 || IsIconic(parent_)) return;
         const auto bar = Bar();
-        const float width = Dip(rc.right), a = hudAlpha_;
+        const float width = Dip(rc.right), a = frame.extension;
         const float left = bar.Seek().left*a;
         const float right = width - left;
         const float x = left + (right-left)*(float)std::clamp(DisplayTime(GetTickCount64())/duration_,0.,1.);
@@ -1163,11 +1190,14 @@ private:
         if (!force && std::abs(lastFillPx_-fillPx) < .09f) return;
         lastFillPx_ = fillPx;
         const int h = Px(14);
-        const int areaHeight = (std::max)(1,(int)rc.bottom-stripPx_);
+        const int areaHeight = (std::max)(1,(int)rc.bottom-controlsInset_);
         const int edge = areaHeight - (std::min)(Px(kBotH),areaHeight) + Px(bar.box.top);
         const int y = edge - Px(7) - Px(1.5f);
         const int origin = (std::min)(y, (int)rc.bottom-h);
         if (origin != lastRailY_ || timeline_.w!=rc.right || timeline_.h!=h) {
+            // A timer tick can skip the fully transparent frame. Never move
+            // the old full-width bitmap into the toolbar before repainting.
+            if (pinControls_ && !frame.outgoing) ShowWindow(timelineWnd_, SW_HIDE);
             SetWindowPos(timelineWnd_,nullptr,0,origin,rc.right,h,SWP_NOACTIVATE | SWP_NOZORDER);
             lastRailY_ = origin;
         }
@@ -1186,7 +1216,7 @@ private:
             const float radius = (hoverItem_==ItemSeek || draggingSeek_ ? 5.f : 3.5f)*a;
             t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,bottom-1.5f),radius,radius),b);
         }
-        timeline_.EndAndPresent();
+        timeline_.EndAndPresent(frame.opacity);
         if (!IsWindowVisible(timelineWnd_)) ShowWindow(timelineWnd_, SW_SHOWNA);
     }
 
@@ -1252,10 +1282,11 @@ private:
     }
 
     void DrawBottom() {
-        DrawTimeline();
+        const auto frame = CurrentFrame();
+        DrawTimeline(frame);
         if (!bottomWnd_ || !factory_) return;
-        const float a = hudAlpha_;
-        if (a < .01f) { ShowWindow(bottomWnd_, SW_HIDE); return; }
+        const float a = frame.extension;
+        if (a < .01f || !frame.opacity) { ShowWindow(bottomWnd_, SW_HIDE); return; }
         RECT rc{};
         GetClientRect(bottomWnd_, &rc);
         if (!bottom_.Begin(factory_.Get(), rc.right, rc.bottom, dpi_, 0)) return;
@@ -1335,7 +1366,7 @@ private:
                 t->DrawTextW(tip.c_str(), (UINT32)tip.size(), tfUi_.Get(), r, b);
             }
         }
-        bottom_.EndAndPresent();
+        bottom_.EndAndPresent(frame.opacity);
         if (!IsWindowVisible(bottomWnd_)) ShowWindow(bottomWnd_, SW_SHOWNA);
     }
 
@@ -1443,8 +1474,7 @@ private:
         }
     }
 
-    bool HudWanted() const {
-        ULONGLONG now = GetTickCount64();
+    bool HudWanted(ULONGLONG now = GetTickCount64()) const {
         return !loaded_ || paused_ || eof_ || menuOpen_ || speedMenu_ || draggingSeek_ || draggingVolume_ ||
                !errorText_.empty() || videoPressed_ || buttonPress_.Active() ||
                (host_.thumbnailPressed && host_.thumbnailPressed()) || (now - lastActivity_ < kIdleMs);
@@ -1471,23 +1501,28 @@ private:
 
     // Reveal the parent-drawn strip by clipping, not by resizing mpv. Both
     // windows keep the full video dimensions, including during a reversal.
-    bool UpdateStrip(bool layout = false) {
+    bool UpdateStrip(bool layout = false, ULONGLONG now = GetTickCount64()) {
         if (!parent_ || !inputWnd_ || !hostWnd_) return false;
-        const auto now = GetTickCount64();
         const int requested = host_.bottomInset ? host_.bottomInset() : 0;
         if (requested) stripFullPx_ = requested;
-        const float target = requested && HudWanted() ? 1.f : 0.f;
+        const float target = requested && HudWanted(now) ? 1.f : 0.f;
         stripMotion_.Aim(target,now);
         stripMotion_.Tick(now);
         if (layout && stripMotion_.Moving()) StartAnim();
         const int shown = (int)std::lround(stripMotion_.value*stripFullPx_);
-        if (!layout && stripPx_ == shown) return false;
+        // The strip still slides for 180 ms. During the return fade, position
+        // both controls and their hit boxes at the strip's final edge.
+        if (!hudMotion_.Moving() && !stripMotion_.Moving()) pinControls_ = false;
+        const int inset = pinControls_ ? (CurrentFrame().outgoing ? controlsInset_ : requested) : shown;
+        const bool reposition = inset != controlsInset_;
+        if (!layout && stripPx_ == shown && !reposition) return false;
         const int old = stripPx_;
         stripPx_ = shown;
+        controlsInset_ = inset;
         RECT rc{};
         GetClientRect(parent_, &rc);
         const int h = VideoAreaHeight();
-        if (shown || old) {
+        if ((layout || old != shown) && (shown || old)) {
             for (HWND window : {hostWnd_, inputWnd_}) {
                 HRGN area = shown ? CreateRectRgn(0,0,rc.right,h) : nullptr;
                 if (!SetWindowRgn(window,area,TRUE) && area) DeleteObject(area);
@@ -1495,15 +1530,17 @@ private:
             RECT invalid{0,rc.bottom-(std::max)(shown,old),rc.right,rc.bottom};
             InvalidateRect(parent_,&invalid,FALSE);
         }
-        if (old != shown && bottomWnd_) {
-            const int botH = (std::min)(h,Px(kBotH));
-            SetWindowPos(bottomWnd_,nullptr,0,h-botH,rc.right,botH,SWP_NOZORDER | SWP_NOACTIVATE);
+        if (reposition && bottomWnd_) {
+            const int anchor = ControlsHeight();
+            const int botH = (std::min)(anchor,Px(kBotH));
+            if (pinControls_ && !CurrentFrame().outgoing) ShowWindow(bottomWnd_, SW_HIDE);
+            SetWindowPos(bottomWnd_,nullptr,0,anchor-botH,rc.right,botH,SWP_NOZORDER | SWP_NOACTIVATE);
         }
         if (layout) UpdateSubtitleMargin(true);
-        return old != shown;
+        return old != shown || reposition;
     }
 
-    void OnAnimTimer() {
+    void OnAnimTimer(ULONGLONG now = GetTickCount64()) {
         UpdateSubtitleMargin();
         if (zoomAnim_) {
             double nz = zoom_ + (zoomTarget_ - zoom_) * 0.35;
@@ -1513,13 +1550,19 @@ private:
             }
             ZoomAt(nz, zoomAnchorX_, zoomAnchorY_);
         }
-        const ULONGLONG now = GetTickCount64();
-        const bool show = HudWanted();
-        hudMotion_.Aim(show ? 1.f : 0.f,now,show ? 150 : 180);
+        const bool show = HudWanted(now);
+        if (show && hudMotion_.to == 0) {
+            returnFrame_ = RevealFrame(0,hudAlpha_);
+            pinControls_ = true;
+        } else if (!show) pinControls_ = false;
+        hudMotion_.Aim(show ? 1.f : 0.f,now,show ? kReturnMs : 180);
         hudMotion_.Tick(now);
+        // Sample once for the bar, the seek line, and their hit boxes.
+        if (show && hudMotion_.Moving())
+            returnFrame_ = RevealFrame(now-hudMotion_.start,returnFrame_.extension);
         const bool changed = hudMotion_.value != hudAlpha_;
         hudAlpha_ = hudMotion_.value;
-        const bool moved = UpdateStrip();
+        const bool moved = UpdateStrip(false,now);
         const bool toastFade = toastAlpha_ > 0 && now - toastTick_ > 1300;
         if (toastFade) {
             toastAlpha_ = (std::max)(0.f,toastAlpha_-.06f);
@@ -1527,7 +1570,7 @@ private:
         }
         if (changed || toastFade) DrawTop();
         if (changed || moved) DrawBottom();
-        else if (loaded_ && !paused_ && !eof_) DrawTimeline(false);
+        else if (loaded_ && !paused_ && !eof_) DrawTimeline(CurrentFrame(),false);
         if (changed) UpdateCursor();
 
         if (zoomAnim_ || hudMotion_.Moving() || stripMotion_.Moving() || toastFade) {
@@ -1574,8 +1617,14 @@ private:
     // Converts a parent-client point into the coordinates of a HUD part (DIPs)
     void PartCoords(Part part, POINT pc, float& x, float& y) const {
         x = Dip(pc.x);
-        if (part == Part::Bottom) y = Dip(pc.y - (std::max)(0,VideoAreaHeight()-Px(kBotH)));
+        if (part == Part::Bottom) y = Dip(pc.y - (std::max)(0,ControlsHeight()-Px(kBotH)));
         else y = Dip(pc.y);
+    }
+
+    int ControlsHeight() const {
+        RECT rc{};
+        if (parent_) GetClientRect(parent_, &rc);
+        return (std::max)(1, (int)rc.bottom - controlsInset_);
     }
 
     // Visible area above the sliding strip. The decoder always has a full-size host.
@@ -1977,6 +2026,9 @@ private:
     float hudAlpha_ = 0.0f;
     ViewerBar::Motion hudMotion_, stripMotion_;
     int stripPx_ = 0, stripFullPx_ = 0;
+    int controlsInset_ = 0;
+    bool pinControls_ = false;
+    BarFrame returnFrame_{0,255,false};
     int lastRailY_ = -1;
     float lastFillPx_ = -1;
     double clockPos_ = 0;

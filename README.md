@@ -13,14 +13,16 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.2.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+En **0.2.1** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
 
 Pulsa **B** o el botón de miniaturas para abrir o cerrar la tira. Se desliza durante 180 ms en
 ambos sentidos y frena al final. Al invertir la dirección parte de su posición actual.
 Mientras se reproduce un vídeo, tras tres segundos sin actividad queda solo la línea de progreso
-al pie de la ventana. Baja en 180 ms y sube en 150 ms al mover el ratón o pausar.
+al pie de la ventana. La bajada dura 180 ms. Al mover el ratón o pausar, la línea se desvanece
+abajo en 50 ms. Después, la línea y los botones aparecen juntos en su posición final con un
+fundido de 100 ms, sin desplazarse hacia arriba.
 La imagen del vídeo conserva su tamaño durante el movimiento de los controles.
 Al silenciar se conserva el nivel de volumen en gris. El selector y el teclado ofrecen
 0,5×, 1×, 1,25×, 1,5× y 2×.
@@ -113,6 +115,8 @@ captura, pulsar Esc o desactivar la ventana. Con el MP4 comprueba también repro
 volumen, las cinco velocidades y desplazamiento por la línea de tiempo. También se comprueban
 el centrado común de la barra, la desaceleración de las miniaturas, la inversión de la animación,
 la ocultación con el puntero quieto y la posición de la línea en las capas de Direct2D.
+Se comprueba que la línea y la barra recuperen la misma opacidad en cada fotograma de prueba
+con y sin miniaturas, incluso al interrumpir la bajada.
 Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.
 La prueba de registro deja fuera los accesos del menú Inicio y la elección del visor predeterminado.
 
