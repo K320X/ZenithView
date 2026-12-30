@@ -1,4 +1,4 @@
-Zenith View 0.6.3 para Windows x64
+Zenith View 0.6.4 para Windows x64
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
@@ -10,7 +10,8 @@ PROBAR
   Haz clic derecho en una foto o un vídeo para copiar, consultar Información, girar o voltear.
   El botón «Más» (···), a la izquierda de minimizar, abre el mismo menú.
   En «Más» → «Color de acento» puedes elegir un color o pulsar «Personalizado…» para pegar
-  un hexadecimal como #FF4017 o abrir la paleta. «Azul cielo» recupera el color original.
+  un hexadecimal como #FF4017 o abrir la paleta. «Naranja Zenith» es el predeterminado.
+  «Azul cielo» sigue disponible. Las actualizaciones mantienen el color que hayas guardado.
   El acento se guarda solo en Zenith View. Los menús siguen el modo claro u oscuro de Windows.
   Ctrl+C copia la foto tal como está orientada o el archivo de vídeo original. El botón Copiar del panel
   de información copia sus datos como texto.
@@ -45,6 +46,7 @@ INSTALACIÓN OPCIONAL
   Windows gestiona las asociaciones en Configuración → Aplicaciones → Aplicaciones predeterminadas.
   Puedes mantener Pachiri instalado en paralelo. El ejecutable carece de certificado Authenticode.
   «Más» → «Actualizaciones» permite buscar versiones y activar o desactivar las actualizaciones automáticas.
+  Los avisos aparecen centrados en el visor. Pulsa Aceptar o Esc para cerrar el panel.
   El visor consulta GitHub al abrirse como máximo una vez cada 24 horas. Si hay una versión más reciente,
   verifica la firma del paquete y lo instala al cerrar el visor. Se conservan tus ajustes.
   La versión instalada se quita desde Configuración → Aplicaciones → Aplicaciones instaladas → Zenith View.

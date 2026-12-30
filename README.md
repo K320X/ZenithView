@@ -1,4 +1,4 @@
-<p align="center"><img src="res/zenith.svg" width="104" alt="Dos cumbres bajo el sol"></p>
+<p align="center"><img src="res/zenith.svg" width="104" alt="Cumbre y sol naranja"></p>
 
 # Zenith View
 
@@ -13,7 +13,7 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.6.3** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+En **0.6.4** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
 Las fotos dejan libres los dos laterales. Para navegar, usa la barra inferior, las miniaturas o el teclado.
@@ -30,10 +30,11 @@ Ambos abren el mismo menú y siguen el modo claro u oscuro de las aplicaciones d
 En sistemas sin soporte para menús oscuros o con alto contraste se respeta el menú nativo.
 Al ocultar la cabecera, los botones de ventana dejan ver la foto entre los iconos.
 
-En **Más → Color de acento** elige una de las ocho muestras o abre **Personalizado…**.
+En **Más → Color de acento** elige una de las nueve muestras o abre **Personalizado…**.
 Puedes pegar un hexadecimal como `#FF4017`, usar tres dígitos como `#F81` o abrir la paleta.
 El prefijo `#` es opcional. **Aplicar** guarda el color en esta edición del visor.
-**Azul cielo** recupera el original. Los controles eligen el contraste del texto y los iconos
+**Naranja Zenith** (`#FF4017`) es el predeterminado. **Azul cielo** (`#9CDAFA`) sigue disponible.
+Al actualizar se conserva el color guardado. Los controles eligen el contraste del texto y los iconos
 automáticamente. El acento se aplica también al progreso, al volumen activo y a la miniatura
 seleccionada. **Más** permite cambiarlo incluso antes de abrir un archivo.
 
@@ -122,6 +123,15 @@ Cuando hay una versión superior firmada, se descarga y se verifica. El cambio s
 cerrar la última ventana de esa copia, sin cambiar preferencias ni asociaciones. «Buscar
 actualizaciones» permite hacer la consulta en cualquier momento y pide confirmación si hay
 una versión nueva. La edición de prueba se mantiene separada.
+
+La comprobación manual se muestra en un panel fijo dentro del visor, con el acento elegido.
+Usa **Intro** para pulsar el botón seleccionado y **Esc** para cerrar el panel. Si hay una
+versión nueva, elige **Descargar** para autorizarla. Ocultar el progreso después de autorizar
+la descarga deja que termine en segundo plano. El progreso muestra el porcentaje por paquete
+cuando el servidor indica el tamaño y los KB recibidos en caso contrario. El visor anuncia
+la verificación y avisa cuando la versión está lista. Los avisos de recuperación tras el
+cierre se muestran al volver a abrir Zenith View. La animación de las estrellas, las ondas
+y los símbolos respeta la opción de efectos de animación de Windows.
 
 La versión estable la determina el manifiesto firmado de la rama **windows-updates**
 de K320X/ZenithView. Subir código o crear una etiqueta por sí solo no actualiza a nadie.
@@ -227,6 +237,10 @@ con y sin miniaturas, incluso al interrumpir la bajada.
 Se compara el menú de **Más** con el del clic derecho y se comprueba que al pasar el ratón solo
 aparezca la etiqueta. También se prueban el selector hexadecimal, el contraste de 4096 colores,
 el cambio de acento con el vídeo pausado y la transparencia entre los botones de ventana.
+Las pruebas del panel comprueban que se mantiene dentro del visor a distintas escalas,
+que el ratón solo confirma al soltar dentro del botón y que la descarga necesita
+una aceptación explícita en modo manual. Simulan la comunicación local de progreso
+y verifican el dibujo de los símbolos y el brillo de las estrellas en todos los estados.
 Se prueban los laterales sin botones, la información de cámara, los giros,
 el espejo y el reinicio de la orientación al navegar. La prueba inspecciona el mapa de bits,
 el texto y la lista de archivos en memoria sin escribir en el portapapeles de Windows.

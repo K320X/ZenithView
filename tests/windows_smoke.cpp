@@ -94,13 +94,17 @@ int wmain(int argc, wchar_t** argv) try {
     check(setup::InstalledExe() == home / "ZenithView" / "ZenithView.exe", "own executable");
     check(AppSettings::GetIniPath() == home / "ZenithView" / "settings.ini", "own settings");
     AppSettings be, after;
-    check(be.accentRgb==Appearance::Sky,"original sky blue without a preference");
+    check(be.accentRgb==0xff4017 && Appearance::Style().accent==0xff4017,"default Zenith orange");
     be.accentRgb=0x035af1;
     be.videoVolume = 37;
     be.Save();
     after.Load();
     check(after.accentRgb==0x035af1,"six digit accent including a leading zero");
     be.accentRgb=Appearance::Sky;
+    be.Save();
+    after.Load();
+    check(after.accentRgb==0x9cdafa,"previous sky blue setting is preserved");
+    be.accentRgb=Appearance::ZenithOrange;
     be.Save();
     check(after.videoVolume == 37 && !fs::exists(home / "Pachiri"), "isolated settings roundtrip");
     std::cout << "OK: independent settings\n";

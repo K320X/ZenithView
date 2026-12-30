@@ -394,7 +394,9 @@ struct CaptionTests {
         SetDlgItemTextW(dlg,IDC_HEX,L"#ff4017");
         check(model.valid && model.rgb==0xff4017 && IsWindowEnabled(GetDlgItem(dlg,IDOK)),"live hex preview");
         DestroyWindow(dlg);
-        check(app.settings_.accentRgb==Sky,"editing the preview has no side effects");
+        check(app.settings_.accentRgb==ZenithOrange,"editing the preview has no side effects");
+        app.PhotoCommand(MediaMenu::ColorBase+1);
+        check(app.settings_.accentRgb==Sky && p.AccentStyle().accent==Sky,"sky blue remains available");
         app.PhotoCommand(MediaMenu::ColorBase+2);
         AppSettings stored;
         stored.Load();
@@ -407,7 +409,7 @@ struct CaptionTests {
         DestroyMenu(menu);
         app.PhotoCommand(MediaMenu::ColorBase);
         stored.Load();
-        check(stored.accentRgb==Sky && p.AccentStyle().accent==Sky,"restore original color in both modes");
+        check(stored.accentRgb==ZenithOrange && p.AccentStyle().accent==ZenithOrange,"restore default in both modes");
         std::cout << "OK: native hexadecimal dialog, shared accents and contrast on 4096 colors\n";
     }
 
@@ -554,7 +556,7 @@ struct CaptionTests {
             const int endOfLine=edge-p.lastRailY_;
             const auto pixels=static_cast<const unsigned*>(p.timeline_.bits);
             const int x=p.timeline_.w/4;
-            check(endOfLine>0 && endOfLine<=p.timeline_.h && pixels[(endOfLine-1)*p.timeline_.w+x]==0xff9cdafa,
+            check(endOfLine>0 && endOfLine<=p.timeline_.h && pixels[(endOfLine-1)*p.timeline_.w+x]==0xffff4017,
                   "line attached to moving top edge");
             check(endOfLine==p.timeline_.h || pixels[endOfLine*p.timeline_.w+x]==0,
                   "line stays above the icons");
@@ -572,7 +574,7 @@ struct CaptionTests {
             check(!p.StripPixels() && p.hudAlpha_==0, "controls and thumbnails hidden");
             auto& line=p.timeline_;
             const auto pixels=static_cast<const unsigned*>(line.bits);
-            check(p.lastRailY_+line.h==before.bottom && pixels[(line.h-1)*line.w+5]==0xff9cdafa,
+            check(p.lastRailY_+line.h==before.bottom && pixels[(line.h-1)*line.w+5]==0xffff4017,
                   "progress flush with bottom edge");
         };
         auto reveal = [&](int inset) {
@@ -676,6 +678,101 @@ struct CaptionTests {
         MediaMenu::testSelection=nullptr;
     }
 
+    static void UpdatePanelChecks(PachiriApp& app) {
+        using S=Updates::State;
+        auto& panel=app.updatePanel_;
+        auto h=app.hwnd_;
+        const bool strip=app.StripOn();
+        SendMessageW(h,Updates::ShowPanel,(WPARAM)S::Current,0);
+        auto& card=panel.card_;
+        check(panel.Active() && IsChild(h,card.hwnd) && IsChild(h,panel.shade_) &&
+              GetWindow(h,GW_CHILD)==card.hwnd && !(GetWindowLongPtrW(card.hwnd,GWL_STYLE)&WS_POPUP),
+              "panel and shade stay inside the viewer above the media");
+        for (auto dpi:{96.f,120.f,144.f,192.f}) {
+            panel.Layout(dpi);
+            RECT area{},pos{};
+            GetClientRect(h,&area); GetWindowRect(card.hwnd,&pos);
+            MapWindowPoints(nullptr,h,(POINT*)&pos,2);
+            check(std::abs(pos.left+pos.right-area.right)<=1 && std::abs(pos.top+pos.bottom-area.bottom)<=1 &&
+                  pos.left>=0 && pos.top>=0 && card.presentedAlpha==255,"centered panel in client bounds");
+        }
+        SendMessageW(h,WM_KEYDOWN,'B',0);
+        check(strip==app.StripOn(),"modal keys do not reach the media");
+        panel.Layout(96);
+        auto buttonPoint=[&](int id) {
+            const auto r=panel.Button(id);
+            return MAKELPARAM((int)((panel.Pad+(r.left+r.right)/2)*panel.scale_),
+                              (int)((panel.Pad+(r.top+r.bottom)/2)*panel.scale_));
+        };
+        auto click=[&](int id,bool inside) {
+            auto xy=buttonPoint(id);
+            SendMessageW(card.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+            check(panel.Active() && GetCapture()==card.hwnd,"update action waits for release");
+            SendMessageW(card.hwnd,WM_LBUTTONUP,0,inside ? xy : MAKELPARAM(-1,-1));
+        };
+        click(1,false);
+        check(panel.Active(),"release outside cancels the button");
+        check(panel.Reveal(0)==0 && panel.Reveal(160)>0 && panel.Reveal(430)==1 &&
+              panel.Shake(0)==0 && std::abs(panel.Shake(344))>3 && panel.Shake(560)==0,
+              "short symbol entrance and one brief shake");
+        panel.motion_=true;
+        auto pixel=[&](int x,int y) {
+            const int col=(int)((x+panel.Pad)*panel.scale_),row=(int)((y+panel.Pad)*panel.scale_);
+            return ((unsigned*)card.bits)[row*card.w+col];
+        };
+        panel.Draw(panel.entered_);
+        auto start=pixel(180,61);
+        panel.Draw(panel.entered_+220);
+        check(pixel(180,61)!=start && (pixel(177,68)&0xffffff)==app.accent_.accent,"disk precedes check");
+        panel.Draw(panel.entered_+700);
+        check((pixel(177,68)&0xffffff)==app.accent_.accentText,"check drawn in contrasting ink");
+        for (auto s:{S::Checking,S::Current,S::Offer,S::Downloading,S::Verifying,S::Ready,S::Busy,
+                    S::Failed,S::Trial,S::Preference,S::Recovery}) {
+            panel.Set(s);
+            panel.born_=panel.entered_;
+            panel.Draw(panel.entered_+1450);
+            const auto faint=pixel(33,50);
+            panel.Draw(panel.entered_+2175);
+            check(card.presentedAlpha==255 && pixel(33,50)!=faint,"stars change brightness on each screen");
+        }
+        panel.Set(S::Current);
+        click(1,true);
+        check(!panel.Active() && !panel.interval_ && !panel.shade_ && IsWindow(h),"accept closes panel only");
+
+        SendMessageW(h,Updates::ShowPanel,(WPARAM)S::Trial,0);
+        auto& pipe=panel.channel_;
+        Edit::Handle report(INVALID_HANDLE_VALUE),answer(INVALID_HANDLE_VALUE);
+        check(CreatePipe(&pipe.status,&report.h,nullptr,0) && CreatePipe(&answer.h,&pipe.answer,nullptr,0),
+              "create test channels");
+        auto send=[&](const char* msg) {
+            char packet[20]{};
+            memcpy(packet,msg,strlen(msg));
+            DWORD wrote=0;
+            check(WriteFile(report.h,packet,sizeof(packet),&wrote,nullptr) && wrote==20,"test status");
+            panel.Tick();
+        };
+        panel.Set(S::Checking);
+        send("O1.2.3");
+        check(panel.state_==S::Offer && panel.version_==L"1.2.3","version from worker");
+        click(1,false);
+        DWORD bytes=0;
+        check(PeekNamedPipe(answer.h,nullptr,0,nullptr,&bytes,nullptr) && !bytes,"no accidental approval");
+        click(1,true);
+        char reply{};
+        check(PeekNamedPipe(answer.h,nullptr,0,nullptr,&bytes,nullptr) && bytes==1 &&
+              ReadFile(answer.h,&reply,1,&bytes,nullptr) && reply=='Y' && panel.state_==S::Downloading,
+              "only explicit download sends approval");
+        send("D%43"); check(pipe.percent==43,"determinate progress");
+        send("TK771"); check(pipe.percent==-1 && pipe.progress.find(L"771 KB")!=std::wstring::npos,
+                             "honest progress without length");
+        send("V"); check(panel.state_==S::Verifying,"show verification");
+        send("R"); check(panel.state_==S::Ready && !pipe.status && !pipe.answer,"ready releases both pipes");
+        SendMessageW(h,WM_KEYDOWN,VK_ESCAPE,0);
+        check(!panel.Active() && IsWindow(h),"escape closes panel only");
+        std::cout << "OK: integrated " << (app.VideoActive() ? "video" : "photo")
+                  << " update panel, DPI, motion, consent, progress and keyboard\n";
+    }
+
     static void SharedStrip(PachiriApp& app, Player& p,const fs::path& photo,const fs::path& clip) {
         check(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,app.d2dFactory_.GetAddressOf())),
               "photo resources after leaving video");
@@ -691,6 +788,7 @@ struct CaptionTests {
         const auto until=GetTickCount64()+4000;
         while (InputAlpha(p)!=1 && GetTickCount64()<until) { p.ProcessEvents(); Sleep(5); }
         check(InputAlpha(p)==1,"actual playback removes the cover");
+        UpdatePanelChecks(app);
         SendMessageW(app.hwnd_,WM_KEYDOWN,'B',0);
         SendMessageW(app.hwnd_,WM_KEYDOWN,'B',1L<<30);
         check(!app.StripOn() && !p.host_.thumbnailsOn() && !p.host_.bottomInset(),"B in video hides once");
@@ -700,6 +798,7 @@ struct CaptionTests {
         check(!fresh.showThumbnails,"stale window cannot undo video preference");
         app.Navigate(-1);
         check(!app.VideoActive() && !app.StripOn() && !app.image_.frames.empty(),"photo follows video");
+        UpdatePanelChecks(app);
         SendMessageW(app.hwnd_,WM_KEYDOWN,'B',0);
         fresh.Load();
         check(fresh.showThumbnails && p.host_.thumbnailsOn() && p.host_.bottomInset()>0,"video follows photo after B and restart");
@@ -992,7 +1091,7 @@ struct CaptionTests {
             const int y=p.Px((slider.top+slider.bottom)/2);
             const auto pixels=static_cast<const unsigned*>(p.bottom_.bits);
             auto color=[&](float at) { return pixels[y*p.bottom_.w+p.Px(start+at*width)]; };
-            const auto fill=muted ? 0xff696d74u : 0xff9cdafau;
+            const auto fill=muted ? 0xff696d74u : 0xffff4017u;
             check(color(.25f)==fill && color(.6f)==fill, "volume fill and knob share color and position");
             check(color(.9f)==(muted ? 0xff474a50u : 0xff56595fu), "volume track color preserved");
             const auto icon=bar.Middle(154);

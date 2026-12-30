@@ -1,25 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0.5" y2="1">
-      <stop stop-color="#203d69"/>
-      <stop offset="1" stop-color="#0a112a"/>
+    <clipPath id="frame"><rect x="7" y="7" width="242" height="242" rx="57"/></clipPath>
+    <radialGradient id="sky" cx="67%" cy="39%" r="62%">
+      <stop stop-color="#652719"/><stop offset="0.57" stop-color="#35201d"/><stop offset="1" stop-color="#19191b"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#ff762d"/><stop offset="0.56" stop-color="#ff4017"/><stop offset="1" stop-color="#fb3212"/>
     </linearGradient>
-    <linearGradient id="ice" x1="0.25" y1="0" x2="0.5" y2="1">
-      <stop stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#67e9fa"/>
+    <linearGradient id="snow" x2="0.3" y2="1">
+      <stop stop-color="#ff8045"/><stop offset=".38" stop-color="#e65327"/><stop offset="1" stop-color="#81311e"/>
     </linearGradient>
-    <linearGradient id="ridge" x1="0" y1="1" x2="1" y2="0">
-      <stop stop-color="#178ff5"/>
-      <stop offset="1" stop-color="#5af0ee"/>
+    <linearGradient id="rock" x2="0" y2="1">
+      <stop stop-color="#392120"/><stop offset="1" stop-color="#191920"/>
     </linearGradient>
-    <linearGradient id="sun" x1="0" y1="0" x2="0.6" y2="1">
-      <stop stop-color="#fff5a2"/>
-      <stop offset="1" stop-color="#ff9960"/>
-    </linearGradient>
+    <path id="star" d="M0-12Q1-1 10 0Q1 1 0 12Q-1 1-10 0Q-1-1 0-12" fill="#ff9059"/>
   </defs>
-  <rect x="7" y="7" width="242" height="242" rx="57" fill="url(#sky)" stroke="#44628a" stroke-width="3"/>
-  <circle cx="181" cy="72" r="24" fill="url(#sun)"/>
-  <path d="M37 178 98 67Q105 54 113 67L157 146 136 167 104 115 68 181Q62 192 51 192H44Q30 192 37 178Z" fill="url(#ice)"/>
-  <path d="M104 115 111 64 159 150 136 171Z" fill="#309fe6"/>
-  <path d="m83 195 90-76q8-7 14 2l33 58q7 13-7 13h-11q-9 0-14-10l-13-24-36 32q-6 5-15 5Z" fill="url(#ridge)"/>
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M0 0h256v256H0z"/>
+    <g fill="none" stroke="#ff672e" stroke-width="2">
+      <circle cx="170" cy="88" r="76" opacity=".22"/>
+      <circle cx="170" cy="88" r="60" opacity=".43"/>
+    </g>
+    <use href="#star" x="50" y="64"/>
+    <use href="#star" x="101" y="40"/>
+    <circle cx="77" cy="79" r="2.7" fill="#ff985a"/>
+    <circle cx="170" cy="88" r="43" fill="url(#sun)"/>
+    <g stroke-linejoin="round">
+      <path fill="#63271b" stroke="#a64120" stroke-width="2.5" d="M0 139 39 113 69 143 115 100 149 135 162 133 189 157 238 113 256 117V256H0Z"/>
+      <path fill="url(#rock)" stroke="#f46132" stroke-width="4" d="M-1 157 32 141 49 121 56 122 97 82 138 123 149 125 165 145 179 143 199 160 219 138 228 141 254 122V256H0Z"/>
+      <path fill="url(#snow)" d="M97 82 138 123 149 125 165 145 179 143 199 160 140 149 114 124 118 143 85 119Z"/>
+      <path fill="#19191a" stroke="#88331d" stroke-width="2.5" d="M0 177 49 163 94 181 112 177 161 195 204 178 221 179 256 161V256H0Z"/>
+    </g>
+  </g>
+  <rect x="7" y="7" width="242" height="242" rx="57" fill="none" stroke="#997a71" stroke-opacity=".54" stroke-width="3"/>
 </svg>

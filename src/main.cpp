@@ -42,6 +42,7 @@
 #include "viewer_bar.h"
 #include "button_press.h"
 #include "video_mode.h"
+#include "update_panel.h"
 #include "image_loader.h"
 #include "image_props.h"
 #include "thumb_worker.h"
@@ -397,7 +398,7 @@ public:
             StartAsyncFolderScan(cleanInit);
         }
 
-        Updates::Check(hwnd_,false);
+        Updates::OnStartup(hwnd_);
         KickAnim();
         return true;
     }
@@ -414,6 +415,7 @@ public:
     }
 
     ~PachiriApp() {
+        updatePanel_.Close();
         StopFrameClock();
         if (setupThread_.joinable()) setupThread_.join(); // closed while installing: let it finish
         video_.reset();
@@ -3308,7 +3310,19 @@ private:
     }
 
     LRESULT WndProc(UINT msg, WPARAM wp, LPARAM lp) {
+        if (updatePanel_.Active()) {
+            if (msg==WM_KEYDOWN) { updatePanel_.Key(wp,lp); return 0; }
+            if (msg==WM_CONTEXTMENU || msg==WM_CHAR || (msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST)) return 0;
+            if (msg==WM_DROPFILES) { DragFinish((HDROP)wp); return 0; }
+            if (msg==WM_CANCELMODE || msg==WM_KILLFOCUS) updatePanel_.Cancel();
+        }
         switch (msg) {
+        case Updates::ShowPanel:
+            CancelButtonPress();
+            if (!EnsureTextFormats() || !updatePanel_.Open(hwnd_,d2dFactory_.Get(),dwriteFactory_.Get(),
+                                                            dpi_,accent_,(Updates::State)wp))
+                ShowToast(L"No se pudo abrir el panel de actualizaciones");
+            return 0;
         case WM_NCCALCSIZE: {
             if (wp == TRUE && !fullscreen_) {
                 auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
@@ -3435,6 +3449,7 @@ private:
                     CenterThumbStripOnCurrent();
                     RequestVisibleThumbnails();
                     if (VideoActive()) video_->Layout();
+                    updatePanel_.Layout(dpi_);
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
             }
@@ -3451,6 +3466,7 @@ private:
             UpdateThumbDecodeSize();
             SetupThumbnailsForFolder(); // re-decode thumbnails at the new screen density
             if (VideoActive()) video_->SetDpi(dpi_);
+            updatePanel_.Layout(dpi_);
             InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         }
@@ -3889,6 +3905,7 @@ private:
         }
 
         case WM_DESTROY:
+            updatePanel_.Close();
             KillTimer(hwnd_, TIMER_ANIM_GIF);
             KillTimer(hwnd_, TIMER_HUD_FADE);
             PostQuitMessage(0);
@@ -3904,6 +3921,7 @@ private:
     AppSettings settings_;
     Edit::FileUndo photoUndo_;
     Appearance::Style accent_;
+    Updates::Panel updatePanel_;
     ComPtr<ID2D1Factory> d2dFactory_;
     ComPtr<IDWriteFactory> dwriteFactory_;
     ComPtr<IWICImagingFactory> wicFactory_;

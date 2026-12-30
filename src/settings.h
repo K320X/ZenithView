@@ -16,7 +16,7 @@ struct AppSettings {
     bool showThumbnails = true;
     bool showCheckerboard = false;
     bool showInfo = false;
-    Appearance::RGB24 accentRgb = Appearance::Sky;
+    Appearance::RGB24 accentRgb = Appearance::ZenithOrange;
     int windowX = CW_USEDEFAULT;
     int windowY = CW_USEDEFAULT;
     int windowW = 1200;
@@ -90,7 +90,7 @@ struct AppSettings {
             else if (k == "ShowThumbnails")   showThumbnails = (iv != 0);
             else if (k == "ShowCheckerboard") showCheckerboard = (iv != 0);
             else if (k == "ShowInfo")         showInfo = (iv != 0);
-            else if (k == "AccentRGB")        accentRgb = Appearance::Parse(std::string_view(v)).value_or(Appearance::Sky);
+            else if (k == "AccentRGB")        accentRgb = Appearance::Parse(std::string_view(v)).value_or(Appearance::ZenithOrange);
             else if (k == "HasPos")           hasPos = (iv != 0);
             else if (k == "X")                tmpX = iv;
             else if (k == "Y")                tmpY = iv;

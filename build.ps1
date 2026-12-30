@@ -74,7 +74,7 @@ $include = Join-Path $mpvDir "include"
 # installation automatically gets the new checker together with its viewer.
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $updater = Join-Path $buildDir 'ZenithView.Update.exe'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll "/out:$updater" (Join-Path $root 'src\ZenithUpdate.cs')
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$updater" (Join-Path $root 'src\ZenithUpdate.cs')
 if ($LASTEXITCODE) { throw 'No se pudo compilar el actualizador' }
 $updateHeader = '#define ZENITH_UPDATER_FILE "' + $updater.Replace('\','\\') + '"'
 [IO.File]::WriteAllText((Join-Path $buildDir 'update-resource.h'), $updateHeader+[Environment]::NewLine, [Text.UTF8Encoding]::new($false))

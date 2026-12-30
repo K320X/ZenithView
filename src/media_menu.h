@@ -27,7 +27,7 @@ inline bool UpdateCommand(HWND owner,UINT cmd) {
     else if (cmd==AutoUpdates) {
         const bool enable=!Updates::Enabled();
         if (!Updates::Write(L"Automatic",enable ? L"1" : L"0"))
-            MessageBoxW(owner,L"No se pudo guardar la preferencia.",ZENITH_TITLE,MB_OK|MB_ICONWARNING);
+            Updates::Show(owner,Updates::State::Preference);
         else if (enable) Updates::Check(owner,false);
     } else return false;
     return true;

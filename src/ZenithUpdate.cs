@@ -12,7 +12,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Security.Cryptography;
 using System.Threading;
-using System.Windows.Forms;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 internal static class ZenithUpdate {
@@ -69,13 +70,23 @@ internal static class ZenithUpdate {
         }
     }
 
-    static void CopyLimited(Stream from,string file,long limit) {
+    static void CopyLimited(Stream from,string file,long limit,long length=-1) {
         using (var to = new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
             byte[] buf=new byte[65536];
+            string name=Path.GetFileName(file);
+            bool report=status!=null && (name=="app.zip" || name=="runtime.zip");
+            long next=0;
             int count;
             while ((count=from.Read(buf,0,buf.Length))>0) {
                 Require((limit-=count)>=0);
                 to.Write(buf,0,count);
+                if (report && to.Position>=next) {
+                    // Private Git streams may not have a known content length.
+                    long value=length>0 ? Math.Min(100,to.Position*100/length) : (to.Position+1023)/1024;
+                    report=Report(name=="app.zip" ? 'D' : 'T',(length>0 ? "%" : "K")+
+                        value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    next=to.Position+Math.Max(65536,(length>0 ? length : limit+to.Position)/80);
+                }
             }
         }
     }
@@ -95,7 +106,7 @@ internal static class ZenithUpdate {
             req.UserAgent="ZenithView";
             using (var resp=(HttpWebResponse)req.GetResponse()) {
                 Require(resp.StatusCode==HttpStatusCode.OK && resp.ContentLength<=limit);
-                using (var input=resp.GetResponseStream()) CopyLimited(input,file,limit);
+                using (var input=resp.GetResponseStream()) CopyLimited(input,file,limit,resp.ContentLength);
             }
         }
         return file;
@@ -185,15 +196,27 @@ internal static class ZenithUpdate {
         return false;
     }
 
-    static void Notice(string text) {
-        MessageBox.Show(text,Title,MessageBoxButtons.OK,MessageBoxIcon.Information);
+    // The viewer owns all UI. The manual helper has exactly two inherited
+    // pipe ends. No window handle, URLs, filenames or commands travel here.
+    static AnonymousPipeClientStream status, answer;
+    static bool Report(char state,string value="") {
+        if (status==null) return false;
+        try {
+            var bytes=new byte[20]; // see Updates::Channel
+            bytes[0]=(byte)state;
+            Encoding.ASCII.GetBytes(value,0,value.Length,bytes,1);
+            status.Write(bytes,0,bytes.Length);
+            return true;
+        } catch (IOException) { return false; } // panel already dismissed
     }
 
-    [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static readonly string Settings=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"updates.ini");
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    static extern bool WritePrivateProfileString(string section,string name,string value,string path);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
     static extern int GetPrivateProfileInt(string section,string name,int fallback,string path);
     static bool Enabled() {
-        string settings=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"updates.ini");
-        return GetPrivateProfileInt("Updates","Automatic",1,settings)!=0;
+        return GetPrivateProfileInt("Updates","Automatic",1,Settings)!=0;
     }
     static void Cleanup(string path) {
         if (path==null || !Directory.Exists(path)) return;
@@ -211,12 +234,16 @@ internal static class ZenithUpdate {
 
     [STAThread]
     static int Main(string[] args) {
-        if (args.Length!=3) return 1;
-        bool manual=args[1]=="manual", useGit=args[2]=="private", applying=false;
+        if (args.Length<2 || !(args[1]=="manual" && args.Length==5 || args[1]=="auto" && args.Length==3)) return 1;
+        bool manual=args[1]=="manual", useGit=args[2]=="private", applying=false, approved=false;
         string work=null, stage=null;
         using (var gate=new Mutex(false,@"Local\ZenithView-Update")) {
             try {
-                try { if (!gate.WaitOne(0)) return 0; } catch (AbandonedMutexException) {}
+                if (manual) {
+                    status=new AnonymousPipeClientStream(PipeDirection.Out,args[3]);
+                    answer=new AnonymousPipeClientStream(PipeDirection.In,args[4]);
+                }
+                try { if (!gate.WaitOne(0)) { Report('B'); return 0; } } catch (AbandonedMutexException) {}
                 if (!manual && !Enabled()) return 0;
                 string exe;
                 using (var parent=Process.GetProcessById(Int32.Parse(args[0]))) exe=parent.MainModule.FileName;
@@ -229,11 +256,13 @@ internal static class ZenithUpdate {
                 Directory.CreateDirectory(work);
                 var info=Verify(File.ReadAllText(Fetch(work,useGit,"stable.txt",16384),Encoding.ASCII));
                 if (new Version(info[1])<=local) {
-                    if (manual) Notice("Zenith View "+local+" está al día.");
+                    Report('U');
                     return 0;
                 }
-                if (manual && MessageBox.Show("Hay una nueva versión de Zenith View ("+info[1]+").\n\n¿Descargarla e instalarla cuando cierres el visor?",
-                    Title,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes) return 0;
+                if (manual) {
+                    if (!Report('O',info[1]) || answer.ReadByte()!='Y') return 0;
+                    approved=true;
+                }
                 if (!manual && !Enabled()) return 0;
                 stage=Path.Combine(target,".update-"+id);
                 Directory.CreateDirectory(Path.Combine(stage,"vulkan"));
@@ -241,8 +270,9 @@ internal static class ZenithUpdate {
                 if (Runtime.All(n=>Matches(target,n,info))) {
                     foreach (var n in Runtime) File.Copy(Path.Combine(target,n),Path.Combine(stage,n));
                 } else Unpack(Fetch(work,useGit,"runtime.zip",96L<<20),stage,info[3],Runtime);
+                Report('V');
                 Require(Files.All(n=>Matches(stage,n,info)) && VersionOf(Path.Combine(stage,App[0]))==new Version(info[1]));
-                if (manual) Notice("Versión "+info[1]+" verificada. Se instalará cuando cierres todas las ventanas de Zenith View.");
+                Report('R');
                 while (Running(exe)) {
                     if (!manual && !Enabled()) return 0;
                     Thread.Sleep(1500);
@@ -255,11 +285,16 @@ internal static class ZenithUpdate {
             } catch {
                 if (applying && stage!=null && Directory.Exists(Path.Combine(stage,"previous")) &&
                     Directory.EnumerateFiles(Path.Combine(stage,"previous"),"*",SearchOption.AllDirectories).Any()) {
-                    Notice("No se pudo completar la actualización. Se conserva la copia anterior en\n"+stage);
+                    // The last viewer has exited. Preserve the recovery location
+                    // and report it inside the viewer on its next launch.
+                    WritePrivateProfileString("Updates","LastFailure",Path.GetFileName(stage),Settings);
                     stage=null;
-                } else if (manual) Notice("No se pudo descargar, verificar o instalar la versión de GitHub. Se conserva la versión actual.");
+                } else if (manual && (applying || (!Report('E') && approved)))
+                    WritePrivateProfileString("Updates","LastFailure","apply",Settings);
                 return 2;
             } finally {
+                if (answer!=null) answer.Dispose();
+                if (status!=null) status.Dispose();
                 Cleanup(work);
                 Cleanup(stage);
                 try { gate.ReleaseMutex(); } catch (ApplicationException) {}

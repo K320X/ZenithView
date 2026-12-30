@@ -9,6 +9,7 @@
 
 namespace Appearance {
 using RGB24 = unsigned; // 0xRRGGBB, never a Win32 COLORREF
+constexpr RGB24 ZenithOrange = 0xff4017;
 constexpr RGB24 Sky = 0x9cdafa;
 
 template<class C>
@@ -62,10 +63,10 @@ inline RGB24 Mix(RGB24 bg, RGB24 fg, unsigned percent) {
 // tinted selection, swap roles and draw contrasting ink on that exact RGB.
 struct Style {
     static constexpr RGB24 Card=0x202124;
-    RGB24 accent=Sky, accentText=0, selected=0x394650, selectedText=Sky;
+    RGB24 accent, accentText, selected, selectedText;
     bool edge=false, railEdge=false;
 
-    explicit Style(RGB24 rgb=Sky) {
+    explicit Style(RGB24 rgb=ZenithOrange) {
         accent=rgb;
         accentText=Ink(rgb);
         selected=rgb==Sky ? 0x394650 : Mix(Card,rgb,20);

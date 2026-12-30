@@ -11,7 +11,8 @@
 namespace Appearance {
 struct Preset { const wchar_t* name; RGB24 rgb; };
 inline constexpr Preset Presets[]={
-    {L"Azul cielo (predeterminado)",Sky}, {L"Azul intenso",0x559bff},
+    {L"Naranja Zenith (predeterminado)",ZenithOrange},
+    {L"Azul cielo",Sky}, {L"Azul intenso",0x559bff},
     {L"Turquesa",0x4fe0d1}, {L"Verde",0x87da8d}, {L"Ámbar",0xffc460},
     {L"Coral",0xff785e}, {L"Rosa",0xff89bd}, {L"Violeta",0xba9aff}
 };
@@ -90,7 +91,7 @@ struct Picker {
         SetBkMode(dc,TRANSPARENT);
         SetTextColor(dc,Native(Ink(bg)));
         SelectObject(dc,(HFONT)SendMessageW(dlg,WM_GETFONT,0,0));
-        const auto label=valid ? L"Vista previa   "+Hex(rgb) : std::wstring(L"Usa un código como #9CDAFA");
+        const auto label=valid ? L"Vista previa   "+Hex(rgb) : std::wstring(L"Usa un código como #FF4017");
         DrawTextW(dc,label.c_str(),-1,&item.rcItem,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX);
         RestoreDC(dc,saved);
     }
