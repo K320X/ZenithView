@@ -12,7 +12,7 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 
 ## Descargar para Windows
 
-**[Descargar Zenith View 1.0.1 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.1/ZenithView-1.0.1-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
+**[Descargar Zenith View 1.0.2 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.2/ZenithView-1.0.2-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
 
 1. Extrae el ZIP completo en una carpeta donde puedas escribir.
 2. Abre **ZenithView.exe**. El visor funciona con todas sus herramientas desde esa carpeta.
@@ -160,6 +160,8 @@ La versión estable la determina el manifiesto firmado de la rama **windows-upda
 de K320X/ZenithView. Subir código o crear una etiqueta por sí solo no actualiza a nadie.
 El asistente consulta el canal público por HTTPS sin instalar Git ni iniciar sesión.
 La consulta no incluye los nombres de las fotos o vídeos.
+Cada descarga usa la huella SHA-256 del manifiesto firmado para distinguir versiones en
+la caché de GitHub. El visor vuelve a comprobar la huella antes de extraer el paquete.
 Si el motor multimedia coincide se descarga solo el paquete de la aplicación.
 También se puede abrir una compilación completa más reciente sin archivo y pulsar
 **Actualizar** para sustituir una instalación anterior.

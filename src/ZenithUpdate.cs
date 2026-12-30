@@ -69,9 +69,19 @@ internal static class ZenithUpdate {
         }
     }
 
-    static string Fetch(string work, string name, long limit) {
+    // The CDN can retain app.zip from the previous release after stable.txt
+    // changes. Key each package by its signed digest. Unpack still checks it.
+    internal static string DownloadUrl(string name,string digest) {
+        const string root="https://raw.githubusercontent.com/"+Repo+"/"+Channel+"/";
+        if (name=="stable.txt" && digest==null) return root+name;
+        Require((name=="app.zip" || name=="runtime.zip") && digest!=null &&
+                Regex.IsMatch(digest,@"\A[0-9A-F]{64}\z"));
+        return root+name+"?sha256="+digest;
+    }
+
+    static string Fetch(string work, string name, long limit, string digest=null) {
+        var req=(HttpWebRequest)WebRequest.Create(DownloadUrl(name,digest));
         string file=Path.Combine(work,name);
-        var req=(HttpWebRequest)WebRequest.Create("https://raw.githubusercontent.com/"+Repo+"/"+Channel+"/"+name);
         req.AllowAutoRedirect=false;
         req.Timeout=15000;
         req.ReadWriteTimeout=30000;
@@ -257,10 +267,10 @@ internal static class ZenithUpdate {
                 if (!manual && !Enabled()) return 0;
                 stage=Path.Combine(target,".update-"+id);
                 Directory.CreateDirectory(Path.Combine(stage,"vulkan"));
-                Unpack(Fetch(work,"app.zip",32L<<20),stage,info[2],App);
+                Unpack(Fetch(work,"app.zip",32L<<20,info[2]),stage,info[2],App);
                 if (Runtime.All(n=>Matches(target,n,info))) {
                     foreach (var n in Runtime) File.Copy(Path.Combine(target,n),Path.Combine(stage,n));
-                } else Unpack(Fetch(work,"runtime.zip",96L<<20),stage,info[3],Runtime);
+                } else Unpack(Fetch(work,"runtime.zip",96L<<20,info[3]),stage,info[3],Runtime);
                 if (manual) Report('V');
                 Require(Files.All(n=>Matches(stage,n,info)) && VersionOf(Path.Combine(stage,App[0]))==new Version(info[1]));
                 if (Report('R',info[1])) {
