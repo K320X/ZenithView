@@ -11,10 +11,7 @@
 #include "appearance.h"
 #include "edit_file.h"
 
-enum class VideoMirrorSave { Lossless, H264, Orientation };
-
 struct AppSettings {
-    enum class Changed { General, Thumbnails, MirrorSave };
     bool showHud = true;
     bool showThumbnails = true;
     bool showCheckerboard = false;
@@ -27,7 +24,6 @@ struct AppSettings {
     bool maximized = false;
     int videoVolume = 100;   // 0..100
     bool videoMuted = false;
-    VideoMirrorSave mirrorSave = VideoMirrorSave::Lossless;
 
     // Per-edition folder for settings.ini and the optional installation (see installer.h).
     static std::wstring DataDir() {
@@ -103,7 +99,6 @@ struct AppSettings {
             else if (k == "Maximized")        tmpMax = (iv != 0);
             else if (k == "VideoVolume")      videoVolume = (iv < 0) ? 0 : (iv > 100 ? 100 : iv);
             else if (k == "VideoMuted")       videoMuted = (iv != 0);
-            else if (k == "MirrorSave" && iv >= 0 && iv <= 2) mirrorSave = VideoMirrorSave(iv);
         }
 
         if (hasPos) {
@@ -117,25 +112,24 @@ struct AppSettings {
 
     // Closing a window or saving volume must not undo another window's last
     // choices. Keep the read and update under the same writer handle.
-    bool Save(Changed changed=Changed::General) const {
+    bool Save(bool thumbnailsChanged=false) const {
         std::wstring path = GetIniPath(true);
         Edit::Handle file(CreateFileW(path.c_str(),GENERIC_READ | GENERIC_WRITE,FILE_SHARE_READ,
                                      nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr));
         if (!file) return false;
         AppSettings latest;
         latest.showThumbnails=showThumbnails;
-        latest.mirrorSave=mirrorSave;
-        latest.ReadSettings(file.h);
-        if (!SetFilePointerEx(file.h,{},nullptr,FILE_BEGIN)) return false;
-        if (changed==Changed::Thumbnails) latest.showThumbnails=showThumbnails;
-        if (changed==Changed::MirrorSave) latest.mirrorSave=mirrorSave;
+        if (!thumbnailsChanged) {
+            latest.ReadSettings(file.h);
+            if (!SetFilePointerEx(file.h,{},nullptr,FILE_BEGIN)) return false;
+        }
         char buf[640]{};
         int n = std::snprintf(buf, sizeof(buf),
             "[UI]\r\nShowHud=%d\r\nShowThumbnails=%d\r\nShowCheckerboard=%d\r\nShowInfo=%d\r\n"
             "AccentRGB=%06X\r\n"
-            "[Video]\r\nVideoVolume=%d\r\nVideoMuted=%d\r\nMirrorSave=%d\r\n",
+            "[Video]\r\nVideoVolume=%d\r\nVideoMuted=%d\r\n",
             showHud ? 1 : 0, latest.showThumbnails ? 1 : 0, showCheckerboard ? 1 : 0, showInfo ? 1 : 0,
-            accentRgb, videoVolume, videoMuted ? 1 : 0, int(latest.mirrorSave));
+            accentRgb, videoVolume, videoMuted ? 1 : 0);
         if (n <= 0 || n >= (int)sizeof(buf)) return false;
         if (windowX != CW_USEDEFAULT && windowY != CW_USEDEFAULT) {
             int m = std::snprintf(buf + n, sizeof(buf) - (size_t)n,

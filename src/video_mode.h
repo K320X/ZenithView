@@ -42,7 +42,6 @@
 #include "image_props.h"
 #include "movie_orientation.h"
 #include "movie_copy.h"
-#include "settings.h"
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
 
@@ -279,12 +278,6 @@ class VideoMode {
     friend struct ::CaptionTests;
 #endif
 public:
-    struct CopySwitch {
-        std::wstring from,to;
-        Edit::Stamp original,target;
-        double position=0;
-        bool paused=false,undo=false;
-    };
     // What the video mode needs from the rest of Pachiri
     struct Host {
         const Appearance::Style* accent=nullptr;
@@ -312,9 +305,6 @@ public:
         std::function<void()> copyVideo;
         std::function<void()> orientationSaved;
         std::function<void(const std::wstring&)> copySaved;
-        const VideoMirrorSave* mirrorSave=nullptr;
-        std::function<void(VideoMirrorSave)> setMirrorSave;
-        std::function<void(const CopySwitch&)> switchCopy;
         std::function<void()> toggleInfo;
         std::function<bool()> showInfo;
         std::function<void(ID2D1RenderTarget*, ID2D1SolidColorBrush*, bool)> paintInfo;
@@ -362,7 +352,7 @@ public:
 
     // Opens (or switches to) a video. The first call loads libmpv-2.dll.
     bool Open(HWND parent, const std::wstring& path, float dpi, double volume, bool muted, std::wstring& error,
-              double startAt = 0.0) {
+              double startAt = 0.0, bool startPaused = false) {
         if (!Api().Load(error)) return false;
         parent_ = parent;
         dpi_ = dpi;
@@ -381,7 +371,7 @@ public:
             error=L"No se pudo mostrar el espejo del archivo";
             return false;
         }
-        pendingSeek_ = startAt > 0.5 ? startAt : 0.0;
+        pendingSeek_ = startAt > 0 ? startAt : 0.0;
         ResetZoom(); // zoom and pan are mpv options: they would carry over to the next file
         std::string u = ToUtf8(path);
         const char* cmd[] = { "loadfile", u.c_str(), "replace", nullptr };
@@ -389,7 +379,9 @@ public:
             error = L"No se pudo abrir el vídeo";
             return false;
         }
-        Api().set_property_string(mpv_, "pause", "no");
+        Api().set_property_string(mpv_, "pause", startPaused ? "yes" : "no");
+        // mpv can omit the notification if pause already had this value.
+        paused_=startPaused;
         // A file change replaces the contents of the existing toolbar. It
         // must never run the two-phase return from the idle progress line.
         ShowFileControls();
@@ -543,17 +535,6 @@ public:
 
     // Current position, to resume after something had to close the file (e.g. a cancelled delete)
     double Position() const { return loaded_ ? timePos_ : 0.0; }
-
-    void FinishSwitch(const CopySwitch& change) {
-        pendingSeek_=change.position;
-        if (change.paused) Api().set_property_string(mpv_,"pause","yes");
-        if (!change.undo) {
-            copySource_=change.from;
-            copySourceStamp_=change.original;
-        }
-        ShowToast(change.undo ? L"Original abierto · Se conserva la copia" :
-                  L"Copia en espejo guardada · Ctrl+Z para volver al original");
-    }
 
     // Keyboard shortcuts while a video is open. Returns false for keys Pachiri itself should handle.
     bool HandleKey(WPARAM vk, bool ctrl, bool shift) {
@@ -1175,49 +1156,65 @@ private:
 
     void UndoVideo() {
         if (loaded_ && mpv_ && undoCmd_) ApplyMovieEdit(undoCmd_,true);
-        else if (loaded_ && !copySource_.empty() && host_.switchCopy)
-            host_.switchCopy({path_,copySource_,{},copySourceStamp_,Position(),paused_ || eof_,true});
+        else if (loaded_ && mpv_ && canUnmirror_) MirrorVideo(true);
         else ShowToast(L"No hay cambios que deshacer");
     }
 
-    VideoMirrorSave MirrorMode() const {
-        return host_.mirrorSave ? *host_.mirrorSave : VideoMirrorSave::Lossless;
-    }
-
-    void MirrorCopy(bool lossless) {
-        // Compose in display space, including rotations and older reflected
-        // tracks. The source matrix stays untouched even during conversion.
+    void MirrorVideo(bool undo=false,bool keepCurrent=false) {
         const auto source=path_;
         auto track=movie_;
         if (!track.stamp.Matches(source)) {
             ShowToast(L"El vídeo ha cambiado · Vuelve a abrirlo antes de voltear");
             return;
         }
-        const auto destination=Edit::MirrorDestination(source);
-        if (destination.empty()) {
-            ShowToast(L"No se encontró un nombre libre para la copia en esta carpeta");
+        if (!Edit::Writable(source)) {
+            ShowToast(L"Vídeo de solo lectura · Puedes guardar una copia compatible");
             return;
         }
-        track.orientation=ComposeOrientation(track.orientation,0,true);
         const bool paused=paused_ || eof_;
         const auto position=Position();
         const bool oldMirror=mirrored_;
+        const bool previousUndo=canUnmirror_;
         if (!paused) Api().set_property_string(mpv_,"pause","yes");
-        const bool preview=explicitTrack_ ? SetTrackPixels(track.orientation) : SetDisplay(rotation_,!oldMirror);
-        Edit::MovieCopy copy(source,track,destination,lossless,duration_);
-        copy.Run(parent_,true);
+        if (!keepCurrent) track.orientation=ComposeOrientation(track.orientation,0,true);
+        const bool preview=!keepCurrent &&
+            (explicitTrack_ ? SetTrackPixels(track.orientation) : SetDisplay(rotation_,!oldMirror));
+        Edit::MovieCopy copy(source,track,duration_);
+        copy.Run(parent_,keepCurrent);
         if (!IsActive() || path_!=source) return;
-        if (copy.saved && host_.switchCopy) {
-            host_.switchCopy({source,destination,track.stamp,copy.OutputStamp(),position,paused,false});
+        if (!copy.Ready()) {
+            if (preview) {
+                if (explicitTrack_) SetTrackPixels(movie_.orientation);
+                else SetDisplay(rotation_,oldMirror);
+            }
+            if (!paused) Api().set_property_string(mpv_,"pause","no");
+            if (copy.error) ShowToast(copy.error);
+            else ShowToast(L"Cancelado · Se conserva el original");
             return;
         }
-        if (preview) {
-            if (explicitTrack_) SetTrackPixels(movie_.orientation);
-            else SetDisplay(rotation_,oldMirror);
+
+        // Release the player's file handle without destroying the video UI.
+        // Another reader can still veto replacement. Reopen the unchanged
+        // source in that case, with no second file left in the folder.
+        Command({"stop"});
+        int idle=0;
+        const auto until=GetTickCount64()+750;
+        while (GetTickCount64()<until) {
+            if (Api().get_property(mpv_,"idle-active",MPV_FORMAT_FLAG,&idle)>=0 && idle) break;
+            Sleep(5);
         }
-        if (!paused) Api().set_property_string(mpv_,"pause","no");
-        if (copy.error) MessageBoxW(parent_,copy.error,ZENITH_TITLE,MB_OK|MB_ICONWARNING);
-        else ShowToast(copy.saved ? L"Copia en espejo guardada" : L"Cancelado · Se conserva el original");
+        const bool committed=copy.Commit();
+        std::wstring error;
+        if (!Open(parent_,source,dpi_,volume_,muted_,error,position,paused)) {
+            ShowToast(error);
+            return;
+        }
+        canUnmirror_=committed ? !undo && !keepCurrent : (previousUndo && track.stamp==movie_.stamp);
+        if (host_.orientationSaved) host_.orientationSaved();
+        RefreshStrip();
+        if (!committed) ShowToast(copy.error ? copy.error : L"No se pudo sustituir el vídeo");
+        else if (keepCurrent) ShowToast(L"Espejo fijado sin pérdida en el mismo vídeo");
+        else ShowToast(undo ? L"Espejo deshecho sin pérdida" : L"Espejo guardado sin pérdida · Ctrl+Z para deshacer");
     }
 
     void ExportVideo(bool lossless) {
@@ -1261,10 +1258,6 @@ private:
         }
         if (cmd==MediaMenu::Copy) { if (host_.copyVideo) host_.copyVideo(); return; }
         if (cmd==MediaMenu::Info) { if (host_.toggleInfo) host_.toggleInfo(); return; }
-        if (cmd>=MediaMenu::MirrorLossless && cmd<=MediaMenu::MirrorOrientation) {
-            if (host_.setMirrorSave) host_.setMirrorSave(VideoMirrorSave(cmd-MediaMenu::MirrorLossless));
-            return;
-        }
         if (!loaded_ || !mpv_) {
             if (cmd==MediaMenu::Mirror) ShowToast(L"Espera a que se abra el vídeo y vuelve a pulsar H");
             return;
@@ -1273,8 +1266,12 @@ private:
             ExportVideo(cmd==MediaMenu::CopyLossless);
             return;
         }
-        if (cmd==MediaMenu::Mirror && Edit::CanExport(path_,movie_) && MirrorMode()!=VideoMirrorSave::Orientation) {
-            MirrorCopy(MirrorMode()==VideoMirrorSave::Lossless);
+        if (cmd==MediaMenu::Mirror && Edit::CanExport(path_,movie_)) {
+            MirrorVideo();
+            return;
+        }
+        if (cmd==MediaMenu::FixMirror && movie_.Reflected() && Edit::CanExport(path_,movie_)) {
+            MirrorVideo(false,true);
             return;
         }
         if (cmd==MediaMenu::Mirror || cmd==MediaMenu::Left || cmd==MediaMenu::Right) ApplyMovieEdit(cmd);
@@ -1283,7 +1280,7 @@ private:
     void ResetFileState() {
         movie_={};
         undoCmd_=0;
-        copySource_.clear();
+        canUnmirror_=false;
         if (mpv_ && (mirrored_ || explicitTrack_)) SetMirrorFilter(0,false);
         if (mpv_ && (rotation_ || explicitTrack_)) Api().set_property_string(mpv_,"video-rotate","0");
         explicitTrack_=false;
@@ -2193,14 +2190,8 @@ private:
                 AppendMenuW(copies,MF_STRING,MediaMenu::CopyLossless,L"Sin pérdida · HEVC (archivo más grande)…");
                 if (!AppendMenuW(m,MF_POPUP,(UINT_PTR)copies,L"Guardar copia compatible")) DestroyMenu(copies);
             }
-            if (HMENU modes=CreatePopupMenu()) {
-                AppendMenuW(modes,MF_STRING,MediaMenu::MirrorLossless,L"Crear copia sin pérdida · HEVC");
-                AppendMenuW(modes,MF_STRING,MediaMenu::MirrorH264,L"Crear copia de alta compatibilidad · H.264");
-                AppendMenuW(modes,MF_STRING,MediaMenu::MirrorOrientation,L"Solo orientación del original · Compatibilidad limitada");
-                CheckMenuRadioItem(modes,MediaMenu::MirrorLossless,MediaMenu::MirrorOrientation,
-                                   MediaMenu::MirrorLossless+UINT(MirrorMode()),MF_BYCOMMAND);
-                if (!AppendMenuW(m,MF_POPUP,(UINT_PTR)modes,L"Al voltear el vídeo (H)")) DestroyMenu(modes);
-            }
+            if (movie_.Reflected())
+                AppendMenuW(m,MF_STRING,MediaMenu::FixMirror,L"Fijar el espejo actual sin pérdida");
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 1, (paused_ || eof_) ? L"Reproducir\tEspacio" : L"Pausa\tEspacio");
@@ -2537,8 +2528,7 @@ private:
     Edit::Movie movie_;
     Edit::Movie::Matrix undoMatrix_{};
     UINT undoCmd_=0;
-    std::wstring copySource_;
-    Edit::Stamp copySourceStamp_;
+    bool canUnmirror_=false;
     bool mirrored_ = false;
     std::vector<TrackInfo> tracks_;
     std::wstring errorText_;

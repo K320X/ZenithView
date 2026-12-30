@@ -60,13 +60,13 @@ struct Stage {
     ~Stage() { if (!path.empty()) DeleteFileW(path.c_str()); }
 };
 
-struct PhotoUndo {
+struct FileUndo {
     std::wstring original, backup;
     Stamp saved, previous;
     DWORD originalAttributes=0;
-    PhotoUndo()=default;
-    PhotoUndo(const PhotoUndo&)=delete;
-    ~PhotoUndo() { Clear(); }
+    FileUndo()=default;
+    FileUndo(const FileUndo&)=delete;
+    ~FileUndo() { Clear(); }
     void Clear() {
         if (!backup.empty() && previous.Matches(backup) && GetFileAttributesW(original.c_str())!=INVALID_FILE_ATTRIBUTES)
             DeleteFileW(backup.c_str());

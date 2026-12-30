@@ -1,4 +1,4 @@
-Zenith View 0.6.1 para Windows x64
+Zenith View 0.6.2 para Windows x64
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
@@ -16,15 +16,17 @@ PROBAR
   L y R guardan los giros en archivos compatibles. H voltea la imagen de izquierda a derecha.
   Ctrl+Z deshace el último cambio en el archivo abierto.
   Los JPEG usan EXIF. Los PNG, BMP y TIFF compatibles se guardan en su formato original.
-  En MP4, MOV y M4V compatibles, H crea y abre una copia «- espejo» sin pérdida y conserva el original.
-  Ctrl+Z vuelve al original sin borrar la copia. Puedes cancelar la conversión mientras se guarda.
-  En «Más» → «Al voltear el vídeo (H)» puedes elegir HEVC, H.264 o solo orientación del original.
-  El cambio por orientación es rápido. Algunos visores pueden mostrar el vídeo girado o sin espejo.
+  En MP4, MOV y M4V compatibles, H graba el espejo en los fotogramas y sustituye el vídeo original.
+  Se mantienen el nombre y la extensión. Se usa HEVC sin pérdida. El tamaño puede aumentar bastante.
+  Puedes cancelar durante la conversión. Se comprueban vídeo y audio antes de sustituir el archivo.
+  Ctrl+Z vuelve a invertir la imagen sin pérdida. El códec y ciertos metadatos pueden cambiar.
+  Si el vídeo ya se ve bien en Zenith pero sale girado fuera, usa «Más» → «Fijar el espejo actual sin pérdida».
+  Esta opción aparece si el archivo tiene una marca de espejo y conserva la orientación que estás viendo.
   Al pulsar el porcentaje de una foto ajustada vas al 100 %. Desde otro zoom vuelves a ajustarla.
   «Más» → «Guardar copia compatible» aplica el giro y el espejo a los fotogramas en MP4, MOV y M4V.
-  Si el vídeo ya se ve bien en Zenith pero sale girado en otro visor, usa esta opción directamente.
+  Esta exportación opcional conserva el original y crea otro archivo.
   H.264 ofrece alta compatibilidad y puede perder detalle. HEVC sin pérdida verifica los píxeles y ocupa más.
-  Las copias requieren FFmpeg con libx264 y libx265 en Archivos de programa\ffmpeg o ffmpeg\bin.
+  El espejo de vídeo y las copias requieren FFmpeg con libx264 y libx265 en Archivos de programa\ffmpeg o ffmpeg\bin.
   «Solo vista» indica que el archivo no cambió.
   Usa las flechas de la barra inferior o el teclado para pasar a otro archivo. Los laterales quedan libres.
   Durante la reproducción, tras tres segundos sin actividad solo queda la línea de progreso abajo.

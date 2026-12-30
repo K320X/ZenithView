@@ -13,7 +13,7 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.6.1** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+En **0.6.2** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
 Las fotos dejan libres los dos laterales. Para navegar, usa la barra inferior, las miniaturas o el teclado.
@@ -50,21 +50,25 @@ derecha de lo que ves, incluso en fotos verticales. Los comandos del menú hacen
   transforman los píxeles en el formato original. Se comprueba que la nueva foto se abre y
   conserva tamaño, profundidad y formato antes de sustituir la anterior. Para deshacer se
   conserva temporalmente el archivo anterior en la misma carpeta con extensión .undo.
-- En **MP4, MOV y M4V compatibles**, **H** crea y abre una copia sin pérdida con el espejo en
-  los fotogramas. Se conserva el original. La copia se llama «nombre - espejo» y se numera si el
-  nombre ya existe. Al abrirla se recuperan la posición y la pausa. **Ctrl+Z** vuelve al original
-  y conserva los dos archivos. Puedes cancelar mientras se guarda.
-- En **Más → Al voltear el vídeo (H)** puedes cambiar entre copia HEVC sin pérdida,
-  copia H.264 de alta compatibilidad y solo orientación del original. Esta última opción es
-  rápida, aunque otros visores pueden ignorar el espejo o interpretar un giro de 180°.
-  Los giros de vídeo y el espejo por orientación modifican únicamente los 36 bytes de la matriz
-  en archivos con una sola pista de vídeo compatible. En 3GP y 3G2 solo se usa la orientación.
+- En **MP4, MOV y M4V compatibles**, **H sustituye el vídeo original** en la misma ruta.
+  Los fotogramas se codifican en HEVC sin pérdida con el espejo incorporado. La extensión
+  se conserva y el archivo puede crecer bastante. Se necesita espacio temporal para ambos.
+  Antes de sustituirlo se comprueban todos los fotogramas decodificados y las pistas de
+  audio copiadas. Si cancelas o la verificación falla, el original queda intacto.
+  Al terminar se recuperan la posición y la pausa. Se elimina el respaldo temporal.
+  **Ctrl+Z** vuelve a invertir los fotogramas sin pérdida mientras sigues en ese vídeo.
+  El códec, la compresión y algunos metadatos o carátulas pueden cambiar.
+- Los giros de vídeo modifican únicamente los 36 bytes de orientación en archivos con una
+  sola pista de vídeo compatible. En 3GP y 3G2 también el espejo usa la orientación,
+  que algunos visores pueden interpretar como un giro de 180°.
 - Con un formato incompatible puede aparecer **Solo vista**. Por ejemplo, los GIF animados,
   TIFF de varias páginas y MKV conservan el original. Un error de escritura se indica en pantalla.
 
 **Si un vídeo anterior ya se ve bien en Zenith y sale girado en otro visor**, usa
-**Más → Guardar copia compatible** en MP4, MOV o M4V. Esta opción mantiene la orientación
-que ves y la aplica a los fotogramas. Volver a pulsar H invertiría el espejo.
+**Más → Fijar el espejo actual sin pérdida**. Aparece al detectar una marca de espejo
+en MP4, MOV o M4V y graba lo que ves en el propio vídeo. H invertiría el espejo otra vez.
+
+**Más → Guardar copia compatible** permite exportar por separado la imagen que ves.
 Se conserva la extensión, se copian las pistas de audio y subtítulos y se omiten las
 carátulas y pistas de datos auxiliares. La copia necesita un nombre nuevo. Se puede cancelar.
 
@@ -74,7 +78,7 @@ carátulas y pistas de datos auxiliares. La copia necesita un nombre nuevo. Se p
   de fotogramas y las huellas SHA-256 de los píxeles transformados y de la copia
   decodificada antes de entregarla. Puede ocupar varias veces el tamaño original.
 
-Ambas formas de crear copias requieren FFmpeg con libx264 y libx265 en Archivos de programa,
+El espejo en los fotogramas y las copias requieren FFmpeg con libx264 y libx265 en Archivos de programa,
 en la carpeta ffmpeg o ffmpeg\bin. La reproducción y los cambios por orientación funcionan sin FFmpeg. Zenith View
 no incluye ese programa. Cada servicio de mensajería puede recomprimir lo que recibe.
 
@@ -168,7 +172,7 @@ puedes quitarlo en **Aplicaciones instaladas**. La desinstalación también reti
 | Ctrl+C | Copiar imagen | Ctrl+C | Copiar archivo de vídeo |
 | T | Fondo de transparencia | M | Silenciar |
 | | | , . | Fotograma anterior / siguiente |
-| Ctrl+Z | Deshacer giro o espejo | Ctrl+Z | Deshacer o volver al original |
+| Ctrl+Z | Deshacer giro o espejo | Ctrl+Z | Deshacer giro o invertir de nuevo |
 | Ctrl+Mayús+S | Exportar cambios de vista | Mayús + , . | Más lenta / más rápida |
 | | | Re Pág / Av Pág | Archivo anterior / siguiente |
 | Clic | Mostrar / ocultar barra | Clic / doble clic | Pausa / pantalla completa |
@@ -225,9 +229,10 @@ el espejo y el reinicio de la orientación al navegar. La prueba inspecciona el 
 el texto y la lista de archivos en memoria sin escribir en el portapapeles de Windows.
 Las pruebas de escritura usan copias desechables. Comparan la foto y la miniatura en las ocho
 orientaciones EXIF, el guardado de la tira entre ventanas y la reapertura del archivo.
-Se comprueba que la edición rápida se limita a la matriz de orientación, que el espejo automático
-funciona con otro lector abierto, que Ctrl+Z vuelve al original y que todos los fotogramas
-de la copia sin pérdida coinciden con el espejo esperado incluso al ignorar los metadatos.
+Se comprueba que el editor de orientación se limita a la matriz, que un bloqueo de escritura
+conserva el archivo, que Ctrl+Z vuelve a invertir la imagen y que el espejo queda grabado
+sin duplicados. Se verifica la igualdad del audio y de todos los fotogramas esperados
+incluso al ignorar los metadatos y al fijar un espejo de una versión anterior.
 Se comprueba que la tira de vídeo permanece opaca y conserva el mismo contenido al desplazarse.
 Al terminar compara las huellas de los archivos de referencia con las originales.
 Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.

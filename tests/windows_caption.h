@@ -644,7 +644,7 @@ struct CaptionTests {
         app.folderFiles_={photo.wstring(),clip.wstring()};
         app.currentIndex_=1;
         app.settings_.showThumbnails=true;
-        check(app.settings_.Save(AppSettings::Changed::Thumbnails),"seed visible thumbnails");
+        check(app.settings_.Save(true),"seed visible thumbnails");
         AppSettings stale=app.settings_;
         app.LoadCurrentIndex();
         check(app.VideoActive() && p.host_.thumbnailsOn() && p.host_.bottomInset()>0,"direct video respects visible preference");
@@ -661,7 +661,7 @@ struct CaptionTests {
         fresh.Load();
         check(fresh.showThumbnails && p.host_.thumbnailsOn() && p.host_.bottomInset()>0,"video follows photo after B and restart");
         fresh.showThumbnails=false;
-        check(fresh.Save(AppSettings::Changed::Thumbnails),"toggle from another window");
+        check(fresh.Save(true),"toggle from another window");
         SendMessageW(app.hwnd_,WM_ACTIVATE,WA_ACTIVE,0);
         check(!app.StripOn(),"reactivated window picks up last toggle");
         std::cout << "OK: shared thumbnails across direct video, photo, restart and stale windows\n";
@@ -986,9 +986,7 @@ struct CaptionTests {
         up(Player::ItemPlay);
         check(!paused(), "play on up");
         std::cout << "OK: playback, mute, seek, volume and dragging using the test MP4\n";
-        check(p.MirrorMode()==VideoMirrorSave::Lossless,"default to a lossless sibling for H");
-        p.MediaCommand(MediaMenu::MirrorOrientation);
-        check(p.MirrorMode()==VideoMirrorSave::Orientation,"select metadata-only mirror explicitly");
+        // Simulate older files with a reflected display matrix.
         for (const auto& source : {clip,mobile}) {
             const auto file=clip.parent_path()/(source==clip ? L"mirror.mp4" : L"mobile.mov");
             fs::copy_file(source,file);
@@ -1005,7 +1003,7 @@ struct CaptionTests {
             p.movie_=Edit::Movie::Open(p.path_);
             const auto before=p.movie_;
             check(before.Valid(),"track matrix found");
-            p.HandleKey('H',false,false);
+            p.ApplyMovieEdit(MediaMenu::Mirror);
             auto disk=Edit::Movie::Open(p.path_);
             check(disk.Reflected() && disk.orientation==ComposeOrientation(before.orientation,0,true),
                   "movie persisted reflection");
@@ -1015,7 +1013,7 @@ struct CaptionTests {
                   "audio, encoded frames and other atoms identical");
             p.HandleKey('Z',true,false);
             check(bytes()==initial,"Ctrl+Z restores original video byte for byte");
-            p.HandleKey('H',false,false);
+            p.ApplyMovieEdit(MediaMenu::Mirror);
             p.ResetFileState();
             p.movie_=Edit::Movie::Open(p.path_);
             check(p.movie_.Reflected() && p.BeginReflectedTrack(),"reopen mirrored movie");
@@ -1026,62 +1024,93 @@ struct CaptionTests {
                   GetMenuItemID(copies,1)==MediaMenu::CopyLossless,"both export modes available");
             DestroyMenu(menu);
             CopyChecks(file,p.movie_);
-            p.MediaCommand(MediaMenu::Mirror);
+            p.ApplyMovieEdit(MediaMenu::Mirror);
             check(!p.mirrored_ && p.Property("video-rotate")==L"no" &&
                   Edit::Movie::Open(p.path_).orientation==before.orientation,"uncheck mirror without 180-degree rotation");
             if (source==clip) check(p.Property("vf").empty(),"identity after removing horizontal mirror");
             p.HandleKey('R',false,false);
             check(Edit::Movie::Open(p.path_).orientation==ComposeOrientation(before.orientation,1,false),
                   "rotation saved on disk, respecting camera orientation");
-            AutomaticMirror(app,p,file,source==clip);
+            AutomaticMirror(p,file);
+            if (source==clip) LegacyMirror(p,clip);
             p.ResetFileState();
             p.loaded_=false;
-            p.MediaCommand(MediaMenu::MirrorOrientation);
         }
         std::cout << "OK: persistent movie matrix, no changes to audio or video samples, exact undo\n";
         std::cout << "OK: mirror, reopen, unmirror, H.264 and lossless HEVC copies, cancellation and collisions\n";
     }
 
-    static void AutomaticMirror(PachiriApp& app, Player& p,const fs::path& file,bool exact) {
-        p.MediaCommand(exact ? MediaMenu::MirrorLossless : MediaMenu::MirrorH264);
-        AppSettings fresh;
-        fresh.Load();
-        check(fresh.mirrorSave==p.MirrorMode() && p.MirrorMode()==(exact ? VideoMirrorSave::Lossless : VideoMirrorSave::H264),
-              "mirror mode survives restart");
+    static void AutomaticMirror(Player& p,const fs::path& file) {
         const auto src=file.wstring();
         const auto initial=Edit::Stamp::Read(src);
-        const auto dest=Edit::MirrorDestination(src);
-        check(!dest.empty() && fs::path(dest).extension()==file.extension(),"new sibling keeps extension");
-        Edit::Handle reader(CreateFileW(src.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
-        check(!!reader,"simulate a file browser holding the source open");
-        auto locked=Edit::Movie::Open(src);
-        check(locked.Save(src,2,locked.Encode(2))==Edit::Movie::Result::Busy,"recognize a competing reader");
-        auto dispatch=[&]() {
-            MSG msg{};
-            check(PeekMessageW(&msg,app.hwnd_,WM_APP_VIDEO_COPY,WM_APP_VIDEO_COPY,PM_REMOVE),"requested a file switch");
-            DispatchMessageW(&msg);
+        auto count=[&]() { return std::distance(fs::directory_iterator(file.parent_path()),fs::directory_iterator{}); };
+        const auto files=count();
+        auto reload=[&]() {
             const auto deadline=GetTickCount64()+4000;
             while (!p.loaded_ && GetTickCount64()<deadline) { p.ProcessEvents(); Sleep(10); }
-            check(p.loaded_ && p.errorText_.empty(),"load after mirror or undo");
+            check(p.loaded_ && p.errorText_.empty() && p.path_==src && count()==files,
+                  "same name, no extra files or backups after reload");
         };
         Edit::MovieCopy::testProgress=[](Edit::MovieCopy&) {};
         p.HandleKey('H',false,false);
-        check(!fs::exists(dest) && p.path_==src && !p.mirrored_ && initial.Matches(src),"cancel H restores original view");
-        Edit::MovieCopy::testProgress=[&](Edit::MovieCopy& job) {
+        check(!p.mirrored_ && initial.Matches(src) && count()==files,"cancel H restores original view");
+        Edit::MovieCopy::testProgress=[](Edit::MovieCopy& job) {
             const auto until=GetTickCount64()+30000;
             while (GetTickCount64()<until && job.Poll()) Sleep(20);
-            check(job.saved && job.Verifying()==exact,"H finishes requested encoding and verification");
+            check(job.Ready() && job.Verifying() && !job.saved,"verified pixels before replacement");
         };
+        {
+            Edit::Handle reader(CreateFileW(src.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+            check(!!reader,"simulate a file browser holding the source open");
+            auto locked=Edit::Movie::Open(src);
+            check(locked.Save(src,2,locked.Encode(2))==Edit::Movie::Result::Busy,"recognize a competing reader");
+            p.HandleKey('H',false,false);
+            reload();
+            check(initial.Matches(src) && !p.canUnmirror_ && !p.mirrored_,"locked source stays exactly as it was");
+        }
         p.HandleKey('H',false,false);
-        Edit::MovieCopy::testProgress={};
-        dispatch();
-        check(p.path_==dest && app.folderFiles_[app.currentIndex_]==dest && p.movie_.Valid() && p.movie_.orientation==1 &&
-              initial.Matches(src) && !p.mirrored_,"H opens baked video with a read-locked original");
-        check(Edit::MirrorDestination(src)!=dest && Edit::MirrorDestination(dest)!=dest,"repeat never overwrites");
-        const auto saved=Edit::Stamp::Read(dest);
+        reload();
+        check(!initial.Matches(src) && p.movie_.Valid() && p.movie_.orientation==1 && p.canUnmirror_ &&
+              !p.mirrored_,"H replaces the original with a baked mirror");
+        const auto mirrored=Edit::Stamp::Read(src);
         p.HandleKey('Z',true,false);
-        dispatch();
-        check(p.path_==src && initial.Matches(src) && saved.Matches(dest),"Ctrl+Z opens original and keeps both files");
-        std::cout << "OK: automatic mirror, cancel, read lock, select copy and Ctrl+Z, lossless=" << exact << "\n";
+        reload();
+        check(!p.canUnmirror_ && !mirrored.Matches(src),"Ctrl+Z applies the inverse mirror to the same file");
+        p.MediaCommand(MediaMenu::Mirror);
+        reload();
+        check(p.canUnmirror_ && p.movie_.orientation==1,"menu and H use the same verified replacement");
+        Edit::MovieCopy::testProgress={};
+        std::cout << "OK: lossless in-place mirror, cancel, read lock, reload, Ctrl+Z and no duplicate\n";
+    }
+
+    static void LegacyMirror(Player& p,const fs::path& clip) {
+        const auto src=(clip.parent_path()/L"legacy.mp4").wstring();
+        fs::copy_file(clip,src);
+        auto old=Edit::Movie::Open(src);
+        check(old.Save(src,2,old.Encode(2))==Edit::Movie::Result::Saved,"prepare mirror tag from earlier version");
+        std::wstring error;
+        check(p.Open(p.parent_,src,p.dpi_,10,true,error,0,true),"open legacy video");
+        auto wait=[&]() {
+            const auto deadline=GetTickCount64()+4000;
+            while (!p.loaded_ && GetTickCount64()<deadline) { p.ProcessEvents(); Sleep(10); }
+            check(p.loaded_ && p.path_==src && p.paused_,"legacy video paused in place");
+        };
+        wait();
+        auto menu=p.BuildContextMenu();
+        check(GetMenuState(menu,MediaMenu::FixMirror,MF_BYCOMMAND)!=UINT(-1),"offer to bake the existing reflection");
+        DestroyMenu(menu);
+        Edit::MovieCopy::testProgress=[](Edit::MovieCopy& job) {
+            const auto until=GetTickCount64()+30000;
+            while (GetTickCount64()<until && job.Poll()) Sleep(20);
+            check(job.Ready(),"verified legacy mirror");
+        };
+        p.MediaCommand(MediaMenu::FixMirror);
+        Edit::MovieCopy::testProgress={};
+        wait();
+        menu=p.BuildContextMenu();
+        check(p.movie_.orientation==1 && !p.mirrored_ && GetMenuState(menu,MediaMenu::FixMirror,MF_BYCOMMAND)==UINT(-1),
+              "baked mirror needs no further metadata correction");
+        DestroyMenu(menu);
+        std::cout << "OK: legacy mirror converted in place without another flip\n";
     }
 };

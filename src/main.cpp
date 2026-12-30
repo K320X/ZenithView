@@ -35,7 +35,6 @@
 #include <iomanip>
 #include <thread>
 #include <mutex>
-#include <utility>
 
 #include "settings.h"
 #include "installer.h"
@@ -74,7 +73,6 @@ constexpr UINT WM_APP_FOLDER_READY = WM_APP + 102;
 constexpr UINT WM_APP_FULLRES_READY = WM_APP + 103;
 constexpr UINT WM_APP_VIDEO_NAV = WM_APP + 104;     // wParam: +1 / -1 (posted by the video controls)
 constexpr UINT WM_APP_VIDEO_RECYCLE = WM_APP + 107;
-constexpr UINT WM_APP_VIDEO_COPY = WM_APP + 108;
 constexpr UINT WM_APP_SETUP_DONE = WM_APP + 105;    // wParam: 1 = installed, 0 = failed (see StartSetup)
 constexpr UINT WM_APP_SETUP_LAUNCHED = WM_APP + 106; // wParam: 1 = the installed copy is already opening
 
@@ -1158,16 +1156,6 @@ private:
         };
         h.thumbnailPressed = [this]() { return buttonPress_.Active(); };
         h.copyVideo = [this]() { CopyVideoToClipboard(); };
-        h.mirrorSave = &settings_.mirrorSave;
-        h.setMirrorSave = [this](VideoMirrorSave mode) {
-            settings_.mirrorSave=mode;
-            if (!settings_.Save(AppSettings::Changed::MirrorSave))
-                ShowToast(L"No se pudo guardar la preferencia del espejo");
-        };
-        h.switchCopy = [this](const pachiri_video::VideoMode::CopySwitch& change) {
-            pendingCopy_=change;
-            PostMessageW(hwnd_,WM_APP_VIDEO_COPY,0,0);
-        };
         h.copySaved = [this](const std::wstring& destination) {
             if (!VideoActive() || _wcsicmp(std::filesystem::path(destination).parent_path().c_str(),
                                            std::filesystem::path(video_->Path()).parent_path().c_str())) return;
@@ -1769,7 +1757,7 @@ private:
         if (visible == StripOn()) return;
         if (!VideoActive() && !photoStrip_.Moving()) photoStrip_.Reset(StripOn() ? 1.f : 0.f);
         settings_.showThumbnails = visible;
-        const bool saved = !persist || settings_.Save(AppSettings::Changed::Thumbnails);
+        const bool saved = !persist || settings_.Save(true);
         SyncThumbWorker();
         if (visible) {
             CenterThumbStripOnCurrent();
@@ -3366,9 +3354,7 @@ private:
             else if (!folderFiles_.empty()) {
                 AppSettings latest;
                 latest.showThumbnails = StripOn();
-                latest.mirrorSave = settings_.mirrorSave;
                 latest.Load();
-                settings_.mirrorSave = latest.mirrorSave;
                 SetThumbnails(latest.showThumbnails,false);
             }
             break;
@@ -3469,19 +3455,6 @@ private:
         case WM_APP_VIDEO_NAV:
             Navigate(wp ? 1 : -1);
             return 0;
-
-        case WM_APP_VIDEO_COPY: {
-            const auto change=std::exchange(pendingCopy_,{});
-            if (!VideoActive() || change.from!=video_->Path() || change.to.empty()) return 0;
-            if (!change.target.Matches(change.to)) {
-                ShowToast(L"El vídeo ha cambiado o ya no está en la carpeta");
-                return 0;
-            }
-            ++folderScanGen_; // an older scan must not reselect the source
-            RefreshFolderKeepingCurrent(change.to,true);
-            if (VideoActive() && video_->Path()==change.to) video_->FinishSwitch(change);
-            return 0;
-        }
 
         case WM_APP_VIDEO_RECYCLE: {
             std::wstring path;
@@ -3922,7 +3895,7 @@ private:
     float dpi_ = 96.0f;
 
     AppSettings settings_;
-    Edit::PhotoUndo photoUndo_;
+    Edit::FileUndo photoUndo_;
     Appearance::Style accent_;
     ComPtr<ID2D1Factory> d2dFactory_;
     ComPtr<IDWriteFactory> dwriteFactory_;
@@ -3944,7 +3917,6 @@ private:
     FullResLoader fullRes_;
     std::unique_ptr<pachiri_video::VideoMode> video_; // created the first time a video is opened
     std::wstring pendingRecycle_;
-    pachiri_video::VideoMode::CopySwitch pendingCopy_;
     ViewerBar::StripMotion photoStrip_;
     HANDLE frameClock_=nullptr;
     bool thumbsPending_=false;

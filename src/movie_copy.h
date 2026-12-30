@@ -27,26 +27,7 @@ inline bool CanExport(const std::wstring& path,const Movie& movie) {
     return movie.Valid() && (ext==L".mp4" || ext==L".mov" || ext==L".m4v");
 }
 
-// Pick a new sibling, including for files opened read-only by another app.
-// The final MoveFileExW also refuses to overwrite a file created in the meantime.
-inline std::wstring MirrorDestination(const std::wstring& source) {
-    const std::filesystem::path path(source);
-    auto stem=path.stem().wstring();
-    const auto ext=path.extension().wstring();
-    constexpr std::wstring_view label=L" - espejo";
-    if (stem.ends_with(label)) stem.resize(stem.size()-label.size());
-    for (unsigned n=1;n<=999;++n) {
-        std::wstring suffix(label);
-        if (n>1) suffix+=L" ("+std::to_wstring(n)+L")";
-        const auto candidate=path.parent_path()/(stem+suffix+ext);
-        if (GetFileAttributesW(candidate.c_str())!=INVALID_FILE_ATTRIBUTES) continue;
-        if (GetLastError()!=ERROR_FILE_NOT_FOUND) return {};
-        return candidate.wstring();
-    }
-    return {};
-}
-
-// Read only FFmpeg's progress protocol and the decoded-pixel hash. Restrict
+// Read only FFmpeg's progress protocol and the per-stream hashes. Restrict
 // handle inheritance to this pipe and NUL, even if a decoder is running.
 class EncoderProcess {
     HANDLE child_=nullptr, pipe_=nullptr;
@@ -125,6 +106,12 @@ public:
                 if (line.starts_with("out_time_us=")) seconds=std::strtoll(line.c_str()+12,nullptr,10)/1000000.;
                 if (line.starts_with("frame=")) frames=std::strtoull(line.c_str()+6,nullptr,10);
                 if (line.starts_with("SHA256=") && line.size()==71) hash=line.substr(7);
+                // streamhash v1 writes e.g. "1,a,SHA256=...". Include stream
+                // number and type when verifying copied audio and subtitles.
+                const auto digest=line.find(",SHA256=");
+                if (digest!=std::string::npos && line.size()==digest+72 &&
+                    line.find_first_not_of("0123456789abcdefABCDEF",digest+8)==std::string::npos)
+                    hash+=line+'\n';
             }
             if (partial_.size()>8192) partial_.clear();
         }
@@ -146,7 +133,12 @@ class MovieCopy {
     std::string expected_;
     uint64_t frames_=0;
     Stamp encoded_;
-    static constexpr auto hashOutput=L" -c:v rawvideo -pix_fmt + -fps_mode passthrough -f hash -hash sha256 pipe:1";
+    bool replace_=false, ready_=false;
+    std::wstring HashOutput() const {
+        if (!replace_) return L" -c:v rawvideo -pix_fmt + -fps_mode passthrough -f hash -hash sha256 pipe:1";
+        return L" -map 0:a? -map 0:s? -map 0:d? -c:a copy -c:s copy -c:d copy "
+               L"-c:v rawvideo -pix_fmt + -fps_mode:v:0 passthrough -f streamhash -format_version 1 -hash sha256 pipe:1";
+    }
     bool Fail(const wchar_t* reason) {
         error=reason;
         process_.Stop();
@@ -160,6 +152,11 @@ public:
         : source_(source),destination_(destination),exe_(EncoderPath()),movie_(movie),
           lossless_(lossless),duration_(duration),file_(destination) {}
 
+    // Only this constructor permits replacement. A lossy export can never
+    // become the original, even if a save dialog returns the source path.
+    MovieCopy(const std::wstring& source,const Movie& movie,double duration)
+        : MovieCopy(source,movie,source,true,duration) { replace_=true; }
+
     bool Begin() {
         namespace fs=std::filesystem;
         if (exe_.empty()) return Fail(L"No se encontró FFmpeg en Archivos de programa");
@@ -169,8 +166,9 @@ public:
             return Fail(L"El vídeo ha cambiado o es incompatible. Vuelve a abrirlo");
         if (file_.path.empty() || !fs::path(destination_).is_absolute() ||
             ToLowerW(fs::path(destination_).extension().wstring())!=ext ||
-            GetFileAttributesW(destination_.c_str())!=INVALID_FILE_ATTRIBUTES)
-            return Fail(L"Elige un nombre nuevo en una carpeta con permiso de escritura");
+            (replace_ ? !Writable(source_) : GetFileAttributesW(destination_.c_str())!=INVALID_FILE_ATTRIBUTES))
+            return Fail(replace_ ? L"No se puede escribir en esta carpeta o el vídeo es de solo lectura" :
+                                   L"Elige un nombre nuevo en una carpeta con permiso de escritura");
         const char* filter=Movie::PixelFilter(movie_.orientation);
         std::wstring pixels=*filter ? std::wstring(filter,filter+strlen(filter)) : L"null";
         // vflip can pass negative line strides to libx265 (including
@@ -184,19 +182,39 @@ public:
         args+=lossless_ ?
             L"-c:v:0 libx265 -pix_fmt:v:0 + -x265-params:v:0 lossless=1:log-level=error -tag:v:0 hvc1 " :
             L"-c:v:0 libx264 -pix_fmt:v:0 yuv420p -crf:v:0 14 -tag:v:0 avc1 ";
+        if (replace_) args+=L"-map 0:d? -c:d copy ";
         args+=L"-movflags +faststart+use_metadata_tags -f ";
         args+=ext==L".mov" ? L"mov" : L"mp4";
         args+=L" \""+file_.path+L"\"";
         // The second output hashes the transformed source pixels, without
         // any encoder in between. Require the exact same native pixel format.
-        if (lossless_) args+=L" -map 0:V:0 -vf "+pixels+hashOutput;
+        if (lossless_) args+=L" -map 0:V:0 -vf "+pixels+HashOutput();
         return process_.Start(exe_,args) || Fail(L"No se pudo iniciar FFmpeg");
     }
 
     bool Verifying() const { return !expected_.empty(); }
-    Stamp OutputStamp() const { return saved ? encoded_ : Stamp{}; }
+    bool Ready() const { return ready_ && replace_ && !error; }
+    // The player releases its read handle only after both passes completed.
+    // Keep a rollback file until the final path is verified, then remove it.
+    bool Commit() {
+        if (!Ready() || !encoded_.Matches(file_.path) || !movie_.stamp.Matches(source_))
+            return Fail(L"El vídeo ha cambiado. Vuelve a abrirlo antes de editar");
+        ready_=false;
+        FileUndo rollback;
+        if (!rollback.Commit(source_,movie_.stamp,file_))
+            return Fail(L"No se pudo sustituir el vídeo. Comprueba los permisos y si otra aplicación lo bloquea");
+        const auto final=Movie::ReadTrack(source_);
+        if (!final.Valid() || final.orientation!=1 || final.stamp.size!=encoded_.size) {
+            if (rollback.Restore(source_)) return Fail(L"Falló la comprobación final. Se recuperó el original");
+            // Never remove the only recovery copy after a rollback failure.
+            rollback.backup.clear();
+            return Fail(L"No se pudo restaurar el original. Conserva el archivo .undo de esta carpeta");
+        }
+        saved=true;
+        return true;
+    }
     int Progress() const {
-        if (saved) return 100;
+        if (saved || Ready()) return 100;
         const double ratio=duration_>0 ? std::clamp(process_.seconds/duration_,0.,1.) : 0.;
         return Verifying() ? 80+int(19*ratio) : int((lossless_ ? 79 : 99)*ratio);
     }
@@ -214,15 +232,17 @@ public:
                 return Fail(L"No se pudo comprobar la orientación de la copia");
             encoded_=track.stamp;
             if (lossless_) {
-                if (process_.hash.empty()) return Fail(L"No se pudieron comprobar los fotogramas de origen");
+                if (process_.hash.empty() || (replace_ && !process_.hash.starts_with("0,v,SHA256=")))
+                    return Fail(L"No se pudieron comprobar los fotogramas de origen");
                 expected_=process_.hash;
                 frames_=process_.frames;
-                return process_.Start(exe_,L"-f mov -i \""+file_.path+L"\" -map 0:V:0"+hashOutput) ||
+                return process_.Start(exe_,L"-f mov -i \""+file_.path+L"\" -map 0:V:0"+HashOutput()) ||
                        Fail(L"No se pudo comprobar la copia sin pérdida");
             }
         } else if (expected_!=process_.hash || frames_!=process_.frames) {
-            return Fail(L"La copia no conserva exactamente los fotogramas");
+            return Fail(L"Las pistas verificadas no coinciden. El original se conserva");
         }
+        if (replace_) { ready_=true; return false; }
         if (!encoded_.Matches(file_.path) || !MoveFileExW(file_.path.c_str(),destination_.c_str(),MOVEFILE_WRITE_THROUGH))
             return Fail(L"No se pudo guardar la copia. Comprueba el nombre y los permisos");
         file_.path.clear();
@@ -233,11 +253,12 @@ public:
 
     static HRESULT CALLBACK ProgressEvent(HWND dialog,UINT event,WPARAM,LPARAM,LONG_PTR data) {
         auto& self=*reinterpret_cast<MovieCopy*>(data);
-        if (event==TDN_TIMER && !self.saved && !self.error) {
+        if (event==TDN_TIMER && !self.saved && !self.Ready() && !self.error) {
             const bool checking=self.Verifying();
             const bool busy=self.Poll();
             if (!checking && self.Verifying())
-                SendMessageW(dialog,TDM_SET_ELEMENT_TEXT,TDE_MAIN_INSTRUCTION,(LPARAM)L"Comprobando los fotogramas…");
+                SendMessageW(dialog,TDM_SET_ELEMENT_TEXT,TDE_MAIN_INSTRUCTION,
+                             (LPARAM)(self.replace_ ? L"Comprobando vídeo y audio…" : L"Comprobando los fotogramas…"));
             SendMessageW(dialog,TDM_SET_PROGRESS_BAR_POS,self.Progress(),0);
             if (!busy) PostMessageW(dialog,TDM_CLICK_BUTTON,IDCANCEL,0);
         }
@@ -247,7 +268,7 @@ public:
 #ifdef ZENITH_SMOKE_TESTS
     inline static std::function<void(MovieCopy&)> testProgress;
 #endif
-    void Run(HWND owner,bool mirror=false) {
+    void Run(HWND owner,bool keepCurrent=false) {
         if (!Begin()) return;
 #ifdef ZENITH_SMOKE_TESTS
         if (testProgress) { testProgress(*this); return; }
@@ -260,7 +281,10 @@ public:
         cfg.pszWindowTitle=ZENITH_TITLE;
         cfg.pszMainInstruction=lossless_ ? L"Guardando copia sin pérdida · HEVC" : L"Guardando copia compatible · H.264";
         std::wstring description;
-        if (mirror) description=L"Se abrirá la copia en espejo al terminar. El original se conserva.\n\n";
+        if (replace_) {
+            cfg.pszMainInstruction=keepCurrent ? L"Fijando el espejo actual · HEVC" : L"Volteando sin pérdida · HEVC";
+            description=L"Se sustituirá el vídeo original solo después de comprobar el resultado. Puedes cancelar.\n\n";
+        }
         description+=lossless_ ? L"El archivo puede ocupar mucho más. Al terminar se comprobarán los fotogramas." :
                                   L"El vídeo se guarda con calidad alta. La compresión puede reducir el detalle.";
         cfg.pszContent=description.c_str();
