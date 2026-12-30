@@ -112,7 +112,7 @@ int wmain(int argc, wchar_t** argv) try {
         std::cout << "OK: JPEG decoded before loading video engine\n";
     }
     checkVideo(argv[3]);
-    CaptionTests::Run();
+    CaptionTests::Run(argv[3]);
     CoUninitialize();
     return 0;
 } catch (const std::exception& e) {

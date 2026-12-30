@@ -13,9 +13,10 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-Desde **0.1.1**, los botones de minimizar, maximizar, restaurar y cerrar actúan cuando sueltas
-el ratón sobre el mismo botón. Puedes cancelar soltando fuera de él o pulsando **Esc** mientras
-lo mantienes pulsado. Funciona en la bienvenida, las fotos y los vídeos.
+En **0.1.2** todos los botones y las miniaturas siguen el gesto de los controles de ventana de
+la versión 0.1.1. Suelta el ratón sobre el mismo elemento para activarlo. Para cancelar, suelta fuera
+o pulsa **Esc** mientras lo mantienes pulsado. Las barras de reproducción y volumen aplican un
+clic al soltar y responden en tiempo real al arrastrar.
 
 La instalación es opcional. **Instalar Zenith View** añade el programa al menú Inicio y a «Abrir con»
 de tu cuenta. Windows conserva la elección de las aplicaciones predeterminadas. La compilación local
@@ -94,8 +95,11 @@ $llvm = Join-Path $work 'llvm-mingw-20261215-ucrt-x86_64'
 
 La prueba requiere FFmpeg con libx264. Genera un JPEG y un MP4, verifica la identidad del ejecutable,
 el guardado de preferencias, la decodificación WIC y la reproducción hasta el final en mpv.
-En ventanas ocultas comprueba los botones de fotos y vídeos al 100, 125, 150 y 200 % de escala.
-Verifica la pulsación y la suelta, el cambio de botón, la pérdida de captura, Esc y la desactivación.
+En ventanas ocultas comprueba los botones de ventana, bienvenida, foto, vídeo, recorte, información
+y miniaturas al 100, 125, 150 y 200 % de escala. Verifica qué orden se enviaría al soltar, sin abrir
+diálogos ni modificar archivos. Prueba la cancelación al soltar fuera, cambiar de botón, perder la
+captura, pulsar Esc o desactivar la ventana. Con el MP4 comprueba también reproducción, silencio,
+volumen y desplazamiento por la línea de tiempo.
 Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.
 La prueba de registro deja fuera los accesos del menú Inicio y la elección del visor predeterminado.
 

@@ -37,7 +37,7 @@
 #include "settings.h"
 #include "installer.h"
 #include "ui_draw.h"
-#include "caption_press.h"
+#include "button_press.h"
 #include "video_mode.h"
 #include "image_loader.h"
 #include "image_props.h"
@@ -155,6 +155,11 @@ enum class ToolAction {
     WinMinimize,
     WinMaximize,
     WinClose,
+    InfoClose,
+    InfoCopy,
+    Thumbnail,
+    SidePrev,
+    SideNext,
     Prev,
     Next,
     ZoomOut,
@@ -182,6 +187,13 @@ enum class ToolAction {
     CropSaveCopy,
     CropOverwrite,
     CropCancel
+};
+
+// Two arrows may perform the same action without being the same button.
+struct ButtonTarget {
+    ToolAction action = ToolAction::None;
+    size_t thumbnail = 0;
+    bool operator==(const ButtonTarget&) const = default;
 };
 
 struct UiButton {
@@ -910,6 +922,7 @@ private:
     }
 
     void LoadCurrentIndex(bool deferGpuUpload = false) {
+        CancelButtonPress();
         KillTimer(hwnd_, TIMER_ANIM_GIF);
         cropMode_ = false;
         rotationSteps_ = 0;
@@ -1751,22 +1764,20 @@ private:
     int ComputeHoverKey() const {
         float x = mouseX_, y = mouseY_;
         for (size_t i = 0; i < winButtons_.size(); ++i)
-            if (InCaptionButton(winButtons_[i].rect, x, y)) return 100 + (int)i;
+            if (InButton(winButtons_[i].rect, x, y)) return 100 + (int)i;
         if (settings_.showInfo && !cropMode_ && PtInRectF(infoPanelRect_, x, y)) {
-            if (PtInRectF(infoCopyBtnRect_, x, y)) return 201;
-            if (PtInRectF(infoCloseBtnRect_, x, y)) return 202;
+            if (InButton(infoCopyBtnRect_, x, y)) return 201;
+            if (InButton(infoCloseBtnRect_, x, y)) return 202;
             return 200;
         }
         for (size_t i = 0; i < buttons_.size(); ++i)
-            if (PtInRectF(buttons_[i].rect, x, y)) return 300 + (int)i;
+            if (InButton(buttons_[i].rect, x, y)) return 300 + (int)i;
         size_t t = 0;
         if (HitTestThumbStrip(x, y, t)) return 100000 + (int)t;
         if (!cropMode_ && folderFiles_.size() > 1) {
             D2D1_SIZE_F sz = GetClientDips();
-            D2D1_RECT_F vp = GetViewportRect();
-            float cy = (vp.top + vp.bottom) * 0.5f;
-            if (PtInRectF(D2D1::RectF(12.0f, cy - 28.0f, 52.0f, cy + 28.0f), x, y)) return 401;
-            if (PtInRectF(D2D1::RectF(sz.width - 52.0f, cy - 28.0f, sz.width - 12.0f, cy + 28.0f), x, y)) return 402;
+            if (InButton(ChevronRect(true), x, y)) return 401;
+            if (InButton(ChevronRect(false), x, y)) return 402;
             if (x >= 0.0f && x < 110.0f) return 403;
             if (x > sz.width - 110.0f) return 404;
         }
@@ -1826,23 +1837,60 @@ private:
     }
 
     // ---- Layout UI Buttons ----
-    ToolAction WindowButtonAt(POINT pt) const {
-        const int hit = FrameHitTest(pt);
-        if (hit == HTMAXBUTTON) return ToolAction::WinMaximize;
-        if (hit != HTCLIENT) return ToolAction::None;
-        for (const auto& b : winButtons_) {
-            if (InCaptionButton(b.rect, pt.x * 96.0f / dpi_, pt.y * 96.0f / dpi_)) return b.action;
-        }
-        return ToolAction::None;
+    D2D1_RECT_F ChevronRect(bool left) const {
+        const auto vp = GetViewportRect();
+        const float cx = left ? 32.0f : GetClientDips().width - 32.0f;
+        const float cy = (vp.top + vp.bottom) * 0.5f;
+        return D2D1::RectF(cx - 20.0f, cy - 28.0f, cx + 20.0f, cy + 28.0f);
     }
 
-    bool CancelCaptionPress() {
-        if (captionPress_.Active()) {
-            captionPress_.Cancel();
+    bool OverInfoPanel(float x, float y) const {
+        return settings_.showInfo && !cropMode_ && !image_.frames.empty() && InButton(infoPanelRect_, x, y);
+    }
+
+    // Both ends of the gesture use the live layout, including scrolling and disabled states.
+    ButtonTarget ButtonAt(POINT pt) const {
+        const float x = pt.x * 96.0f / dpi_, y = pt.y * 96.0f / dpi_;
+        const auto sz = GetClientDips();
+        if (x < 0 || y < 0 || x >= sz.width || y >= sz.height) return {};
+        const bool toolbar = hudAlpha_ > 0.25f || cropMode_ || image_.frames.empty();
+        if (y < WINBTN_H && (toolbar || winBtnsAlpha_ > 0.25f || buttonPress_.Active())) {
+            const int hit = FrameHitTest(pt);
+            if (hit == HTMAXBUTTON) return {ToolAction::WinMaximize};
+            if (hit != HTCLIENT) return {};
+            for (const auto& b : winButtons_) if (InButton(b.rect, x, y)) return {b.action};
+        }
+        if (OverInfoPanel(x, y)) {
+            if (InButton(infoCloseBtnRect_, x, y)) return {ToolAction::InfoClose};
+            if (InButton(infoCopyBtnRect_, x, y)) return {ToolAction::InfoCopy};
+            return {};
+        }
+        if (toolbar) {
+            for (const auto& b : buttons_) {
+                if (b.enabled && InButton(b.rect, x, y)) return {b.action};
+            }
+        }
+        size_t index = 0;
+        if (HitTestThumbStrip(x, y, index)) return {ToolAction::Thumbnail, index};
+        if (!VideoActive() && !cropMode_ && hudAlpha_ > 0.25f && folderFiles_.size() > 1) {
+            if (InButton(ChevronRect(true), x, y)) return {ToolAction::SidePrev};
+            if (InButton(ChevronRect(false), x, y)) return {ToolAction::SideNext};
+        }
+        return {};
+    }
+
+    bool Hovered(ButtonTarget target, const D2D1_RECT_F& r) const {
+        return buttonPress_.CanHighlight(target) && InButton(r, mouseX_, mouseY_);
+    }
+
+    bool CancelButtonPress() {
+        if (buttonPress_.Active()) {
+            buttonPress_.Cancel();
+            KickAnim();
             InvalidateRect(hwnd_, nullptr, FALSE);
             return true;
         }
-        return video_ && video_->CancelCaptionPress();
+        return video_ && video_->CancelButtonPress();
     }
 
     void BuildWindowButtons(D2D1_SIZE_F sz) {
@@ -2280,7 +2328,7 @@ private:
         }
 
         for (const auto& b : winButtons_) {
-            bool hov = captionPress_.CanHighlight(b.action) && InCaptionButton(b.rect, mouseX_, mouseY_);
+            bool hov = Hovered({b.action}, b.rect);
             if (hov) {
                 D2D1_COLOR_F fill = b.danger ? Palette::CloseHover() : Palette::Hover();
                 fill.a *= btnA;
@@ -2340,7 +2388,7 @@ private:
         }
 
         for (const auto& b : buttons_) {
-            const bool hov = b.enabled && PtInRectF(b.rect, mouseX_, mouseY_);
+            const bool hov = b.enabled && Hovered({b.action}, b.rect);
             const bool bright = b.primary && b.enabled;
             brush_->SetColor(bright ? (hov ? Palette::PrimaryHover() : Palette::PrimaryFill())
                                     : (hov ? Palette::Active() : Palette::Hover()));
@@ -2474,12 +2522,10 @@ private:
 
     void DrawSideChevrons(D2D1_SIZE_F sz) {
         if (folderFiles_.size() <= 1 || hudAlpha_ < 0.02f) return;
-        D2D1_RECT_F vp = GetViewportRect();
-        float cy = (vp.top + vp.bottom) * 0.5f;
 
-        auto drawChevron = [&](float cx, bool isLeft) {
-            D2D1_RECT_F rc = D2D1::RectF(cx - 20.0f, cy - 28.0f, cx + 20.0f, cy + 28.0f);
-            bool hov = PtInRectF(rc, mouseX_, mouseY_);
+        auto drawChevron = [&](bool isLeft) {
+            D2D1_RECT_F rc = ChevronRect(isLeft);
+            bool hov = Hovered({isLeft ? ToolAction::SidePrev : ToolAction::SideNext}, rc);
             bool nearEdge = isLeft ? (mouseX_ < 110.0f) : (mouseX_ > sz.width - 110.0f);
             float a = hudAlpha_ * (hov ? 1.0f : (nearEdge ? 0.85f : 0.35f));
             if (a < 0.02f) return;
@@ -2497,8 +2543,8 @@ private:
             DrawVectorIcon(isLeft ? ToolAction::Prev : ToolAction::Next, rc, ic);
         };
 
-        drawChevron(32.0f, true);
-        drawChevron(sz.width - 32.0f, false);
+        drawChevron(true);
+        drawChevron(false);
     }
 
     void DrawToolbar() {
@@ -2521,7 +2567,7 @@ private:
 
         const UiButton* hoveredBtn = nullptr;
         for (const auto& b : buttons_) {
-            bool hov = PtInRectF(b.rect, mouseX_, mouseY_);
+            bool hov = b.enabled && Hovered({b.action}, b.rect);
             if (hov) hoveredBtn = &b;
 
             if (b.primary) {
@@ -2598,7 +2644,7 @@ private:
             float tx = startOffset + i * THUMB_STEP;
             D2D1_RECT_F slot = D2D1::RectF(tx, ty, tx + THUMB_W, ty + THUMB_H);
             bool isSel = (i == currentIndex_);
-            bool isHov = PtInRectF(slot, mouseX_, mouseY_);
+            bool isHov = Hovered({ToolAction::Thumbnail, i}, slot);
 
             brush_->SetColor(D2D1::ColorF(0.145f, 0.145f, 0.145f, 1.0f));
             rt_->FillRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), brush_.Get());
@@ -2695,13 +2741,13 @@ private:
         infoCloseBtnRect_ = D2D1::RectF(infoPanelRect_.right - 32.0f, infoPanelRect_.top + 6.0f, infoPanelRect_.right - 8.0f, infoPanelRect_.top + headerH - 6.0f);
         infoCopyBtnRect_  = D2D1::RectF(infoCloseBtnRect_.left - 62.0f, infoPanelRect_.top + 6.0f, infoCloseBtnRect_.left - 6.0f, infoPanelRect_.top + headerH - 6.0f);
 
-        bool copyHov = PtInRectF(infoCopyBtnRect_, mouseX_, mouseY_);
+        bool copyHov = Hovered({ToolAction::InfoCopy}, infoCopyBtnRect_);
         brush_->SetColor(copyHov ? Palette::Active() : Palette::Hover());
         rt_->FillRoundedRectangle(D2D1::RoundedRect(infoCopyBtnRect_, 6.0f, 6.0f), brush_.Get());
         brush_->SetColor(Palette::TextPrimary());
         rt_->DrawTextW(L"Copiar", 6, tfUi_.Get(), infoCopyBtnRect_, brush_.Get());
 
-        bool closeHov = PtInRectF(infoCloseBtnRect_, mouseX_, mouseY_);
+        bool closeHov = Hovered({ToolAction::InfoClose}, infoCloseBtnRect_);
         if (closeHov) {
             brush_->SetColor(Palette::Hover());
             rt_->FillRoundedRectangle(D2D1::RoundedRect(infoCloseBtnRect_, 6.0f, 6.0f), brush_.Get());
@@ -2899,7 +2945,13 @@ private:
     }
 
     // ---- Execute UI Action ----
-    void ExecuteAction(ToolAction act) {
+#ifdef ZENITH_SMOKE_TESTS
+    std::vector<ButtonTarget>* testCommands_ = nullptr;
+#endif
+    void ExecuteAction(ToolAction act, size_t thumbnail = 0) {
+#ifdef ZENITH_SMOKE_TESTS
+        if (testCommands_) { testCommands_->push_back({act, thumbnail}); return; }
+#endif
         switch (act) {
             case ToolAction::WinMinimize: ShowWindow(hwnd_, SW_MINIMIZE); break;
             case ToolAction::WinMaximize:
@@ -2907,8 +2959,17 @@ private:
                 else ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
                 break;
             case ToolAction::WinClose: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
-            case ToolAction::Prev: Navigate(-1); break;
-            case ToolAction::Next: Navigate(1); break;
+            case ToolAction::SidePrev: case ToolAction::Prev: Navigate(-1); break;
+            case ToolAction::SideNext: case ToolAction::Next: Navigate(1); break;
+            case ToolAction::InfoClose: if (settings_.showInfo) ToggleInfo(); break;
+            case ToolAction::InfoCopy: CopyDetailsToClipboard(); break;
+            case ToolAction::Thumbnail:
+                if (thumbnail != currentIndex_ && thumbnail < folderFiles_.size()) {
+                    navDir_ = thumbnail > currentIndex_ ? 1 : -1;
+                    currentIndex_ = thumbnail;
+                    LoadCurrentIndex();
+                }
+                break;
             case ToolAction::ZoomOut: {
                 D2D1_RECT_F vp = GetViewportRect();
                 ZoomBy(1.0f / 1.25f, (vp.left + vp.right) * 0.5f, (vp.top + vp.bottom) * 0.5f);
@@ -2947,14 +3008,15 @@ private:
     bool HitTestThumbStrip(float x, float y, size_t& outIdx) const {
         if (!StripOn() || cropMode_ || folderFiles_.size() <= 1) return false;
         D2D1_SIZE_F sz = GetClientDips();
-        if (y < sz.height - STRIP_HEIGHT) return false;
+        const float top = sz.height - STRIP_HEIGHT + (STRIP_HEIGHT - THUMB_H) * 0.5f;
+        if (x < 0 || x >= sz.width || y < top || y >= top + THUMB_H) return false;
         float totalW = folderFiles_.size() * THUMB_STEP + 24.0f;
         float startOffset = (totalW < sz.width) ? (sz.width - totalW) * 0.5f + 12.0f : (12.0f - thumbScrollX_);
         float relX = x - startOffset;
         if (relX < 0.0f) return false;
         size_t idx = (size_t)(relX / THUMB_STEP);
         float inSlot = relX - idx * THUMB_STEP;
-        if (idx < folderFiles_.size() && inSlot <= THUMB_W) {
+        if (idx < folderFiles_.size() && inSlot < THUMB_W) {
             outIdx = idx;
             return true;
         }
@@ -3005,20 +3067,21 @@ private:
         case WM_NCLBUTTONDOWN:
         case WM_NCLBUTTONDBLCLK:
             if (wp == HTMAXBUTTON) {
-                captionPress_.Begin(hwnd_, ToolAction::WinMaximize);
+                buttonPress_.Begin(hwnd_, {ToolAction::WinMaximize});
                 return 0;
             }
             break;
 
         case WM_CAPTURECHANGED:
-            captionPress_.CaptureChanged(hwnd_);
+            if (buttonPress_.Active()) KickAnim();
+            buttonPress_.CaptureChanged(hwnd_);
             break;
         case WM_CANCELMODE:
         case WM_KILLFOCUS:
-            CancelCaptionPress();
+            CancelButtonPress();
             break;
         case WM_ACTIVATE:
-            if (LOWORD(wp) == WA_INACTIVE) CancelCaptionPress();
+            if (LOWORD(wp) == WA_INACTIVE) CancelButtonPress();
             break;
 
         case WM_DISPLAYCHANGE:
@@ -3069,7 +3132,7 @@ private:
         }
 
         case WM_SIZE: {
-            CancelCaptionPress();
+            CancelButtonPress();
             if (wp == SIZE_MINIMIZED) {
                 minimized_ = true;
                 KillTimer(hwnd_, TIMER_ANIM_GIF); // no GIF work while nobody can see it
@@ -3144,11 +3207,12 @@ private:
                 ULONGLONG now = GetTickCount64();
 
                 // Main HUD: visible if (crop/empty) OR (saved ShowHud is active AND cursor is inside window)
-                float targetHud = (cropMode_ || image_.frames.empty() || (settings_.showHud && mouseInsideWindow_)) ? 1.0f : 0.0f;
+                const bool keepHud = buttonPress_.Active() && hudAlpha_ > 0.25f;
+                float targetHud = (cropMode_ || image_.frames.empty() || keepHud || (settings_.showHud && mouseInsideWindow_)) ? 1.0f : 0.0f;
 
                 // Top-right Min/Max/Close buttons: visible whenever HUD is visible OR cursor approaches top-right zone
                 D2D1_SIZE_F sz = GetClientDips();
-                float targetWinBtns = (targetHud > 0.5f || IsNearWindowButtons(sz) || captionPress_.Active()) ? 1.0f : 0.0f;
+                float targetWinBtns = (targetHud > 0.5f || IsNearWindowButtons(sz) || buttonPress_.Active()) ? 1.0f : 0.0f;
 
                 if (std::fabs(hudAlpha_ - targetHud) > 0.01f) {
                     float step = (targetHud > hudAlpha_) ? 0.25f : -0.25f;
@@ -3262,19 +3326,19 @@ private:
             mouseY_ = GET_Y_LPARAM(lp) * 96.0f / dpi_;
             mouseInsideWindow_ = true;
 
-            // 1. Top-right window control buttons (Min/Max/Close) when visible (via HUD or proximity)
-            if (mouseY_ < WINBTN_H && ((std::max)(hudAlpha_, winBtnsAlpha_) > 0.25f || cropMode_ || image_.frames.empty())) {
-                const auto button = WindowButtonAt({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) });
-                if (button != ToolAction::None) {
-                    captionPress_.Begin(hwnd_, button);
-                    return 0;
-                }
+            const auto button = ButtonAt({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) });
+            if (button.action != ToolAction::None) {
+                buttonPress_.Begin(hwnd_, button);
+                return 0;
             }
 
+            // Ignore clicks in the panel and between buttons, including disabled controls.
+            if (OverInfoPanel(mouseX_, mouseY_) ||
+                ((hudAlpha_ > 0.25f || cropMode_) && InButton(toolbarRect_, mouseX_, mouseY_)) ||
+                (StripOn() && !cropMode_ && folderFiles_.size() > 1 && mouseY_ >= GetClientDips().height - STRIP_HEIGHT)) return 0;
+
             if (msg == WM_LBUTTONDBLCLK) {
-                bool inInfo = settings_.showInfo && PtInRectF(infoPanelRect_, mouseX_, mouseY_);
-                if (!cropMode_ && !inInfo && mouseY_ >= TOPBAR_HEIGHT &&
-                    !PtInRectF(toolbarRect_, mouseX_, mouseY_) && mouseY_ < GetViewportRect().bottom) {
+                if (!cropMode_ && !image_.frames.empty() && mouseY_ >= TOPBAR_HEIGHT && mouseY_ < GetViewportRect().bottom) {
                     // Restore persistent ShowHud preference from before the first click of this double-click
                     settings_.showHud = hudBeforeClick_;
                     settings_.Save();
@@ -3284,49 +3348,7 @@ private:
                 return 0;
             }
 
-            // 1b. Details info panel buttons / absorb clicks so clicking details doesn't toggle HUD
-            if (settings_.showInfo && !cropMode_ && !image_.frames.empty() && PtInRectF(infoPanelRect_, mouseX_, mouseY_)) {
-                if (PtInRectF(infoCloseBtnRect_, mouseX_, mouseY_)) {
-                    ToggleInfo();
-                } else if (PtInRectF(infoCopyBtnRect_, mouseX_, mouseY_)) {
-                    CopyDetailsToClipboard();
-                }
-                return 0;
-            }
-
-            // 2. Toolbar / empty-state buttons when visible
-            if (hudAlpha_ > 0.25f || cropMode_ || image_.frames.empty()) {
-                for (const auto& b : buttons_) {
-                    if (b.enabled && PtInRectF(b.rect, mouseX_, mouseY_)) {
-                        ExecuteAction(b.action);
-                        return 0;
-                    }
-                }
-            }
-
-            // 3. Thumbnail strip click
-            size_t tIdx = 0;
-            if (HitTestThumbStrip(mouseX_, mouseY_, tIdx)) {
-                if (tIdx != currentIndex_) {
-                    navDir_ = (tIdx > currentIndex_) ? 1 : -1;
-                    currentIndex_ = tIdx;
-                    LoadCurrentIndex();
-                }
-                return 0;
-            }
-
-            // 4. Side chevron clicks when HUD is visible
-            if (!cropMode_ && hudAlpha_ > 0.25f && folderFiles_.size() > 1) {
-                D2D1_SIZE_F sz = GetClientDips();
-                D2D1_RECT_F vp = GetViewportRect();
-                float cy = (vp.top + vp.bottom) * 0.5f;
-                D2D1_RECT_F leftChev = D2D1::RectF(12.0f, cy - 28.0f, 52.0f, cy + 28.0f);
-                D2D1_RECT_F rightChev = D2D1::RectF(sz.width - 52.0f, cy - 28.0f, sz.width - 12.0f, cy + 28.0f);
-                if (PtInRectF(leftChev, mouseX_, mouseY_)) { Navigate(-1); return 0; }
-                if (PtInRectF(rightChev, mouseX_, mouseY_)) { Navigate(1); return 0; }
-            }
-
-            // 5. Crop interaction
+            // A crop or a pan starts immediately and follows the pointer.
             if (cropMode_) {
                 cropDragging_ = HitTestCrop(mouseX_, mouseY_);
                 dragStartX_ = mouseX_;
@@ -3337,7 +3359,7 @@ private:
                 return 0;
             }
 
-            // 6. Image panning / single-click persistent HUD toggle
+            // Image panning / single-click persistent HUD toggle
             if (!image_.frames.empty()) {
                 hudBeforeClick_ = settings_.showHud;
                 panning_ = true;
@@ -3353,14 +3375,14 @@ private:
 
         case WM_NCLBUTTONUP:
         case WM_LBUTTONUP: {
-            if (captionPress_.Active()) {
+            if (buttonPress_.Active()) {
                 POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
                 if (msg == WM_NCLBUTTONUP) ScreenToClient(hwnd_, &pt);
-                const auto button = WindowButtonAt(pt);
-                const bool click = captionPress_.Finish(hwnd_, button);
+                const auto button = ButtonAt(pt);
+                const bool click = buttonPress_.Finish(hwnd_, button);
                 KickAnim();
                 InvalidateRect(hwnd_, nullptr, FALSE);
-                if (click) ExecuteAction(button);
+                if (click) ExecuteAction(button.action, button.thumbnail);
                 return 0;
             }
             if (msg == WM_NCLBUTTONUP) {
@@ -3441,7 +3463,7 @@ private:
 
         case WM_KEYDOWN: {
             // Holding Esc after cancelling a press must not also close the viewer.
-            if (wp == VK_ESCAPE && (CancelCaptionPress() || (lp & (1L << 30)))) return 0;
+            if (wp == VK_ESCAPE && (CancelButtonPress() || (lp & (1L << 30)))) return 0;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
@@ -3585,7 +3607,7 @@ private:
     UINT previewMaxH_ = 2160;
     bool comInitialized_ = false;
     bool minimized_ = false;
-    CaptionPress<ToolAction> captionPress_;
+    ButtonPress<ButtonTarget> buttonPress_;
     bool loadFailed_ = false;
     std::wstring loadErrorText_;
     Setup setup_ = Setup::None;     // welcome screen

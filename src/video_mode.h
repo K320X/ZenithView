@@ -33,7 +33,7 @@
 
 #include <mpv/client.h>
 #include "app_id.h"
-#include "caption_press.h"
+#include "button_press.h"
 #include "ui_draw.h"
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
@@ -286,10 +286,11 @@ public:
     bool IsActive() const { return mpv_ != nullptr; }
     const std::wstring& Path() const { return path_; }
 
-    bool CancelCaptionPress() {
-        if (!captionPress_.Active()) return false;
-        captionPress_.Cancel();
-        DrawTop();
+    bool CancelButtonPress() {
+        if (!buttonPress_.Active()) return false;
+        const bool top = buttonPress_.Owns(topWnd_);
+        buttonPress_.Cancel();
+        if (top) DrawTop(); else DrawBottom();
         return true;
     }
 
@@ -947,7 +948,7 @@ private:
     }
 
     void DestroyWindows() {
-        captionPress_.Cancel();
+        buttonPress_.Cancel();
         if (inputWnd_) KillTimer(inputWnd_, kTimerAnim);
         animTimer_ = false;
         top_.Release();
@@ -1053,8 +1054,6 @@ private:
         return items;
     }
 
-    static bool InRect(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
-
     int ProgressPx(double t) const {
         if (duration_ <= 0.0) return 0;
         float w = HudW() - 32.0f;
@@ -1087,7 +1086,7 @@ private:
             bool fs = host_.isFullscreen && host_.isFullscreen();
             bool maxed = host_.isMaximized && host_.isMaximized();
             for (auto& it : TopItems()) {
-                bool hov = hoverPart_ == Part::Top && hoverItem_ == it.id && captionPress_.CanHighlight(it.id);
+                bool hov = hoverPart_ == Part::Top && hoverItem_ == it.id && buttonPress_.CanHighlight(it.id);
                 if (hov) {
                     D2D1_COLOR_F f = it.id == ItemWinClose ? Palette::CloseHover() : Palette::Hover();
                     f.a *= a;
@@ -1136,7 +1135,9 @@ private:
 
         auto items = BottomItems();
         const HudItem* hovered = nullptr;
-        for (auto& it : items) if (hoverPart_ == Part::Bottom && hoverItem_ == it.id) hovered = &it;
+        for (auto& it : items) {
+            if (hoverPart_ == Part::Bottom && hoverItem_ == it.id && buttonPress_.CanHighlight(it.id)) hovered = &it;
+        }
         auto col = [&](D2D1_COLOR_F c) { c.a *= a; b->SetColor(c); };
 
         float rowY = H - 28.0f;
@@ -1338,7 +1339,7 @@ private:
     bool HudWanted() const {
         ULONGLONG now = GetTickCount64();
         return !loaded_ || paused_ || eof_ || menuOpen_ || draggingSeek_ || draggingVolume_ || !errorText_.empty() ||
-               captionPress_.Active() || hoverPart_ == Part::Top || hoverPart_ == Part::Bottom || (now - lastActivity_ < 2200);
+               buttonPress_.Active() || hoverPart_ == Part::Top || hoverPart_ == Part::Bottom || (now - lastActivity_ < 2200);
     }
 
     // Text subtitles move up while the controls are shown, so the bar never covers them
@@ -1416,9 +1417,9 @@ private:
 
     Item HitItem(Part part, float x, float y) const {
         if (part == Part::Top) {
-            for (auto& it : TopItems()) if (InCaptionButton(it.r, x, y)) return it.id;
+            for (auto& it : TopItems()) if (InButton(it.r, x, y)) return it.id;
         } else if (part == Part::Bottom) {
-            for (auto& it : BottomItems()) if (InRect(it.r, x, y)) return it.id;
+            for (auto& it : BottomItems()) if (InButton(it.r, x, y)) return it.id;
         }
         return ItemNone;
     }
@@ -1475,14 +1476,18 @@ private:
         DrawBottom();
     }
 
-    void ClickItem(Item id, float x) {
+#ifdef ZENITH_SMOKE_TESTS
+    std::vector<Item>* testCommands_ = nullptr;
+#endif
+    void ClickItem(Item id) {
+#ifdef ZENITH_SMOKE_TESTS
+        if (testCommands_) { testCommands_->push_back(id); return; }
+#endif
         switch (id) {
         case ItemPrev: if (host_.navigate) host_.navigate(-1); break;
         case ItemNext: if (host_.navigate) host_.navigate(+1); break;
         case ItemPlay: TogglePause(); break;
         case ItemVolume: ToggleMute(); break;
-        case ItemVolSlider: draggingVolume_ = true; SetCapture(bottomWnd_); ApplyVolumeDrag(x); break;
-        case ItemSeek: if (loaded_ && duration_ > 0.0) { draggingSeek_ = true; SetCapture(bottomWnd_); ApplySeekDrag(x, false); } break;
         case ItemSubs: ShowTrackMenu("sub"); break;
         case ItemAudio: ShowTrackMenu("audio"); break;
         case ItemSpeed: ShowSpeedMenu(); break;
@@ -1633,6 +1638,12 @@ private:
                 TrackMouseEvent(&tme);
                 tracking_[(int)part] = true;
             }
+            // A stationary slider click commits on release. Once dragged, follow
+            // the horizontal position continuously, including outside the track.
+            if (buttonPress_.Owns(h) && std::abs(pc.x - pressPt_.x) >= Px(3.0f)) {
+                draggingSeek_ = buttonPress_.Pressed(ItemSeek);
+                draggingVolume_ = buttonPress_.Pressed(ItemVolSlider);
+            }
             if (draggingSeek_) { ApplySeekDrag(x, false); return 0; }
             if (draggingVolume_) { ApplyVolumeDrag(x); return 0; }
             if (videoPressed_) {
@@ -1682,8 +1693,9 @@ private:
             Activity();
             Item it = HitItem(part, x, y);
             if (it != ItemNone) {
-                if (part == Part::Top) captionPress_.Begin(h, it);
-                else if (!dbl || it == ItemSeek || it == ItemVolSlider || it == ItemPlay || it == ItemVolume) ClickItem(it, x);
+                if (it == ItemSeek && (!loaded_ || duration_ <= 0.0)) return 0;
+                pressPt_ = pc;
+                buttonPress_.Begin(h, it);
                 return 0;
             }
             if (StartFrameAction(pc, dbl)) return 0;
@@ -1710,41 +1722,40 @@ private:
             return 0;
         }
         case WM_LBUTTONUP:
-            if (part == Part::Top && captionPress_.Active()) {
-                POINT pc = ToParentClient(h, l);
-                const auto button = HitItem(part, Dip(pc.x), Dip(pc.y));
-                const bool click = captionPress_.Finish(h, button);
-                DrawTop();
-                if (click) ClickItem(button, Dip(pc.x));
+            if (buttonPress_.Owns(h)) {
+                float x, y;
+                PartCoords(part, ToParentClient(h, l), x, y);
+                const auto button = HitItem(part, x, y);
+                const bool seek = draggingSeek_, volume = draggingVolume_;
+                draggingSeek_ = draggingVolume_ = false;
+                const bool click = buttonPress_.Finish(h, button);
+                if (seek || (click && button == ItemSeek)) {
+                    ApplySeekDrag(x, true);
+                } else if (volume || (click && button == ItemVolSlider)) {
+                    ApplyVolumeDrag(x);
+                    if (host_.volumeChanged) host_.volumeChanged(volume_, muted_);
+                } else {
+                    if (part == Part::Top) DrawTop(); else DrawBottom();
+                    if (click) ClickItem(button);
+                }
                 return 0;
             }
             if (videoPressed_) {
                 bool panned = videoPanning_;
                 videoPressed_ = videoPanning_ = false;
                 ReleaseCapture();
-                if (!panned) TogglePause();
-                return 0;
-            }
-            if (draggingSeek_) {
                 POINT pc = ToParentClient(h, l);
                 float x, y;
-                PartCoords(Part::Bottom, pc, x, y);
-                draggingSeek_ = false;
-                ApplySeekDrag(x, true);
-                ReleaseCapture();
-            }
-            if (draggingVolume_) {
-                draggingVolume_ = false;
-                ReleaseCapture();
-                if (host_.volumeChanged) host_.volumeChanged(volume_, muted_);
-                DrawBottom();
+                PartCoords(part, pc, x, y);
+                if (!panned && std::abs(pc.x - pressPt_.x) <= Px(4.0f) &&
+                    std::abs(pc.y - pressPt_.y) <= Px(4.0f) && HitItem(part, x, y) == ItemNone) TogglePause();
             }
             return 0;
         case WM_CANCELMODE:
-            if (part == Part::Top) CancelCaptionPress();
+            if (buttonPress_.Owns(h)) CancelButtonPress();
             break;
         case WM_CAPTURECHANGED:
-            captionPress_.CaptureChanged(h);
+            buttonPress_.CaptureChanged(h);
             videoPressed_ = videoPanning_ = false;
             if (draggingSeek_ || draggingVolume_) {
                 draggingSeek_ = draggingVolume_ = false;
@@ -1825,7 +1836,7 @@ private:
     bool menuOpen_ = false;
     Part hoverPart_ = Part::Input;
     Item hoverItem_ = ItemNone;
-    CaptionPress<Item> captionPress_;
+    ButtonPress<Item> buttonPress_;
     bool tracking_[3] = { false, false, false };
     POINT lastMouse_{ -1, -1 };
     Part lastMousePart_ = Part::Input;
