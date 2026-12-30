@@ -53,6 +53,15 @@ try {
     $hashes = (Get-FileHash -LiteralPath $jpg,$mp4,$mobile).Hash
     & $exe $homeDir $jpg $mp4 $mobile
     if ($LASTEXITCODE) { throw "Windows checks failed ($LASTEXITCODE)" }
+    # The MP4 fixture was rotated clockwise before pressing H. Compare the
+    # decoded result with an independent reference, with autorotation off.
+    $mirrored = Join-Path $scratch 'mirror - espejo.mp4'
+    $raw = @('-map','0:v:0','-c:v','rawvideo','-pix_fmt','+','-fps_mode','passthrough','-f','hash','-hash','sha256','pipe:1')
+    $expected = & $ffmpeg -nostdin -v error -noautorotate -i $mp4 -vf 'transpose=clock,hflip' @raw
+    if ($LASTEXITCODE -or $expected -notmatch '^SHA256=[0-9a-f]{64}$') { throw 'Failed to build mirror reference' }
+    $actual = & $ffmpeg -nostdin -v error -noautorotate -i $mirrored @raw
+    if ($LASTEXITCODE -or $actual -cne $expected) { throw 'Baked horizontal mirror pixels did not match' }
+    Write-Host 'OK: exact horizontal mirror on all decoded frames without display metadata'
     if (Compare-Object $hashes (Get-FileHash -LiteralPath $jpg,$mp4,$mobile).Hash) { throw 'Source media changed' }
     Write-Host 'OK: source files intact'
 } finally {

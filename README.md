@@ -13,7 +13,7 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.6.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+En **0.6.1** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
 Las fotos dejan libres los dos laterales. Para navegar, usa la barra inferior, las miniaturas o el teclado.
@@ -40,24 +40,31 @@ original para pegarlo en una carpeta o adjuntarlo. **Información** (I) muestra 
 Su botón **Copiar** copia los datos como texto. Las fotos muestran los datos EXIF disponibles.
 En vídeo se muestran dimensiones, duración, códecs, frecuencia y datos de grabación cuando existen.
 
-**L**, **R** y **H** guardan directamente el giro o el espejo en el archivo compatible.
-Se aplica también desde el menú y desde los botones de las fotos. **Ctrl+Z** revierte el
-último cambio mientras el archivo sigue abierto. El recorte conserva sus opciones de guardado.
+### Girar y voltear
+
+**L** y **R** giran 90° a la izquierda y a la derecha. **H** intercambia la izquierda y la
+derecha de lo que ves, incluso en fotos verticales. Los comandos del menú hacen lo mismo.
+**Ctrl+Z** deshace el último cambio en el archivo abierto. El recorte conserva sus opciones de guardado.
 
 - En JPEG se modifica la orientación EXIF. En PNG, BMP y TIFF de una sola imagen se
   transforman los píxeles en el formato original. Se comprueba que la nueva foto se abre y
   conserva tamaño, profundidad y formato antes de sustituir la anterior. Para deshacer se
   conserva temporalmente el archivo anterior en la misma carpeta con extensión .undo.
-- En MP4, MOV, M4V, 3GP y 3G2 con una sola pista de vídeo y una matriz compatible se actualizan
-  los 36 bytes de orientación de la pista. Los fotogramas y las pistas de sonido quedan intactos.
-  Zenith View interpreta también el espejo al reabrir el vídeo. Algunas aplicaciones ignoran
-  esa indicación o la descartan al importar el archivo.
+- En **MP4, MOV y M4V compatibles**, **H** crea y abre una copia sin pérdida con el espejo en
+  los fotogramas. Se conserva el original. La copia se llama «nombre - espejo» y se numera si el
+  nombre ya existe. Al abrirla se recuperan la posición y la pausa. **Ctrl+Z** vuelve al original
+  y conserva los dos archivos. Puedes cancelar mientras se guarda.
+- En **Más → Al voltear el vídeo (H)** puedes cambiar entre copia HEVC sin pérdida,
+  copia H.264 de alta compatibilidad y solo orientación del original. Esta última opción es
+  rápida, aunque otros visores pueden ignorar el espejo o interpretar un giro de 180°.
+  Los giros de vídeo y el espejo por orientación modifican únicamente los 36 bytes de la matriz
+  en archivos con una sola pista de vídeo compatible. En 3GP y 3G2 solo se usa la orientación.
 - Con un formato incompatible puede aparecer **Solo vista**. Por ejemplo, los GIF animados,
   TIFF de varias páginas y MKV conservan el original. Un error de escritura se indica en pantalla.
 
-Para compartir un vídeo usa **Más → Guardar copia compatible** en MP4, MOV o M4V.
-La copia lleva el giro y el espejo actuales aplicados a los fotogramas. Si ya ves
-la imagen correcta, basta con exportar. Volver a pulsar H quitaría el espejo.
+**Si un vídeo anterior ya se ve bien en Zenith y sale girado en otro visor**, usa
+**Más → Guardar copia compatible** en MP4, MOV o M4V. Esta opción mantiene la orientación
+que ves y la aplica a los fotogramas. Volver a pulsar H invertiría el espejo.
 Se conserva la extensión, se copian las pistas de audio y subtítulos y se omiten las
 carátulas y pistas de datos auxiliares. La copia necesita un nombre nuevo. Se puede cancelar.
 
@@ -67,11 +74,17 @@ carátulas y pistas de datos auxiliares. La copia necesita un nombre nuevo. Se p
   de fotogramas y las huellas SHA-256 de los píxeles transformados y de la copia
   decodificada antes de entregarla. Puede ocupar varias veces el tamaño original.
 
-La exportación requiere FFmpeg con libx264 y libx265 en Archivos de programa,
-en la carpeta ffmpeg o ffmpeg\bin. Se utiliza únicamente al exportar. Zenith View
+Ambas formas de crear copias requieren FFmpeg con libx264 y libx265 en Archivos de programa,
+en la carpeta ffmpeg o ffmpeg\bin. La reproducción y los cambios por orientación funcionan sin FFmpeg. Zenith View
 no incluye ese programa. Cada servicio de mensajería puede recomprimir lo que recibe.
 
-Pulsa **B** o el botón de miniaturas para abrir o cerrar la tira. Se desliza durante 180 ms en
+### Miniaturas y controles
+
+Pulsa **B** o el botón de miniaturas para abrir o cerrar la tira. La elección se comparte
+entre fotos y vídeos al navegar, al abrir directamente un archivo y al volver a iniciar el visor.
+Las demás ventanas adoptan el cambio cuando vuelven a estar activas. La carpeta debe tener
+al menos dos archivos compatibles. La ocultación temporal durante la reproducción conserva
+la preferencia. La tira se desliza durante 180 ms en
 ambos sentidos y frena al final. Al invertir la dirección parte de su posición actual.
 Al ocultarla se conservan hasta 72 miniaturas de la carpeta para reutilizarlas al volver a abrir.
 En vídeo se mueve una única capa opaca de altura constante sobre el reproductor.
@@ -155,7 +168,7 @@ puedes quitarlo en **Aplicaciones instaladas**. La desinstalación también reti
 | Ctrl+C | Copiar imagen | Ctrl+C | Copiar archivo de vídeo |
 | T | Fondo de transparencia | M | Silenciar |
 | | | , . | Fotograma anterior / siguiente |
-| Ctrl+Z | Deshacer giro o espejo | Ctrl+Z | Deshacer giro o espejo |
+| Ctrl+Z | Deshacer giro o espejo | Ctrl+Z | Deshacer o volver al original |
 | Ctrl+Mayús+S | Exportar cambios de vista | Mayús + , . | Más lenta / más rápida |
 | | | Re Pág / Av Pág | Archivo anterior / siguiente |
 | Clic | Mostrar / ocultar barra | Clic / doble clic | Pausa / pantalla completa |
@@ -210,8 +223,11 @@ el cambio de acento con el vídeo pausado y la transparencia entre los botones d
 Se prueban los laterales sin botones, la información de cámara, los giros,
 el espejo y el reinicio de la orientación al navegar. La prueba inspecciona el mapa de bits,
 el texto y la lista de archivos en memoria sin escribir en el portapapeles de Windows.
-Las pruebas de escritura usan copias desechables. Comprueban el espejo por píxeles, la reapertura,
-la restauración del original y que los cambios en el vídeo se limiten a la matriz de orientación.
+Las pruebas de escritura usan copias desechables. Comparan la foto y la miniatura en las ocho
+orientaciones EXIF, el guardado de la tira entre ventanas y la reapertura del archivo.
+Se comprueba que la edición rápida se limita a la matriz de orientación, que el espejo automático
+funciona con otro lector abierto, que Ctrl+Z vuelve al original y que todos los fotogramas
+de la copia sin pérdida coinciden con el espejo esperado incluso al ignorar los metadatos.
 Se comprueba que la tira de vídeo permanece opaca y conserva el mismo contenido al desplazarse.
 Al terminar compara las huellas de los archivos de referencia con las originales.
 Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.

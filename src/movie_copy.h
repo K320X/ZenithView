@@ -4,6 +4,8 @@
 #include "app_id.h"
 #include <commctrl.h>
 #include <commdlg.h>
+#include <functional>
+#include <string_view>
 
 // Optional, on-demand conversion. Never run a program found in the video's
 // directory or the current working directory. Playback needs no FFmpeg CLI.
@@ -23,6 +25,25 @@ inline std::wstring EncoderPath() {
 inline bool CanExport(const std::wstring& path,const Movie& movie) {
     const auto ext=ToLowerW(std::filesystem::path(path).extension().wstring());
     return movie.Valid() && (ext==L".mp4" || ext==L".mov" || ext==L".m4v");
+}
+
+// Pick a new sibling, including for files opened read-only by another app.
+// The final MoveFileExW also refuses to overwrite a file created in the meantime.
+inline std::wstring MirrorDestination(const std::wstring& source) {
+    const std::filesystem::path path(source);
+    auto stem=path.stem().wstring();
+    const auto ext=path.extension().wstring();
+    constexpr std::wstring_view label=L" - espejo";
+    if (stem.ends_with(label)) stem.resize(stem.size()-label.size());
+    for (unsigned n=1;n<=999;++n) {
+        std::wstring suffix(label);
+        if (n>1) suffix+=L" ("+std::to_wstring(n)+L")";
+        const auto candidate=path.parent_path()/(stem+suffix+ext);
+        if (GetFileAttributesW(candidate.c_str())!=INVALID_FILE_ATTRIBUTES) continue;
+        if (GetLastError()!=ERROR_FILE_NOT_FOUND) return {};
+        return candidate.wstring();
+    }
+    return {};
 }
 
 // Read only FFmpeg's progress protocol and the decoded-pixel hash. Restrict
@@ -173,6 +194,7 @@ public:
     }
 
     bool Verifying() const { return !expected_.empty(); }
+    Stamp OutputStamp() const { return saved ? encoded_ : Stamp{}; }
     int Progress() const {
         if (saved) return 100;
         const double ratio=duration_>0 ? std::clamp(process_.seconds/duration_,0.,1.) : 0.;
@@ -222,8 +244,14 @@ public:
         return S_OK;
     }
 
-    void Run(HWND owner) {
+#ifdef ZENITH_SMOKE_TESTS
+    inline static std::function<void(MovieCopy&)> testProgress;
+#endif
+    void Run(HWND owner,bool mirror=false) {
         if (!Begin()) return;
+#ifdef ZENITH_SMOKE_TESTS
+        if (testProgress) { testProgress(*this); return; }
+#endif
         TASKDIALOGCONFIG cfg{};
         cfg.cbSize=sizeof(cfg);
         cfg.hwndParent=owner;
@@ -231,8 +259,11 @@ public:
         cfg.dwCommonButtons=TDCBF_CANCEL_BUTTON;
         cfg.pszWindowTitle=ZENITH_TITLE;
         cfg.pszMainInstruction=lossless_ ? L"Guardando copia sin pérdida · HEVC" : L"Guardando copia compatible · H.264";
-        cfg.pszContent=lossless_ ? L"El archivo puede ocupar mucho más. Al terminar se comprobarán los fotogramas." :
-                                     L"Vídeo de alta calidad con el giro y el espejo aplicados. Se conserva el original.";
+        std::wstring description;
+        if (mirror) description=L"Se abrirá la copia en espejo al terminar. El original se conserva.\n\n";
+        description+=lossless_ ? L"El archivo puede ocupar mucho más. Al terminar se comprobarán los fotogramas." :
+                                  L"El vídeo se guarda con calidad alta. La compresión puede reducir el detalle.";
+        cfg.pszContent=description.c_str();
         cfg.pfCallback=ProgressEvent;
         cfg.lpCallbackData=reinterpret_cast<LONG_PTR>(this);
         if (FAILED(TaskDialogIndirect(&cfg,nullptr,nullptr,nullptr))) Fail(L"No se pudo mostrar el progreso");

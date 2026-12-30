@@ -1,10 +1,11 @@
-Zenith View 0.6.0 para Windows x64
+Zenith View 0.6.1 para Windows x64
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
 PROBAR
   Conserva la carpeta completa. Abre ZenithView.exe y pulsa «Abrir archivo» o arrastra una foto o un vídeo.
-  La barra es común a fotos y vídeos. Pulsa B para abrir o cerrar las miniaturas con un deslizamiento suave.
+  Pulsa B para abrir o cerrar las miniaturas. La elección se recuerda entre fotos y vídeos y al volver a abrir.
+  En una carpeta con un solo archivo compatible la tira queda oculta.
   Haz clic derecho en una foto o un vídeo para copiar, consultar Información, girar o voltear.
   El botón «Más» (···), a la izquierda de minimizar, abre el mismo menú.
   En «Más» → «Color de acento» puedes elegir un color o pulsar «Personalizado…» para pegar
@@ -12,16 +13,19 @@ PROBAR
   El acento se guarda solo en Zenith View. Los menús siguen el modo claro u oscuro de Windows.
   Ctrl+C copia la foto tal como está orientada o el archivo de vídeo original. El botón Copiar del panel
   de información copia sus datos como texto.
-  L, R y H guardan los giros y el espejo directamente en fotos y vídeos compatibles.
-  Ctrl+Z deshace el último giro o espejo mientras sigues en ese archivo.
+  L y R guardan los giros en archivos compatibles. H voltea la imagen de izquierda a derecha.
+  Ctrl+Z deshace el último cambio en el archivo abierto.
   Los JPEG usan EXIF. Los PNG, BMP y TIFF compatibles se guardan en su formato original.
-  MP4 y MOV con una pista de vídeo compatible guardan la orientación sin recomprimir.
+  En MP4, MOV y M4V compatibles, H crea y abre una copia «- espejo» sin pérdida y conserva el original.
+  Ctrl+Z vuelve al original sin borrar la copia. Puedes cancelar la conversión mientras se guarda.
+  En «Más» → «Al voltear el vídeo (H)» puedes elegir HEVC, H.264 o solo orientación del original.
+  El cambio por orientación es rápido. Algunos visores pueden mostrar el vídeo girado o sin espejo.
   Al pulsar el porcentaje de una foto ajustada vas al 100 %. Desde otro zoom vuelves a ajustarla.
   «Más» → «Guardar copia compatible» aplica el giro y el espejo a los fotogramas en MP4, MOV y M4V.
-  Si el vídeo ya se ve en espejo, exporta directamente. H vuelve a quitar el efecto.
+  Si el vídeo ya se ve bien en Zenith pero sale girado en otro visor, usa esta opción directamente.
   H.264 ofrece alta compatibilidad y puede perder detalle. HEVC sin pérdida verifica los píxeles y ocupa más.
-  Para exportar hace falta FFmpeg con libx264 y libx265 en Archivos de programa\ffmpeg o ffmpeg\bin.
-  Algunos reproductores o servicios pueden ignorar el espejo. «Solo vista» indica que el archivo no cambió.
+  Las copias requieren FFmpeg con libx264 y libx265 en Archivos de programa\ffmpeg o ffmpeg\bin.
+  «Solo vista» indica que el archivo no cambió.
   Usa las flechas de la barra inferior o el teclado para pasar a otro archivo. Los laterales quedan libres.
   Durante la reproducción, tras tres segundos sin actividad solo queda la línea de progreso abajo.
   Al mover el ratón o pausar, la línea se desvanece abajo y reaparece junto con los botones.

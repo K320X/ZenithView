@@ -10,7 +10,7 @@
 namespace MediaMenu {
 // Leave the low IDs to each viewer's own playback and navigation commands.
 enum Command : UINT { Copy = 101, Info, Left, Right, Mirror, CopyH264, CopyLossless, CheckUpdates, AutoUpdates,
-                      ColorBase=120, CustomColor=140 };
+                      MirrorLossless, MirrorH264, MirrorOrientation, ColorBase=120, CustomColor=140 };
 
 inline void AddUpdates(HMENU menu) {
     HMENU sub=CreatePopupMenu();

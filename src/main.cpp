@@ -35,6 +35,7 @@
 #include <iomanip>
 #include <thread>
 #include <mutex>
+#include <utility>
 
 #include "settings.h"
 #include "installer.h"
@@ -73,6 +74,7 @@ constexpr UINT WM_APP_FOLDER_READY = WM_APP + 102;
 constexpr UINT WM_APP_FULLRES_READY = WM_APP + 103;
 constexpr UINT WM_APP_VIDEO_NAV = WM_APP + 104;     // wParam: +1 / -1 (posted by the video controls)
 constexpr UINT WM_APP_VIDEO_RECYCLE = WM_APP + 107;
+constexpr UINT WM_APP_VIDEO_COPY = WM_APP + 108;
 constexpr UINT WM_APP_SETUP_DONE = WM_APP + 105;    // wParam: 1 = installed, 0 = failed (see StartSetup)
 constexpr UINT WM_APP_SETUP_LAUNCHED = WM_APP + 106; // wParam: 1 = the installed copy is already opening
 
@@ -918,7 +920,6 @@ private:
     // Fast non-blocking open: loads target image immediately, scans sibling folder files asynchronously!
     void OpenPathFast(const std::wstring& path, bool deferGpuUpload = false) {
         navDir_ = 0; // no prefetching until the user actually browses
-        stripContext_ = StripContext::Opened; // a video opened directly starts without the strip
         std::error_code ec;
         std::wstring cleanPath = path;
         if (cleanPath.size() >= 2 && cleanPath.front() == L'"' && cleanPath.back() == L'"') {
@@ -1056,7 +1057,6 @@ private:
             AnimateStrip(settings_.showThumbnails && folderFiles_.size()>1);
             if (settings_.showHud) hudAlpha_=winBtnsAlpha_=1.f;
         }
-        stripContext_ = StripContext::Photo;
         SyncThumbWorker();
 
         if (ok) {
@@ -1150,7 +1150,7 @@ private:
             PaintThumbnails(canvas,ink,size,size.height,parentY);
             hoverKey_=ComputeHoverKey();
         };
-        h.thumbnailsOn = [this]() { return videoStrip_; };
+        h.thumbnailsOn = [this]() { return StripOn(); };
         h.toggleThumbnails = [this]() { ToggleThumbnails(); };
         h.recycle = [this]() {
             pendingRecycle_ = video_->Path();
@@ -1158,6 +1158,16 @@ private:
         };
         h.thumbnailPressed = [this]() { return buttonPress_.Active(); };
         h.copyVideo = [this]() { CopyVideoToClipboard(); };
+        h.mirrorSave = &settings_.mirrorSave;
+        h.setMirrorSave = [this](VideoMirrorSave mode) {
+            settings_.mirrorSave=mode;
+            if (!settings_.Save(AppSettings::Changed::MirrorSave))
+                ShowToast(L"No se pudo guardar la preferencia del espejo");
+        };
+        h.switchCopy = [this](const pachiri_video::VideoMode::CopySwitch& change) {
+            pendingCopy_=change;
+            PostMessageW(hwnd_,WM_APP_VIDEO_COPY,0,0);
+        };
         h.copySaved = [this](const std::wstring& destination) {
             if (!VideoActive() || _wcsicmp(std::filesystem::path(destination).parent_path().c_str(),
                                            std::filesystem::path(video_->Path()).parent_path().c_str())) return;
@@ -1220,6 +1230,7 @@ private:
     }
 
     void LoadVideoCurrent(const std::wstring& filePath, double startAt = 0.0) {
+        const bool fromPhoto = !VideoActive() && !image_.frames.empty();
         StopFrameClock();
         image_ = LoadedImage{};
         image_.path = filePath;
@@ -1228,14 +1239,8 @@ private:
         infoPanelRect_ = {};
         infoScrollY_ = 0;
         if (!video_) video_ = std::make_unique<pachiri_video::VideoMode>(MakeVideoHost());
-        // Strip under the video: hidden if the video was opened directly, as in the photos if you come from a
-        // photo, unchanged from one video to the next
-        if (stripContext_ == StripContext::Photo) {
-            videoStrip_ = settings_.showThumbnails;
-            video_->ContinueStrip(GetViewportBottomMargin() / STRIP_HEIGHT);
-        }
-        else if (stripContext_ == StripContext::Opened) videoStrip_ = false;
-        stripContext_ = StripContext::Video;
+        // Carry over only the animation position. Both renderers read the same preference.
+        if (fromPhoto) video_->ContinueStrip(GetViewportBottomMargin() / STRIP_HEIGHT);
         std::wstring err;
         if (!video_->Open(hwnd_, filePath, dpi_, settings_.videoVolume, settings_.videoMuted, err, startAt)) {
             video_->Close();
@@ -1760,31 +1765,28 @@ private:
         thumbLru_.remove(idx);
     }
 
-    void ToggleThumbnails() {
-        if (VideoActive()) {
-            // With a video open, B only shows/hides the strip for videos: the photo preference stays as it was
-            videoStrip_ = !videoStrip_;
-            SyncThumbWorker();
-            if (videoStrip_) { CenterThumbStripOnCurrent(); RequestVisibleThumbnails(); }
-            video_->StripChanged();
-            ShowToast(videoStrip_ ? L"Miniaturas visibles" : L"Miniaturas ocultas");
-            InvalidateRect(hwnd_, nullptr, FALSE);
-            return;
-        }
-        if (!photoStrip_.Moving()) photoStrip_.Reset(settings_.showThumbnails ? 1.f : 0.f);
-        settings_.showThumbnails = !settings_.showThumbnails;
-        settings_.Save();
-        thumbWorker_.SetEnabled(settings_.showThumbnails);
-        if (settings_.showThumbnails) {
+    void SetThumbnails(bool visible, bool persist) {
+        if (visible == StripOn()) return;
+        if (!VideoActive() && !photoStrip_.Moving()) photoStrip_.Reset(StripOn() ? 1.f : 0.f);
+        settings_.showThumbnails = visible;
+        const bool saved = !persist || settings_.Save(AppSettings::Changed::Thumbnails);
+        SyncThumbWorker();
+        if (visible) {
             CenterThumbStripOnCurrent();
             RequestVisibleThumbnails();
         }
         // Start after settings I/O, so a slow write cannot skip the opening frames.
-        AnimateStrip(settings_.showThumbnails);
-        if (fitMode_) ResetViewFit();
-        ShowToast(settings_.showThumbnails ? L"Miniaturas activadas" : L"Miniaturas ocultas");
+        if (VideoActive()) video_->StripChanged();
+        else {
+            AnimateStrip(visible && folderFiles_.size() > 1);
+            if (fitMode_) ResetViewFit();
+        }
+        if (!saved) ShowToast(L"No se pudo guardar la preferencia de miniaturas");
+        else if (persist) ShowToast(visible ? L"Miniaturas visibles" : L"Miniaturas ocultas");
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
+
+    void ToggleThumbnails() { SetThumbnails(!StripOn(),true); }
 
     void ToggleCheckerboard() {
         settings_.showCheckerboard = !settings_.showCheckerboard;
@@ -2533,11 +2535,10 @@ private:
         hoverKey_ = ComputeHoverKey();
     }
 
-    bool VideoStripVisible() const { return videoStrip_ && folderFiles_.size() > 1; }
+    bool VideoStripVisible() const { return StripOn() && folderFiles_.size() > 1; }
 
-    // Thumbnail strip on/off for what is shown now: photos follow the saved preference; videos have their own
-    // switch (hidden when a video is opened directly, same as the photos when you arrive from a photo)
-    bool StripOn() const { return VideoActive() ? videoStrip_ : settings_.showThumbnails; }
+    // Auto-hiding the video controls changes only the animated height.
+    bool StripOn() const { return settings_.showThumbnails; }
 
     void SyncThumbWorker() { thumbWorker_.SetEnabled(StripOn()); }
 
@@ -3362,6 +3363,14 @@ private:
             break;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) CancelButtonPress();
+            else if (!folderFiles_.empty()) {
+                AppSettings latest;
+                latest.showThumbnails = StripOn();
+                latest.mirrorSave = settings_.mirrorSave;
+                latest.Load();
+                settings_.mirrorSave = latest.mirrorSave;
+                SetThumbnails(latest.showThumbnails,false);
+            }
             break;
 
         case WM_DISPLAYCHANGE:
@@ -3460,6 +3469,19 @@ private:
         case WM_APP_VIDEO_NAV:
             Navigate(wp ? 1 : -1);
             return 0;
+
+        case WM_APP_VIDEO_COPY: {
+            const auto change=std::exchange(pendingCopy_,{});
+            if (!VideoActive() || change.from!=video_->Path() || change.to.empty()) return 0;
+            if (!change.target.Matches(change.to)) {
+                ShowToast(L"El vídeo ha cambiado o ya no está en la carpeta");
+                return 0;
+            }
+            ++folderScanGen_; // an older scan must not reselect the source
+            RefreshFolderKeepingCurrent(change.to,true);
+            if (VideoActive() && video_->Path()==change.to) video_->FinishSwitch(change);
+            return 0;
+        }
 
         case WM_APP_VIDEO_RECYCLE: {
             std::wstring path;
@@ -3787,7 +3809,7 @@ private:
             if (wp == VK_ESCAPE && (CancelButtonPress() || (lp & (1L << 30)))) return 0;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            if ((lp & (1L<<30)) && (wp=='L' || wp=='R' || wp=='H' || (ctrl && wp=='Z'))) return 0;
+            if ((lp & (1L<<30)) && (wp=='L' || wp=='R' || wp=='H' || wp=='B' || (ctrl && wp=='Z'))) return 0;
             if (ctrl && wp=='Z' && !VideoActive() && !cropMode_) { UndoPhoto(); return 0; }
 
             if (VideoActive()) {
@@ -3921,13 +3943,11 @@ private:
     ImagePrefetcher prefetcher_;
     FullResLoader fullRes_;
     std::unique_ptr<pachiri_video::VideoMode> video_; // created the first time a video is opened
-    enum class StripContext { Opened, Photo, Video };
     std::wstring pendingRecycle_;
+    pachiri_video::VideoMode::CopySwitch pendingCopy_;
     ViewerBar::StripMotion photoStrip_;
     HANDLE frameClock_=nullptr;
     bool thumbsPending_=false;
-    StripContext stripContext_ = StripContext::Opened; // what was on screen before the current file
-    bool videoStrip_ = false;                          // thumbnail strip under videos
     bool fullResRequested_ = false;
     UINT previewMaxW_ = 3840;
     UINT previewMaxH_ = 2160;

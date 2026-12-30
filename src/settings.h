@@ -9,8 +9,12 @@
 
 #include "app_id.h"
 #include "appearance.h"
+#include "edit_file.h"
+
+enum class VideoMirrorSave { Lossless, H264, Orientation };
 
 struct AppSettings {
+    enum class Changed { General, Thumbnails, MirrorSave };
     bool showHud = true;
     bool showThumbnails = true;
     bool showCheckerboard = false;
@@ -23,6 +27,7 @@ struct AppSettings {
     bool maximized = false;
     int videoVolume = 100;   // 0..100
     bool videoMuted = false;
+    VideoMirrorSave mirrorSave = VideoMirrorSave::Lossless;
 
     // Per-edition folder for settings.ini and the optional installation (see installer.h).
     static std::wstring DataDir() {
@@ -45,11 +50,14 @@ struct AppSettings {
         HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE) return;
+        ReadSettings(h);
+        CloseHandle(h);
+    }
 
+    void ReadSettings(HANDLE h) {
         char raw[2048]{};
         DWORD rd = 0;
         BOOL ok = ReadFile(h, raw, sizeof(raw) - 2, &rd, nullptr);
-        CloseHandle(h);
         if (!ok || rd == 0) return;
 
         // Support both UTF-8/ASCII and UTF-16LE INI files seamlessly
@@ -95,6 +103,7 @@ struct AppSettings {
             else if (k == "Maximized")        tmpMax = (iv != 0);
             else if (k == "VideoVolume")      videoVolume = (iv < 0) ? 0 : (iv > 100 ? 100 : iv);
             else if (k == "VideoMuted")       videoMuted = (iv != 0);
+            else if (k == "MirrorSave" && iv >= 0 && iv <= 2) mirrorSave = VideoMirrorSave(iv);
         }
 
         if (hasPos) {
@@ -106,17 +115,28 @@ struct AppSettings {
         }
     }
 
-    // Fast single-syscall write (replaces 10 separate WritePrivateProfileStringW disk flushes)
-    void Save() const {
+    // Closing a window or saving volume must not undo another window's last
+    // choices. Keep the read and update under the same writer handle.
+    bool Save(Changed changed=Changed::General) const {
         std::wstring path = GetIniPath(true);
+        Edit::Handle file(CreateFileW(path.c_str(),GENERIC_READ | GENERIC_WRITE,FILE_SHARE_READ,
+                                     nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr));
+        if (!file) return false;
+        AppSettings latest;
+        latest.showThumbnails=showThumbnails;
+        latest.mirrorSave=mirrorSave;
+        latest.ReadSettings(file.h);
+        if (!SetFilePointerEx(file.h,{},nullptr,FILE_BEGIN)) return false;
+        if (changed==Changed::Thumbnails) latest.showThumbnails=showThumbnails;
+        if (changed==Changed::MirrorSave) latest.mirrorSave=mirrorSave;
         char buf[640]{};
         int n = std::snprintf(buf, sizeof(buf),
             "[UI]\r\nShowHud=%d\r\nShowThumbnails=%d\r\nShowCheckerboard=%d\r\nShowInfo=%d\r\n"
             "AccentRGB=%06X\r\n"
-            "[Video]\r\nVideoVolume=%d\r\nVideoMuted=%d\r\n",
-            showHud ? 1 : 0, showThumbnails ? 1 : 0, showCheckerboard ? 1 : 0, showInfo ? 1 : 0,
-            accentRgb, videoVolume, videoMuted ? 1 : 0);
-        if (n <= 0 || n >= (int)sizeof(buf)) return;
+            "[Video]\r\nVideoVolume=%d\r\nVideoMuted=%d\r\nMirrorSave=%d\r\n",
+            showHud ? 1 : 0, latest.showThumbnails ? 1 : 0, showCheckerboard ? 1 : 0, showInfo ? 1 : 0,
+            accentRgb, videoVolume, videoMuted ? 1 : 0, int(latest.mirrorSave));
+        if (n <= 0 || n >= (int)sizeof(buf)) return false;
         if (windowX != CW_USEDEFAULT && windowY != CW_USEDEFAULT) {
             int m = std::snprintf(buf + n, sizeof(buf) - (size_t)n,
                 "[Window]\r\nHasPos=1\r\nX=%d\r\nY=%d\r\nW=%d\r\nH=%d\r\nMaximized=%d\r\n",
@@ -124,12 +144,7 @@ struct AppSettings {
             if (m > 0 && n + m < (int)sizeof(buf)) n += m;
         }
 
-        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
-                               nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            DWORD wr = 0;
-            WriteFile(h, buf, (DWORD)n, &wr, nullptr);
-            CloseHandle(h);
-        }
+        DWORD wr = 0;
+        return WriteFile(file.h,buf,(DWORD)n,&wr,nullptr) && wr==(DWORD)n && SetEndOfFile(file.h);
     }
 };

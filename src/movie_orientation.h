@@ -141,15 +141,17 @@ struct Movie {
         return result;
     }
 
-    enum class Result { Saved, Failed, CheckFile };
+    enum class Result { Saved, Failed, Busy, Changed, CheckFile };
     Result Save(const std::wstring& path,UINT target,const Matrix& next) {
-        if (!Valid() || !Writable(path) || !stamp.Matches(path)) return Result::Failed;
+        if (!Valid() || !Writable(path)) return Result::Failed;
+        if (!stamp.Matches(path)) return Result::Changed;
         // Deny other writers and renames for the duration of this small edit.
         Handle f(CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,nullptr,
                              OPEN_EXISTING,FILE_FLAG_WRITE_THROUGH,nullptr));
-        if (!f || Stamp::Read(f.h)!=stamp) return Result::Failed;
+        if (!f) return GetLastError()==ERROR_SHARING_VIOLATION ? Result::Busy : Result::Failed;
+        if (Stamp::Read(f.h)!=stamp) return Result::Changed;
         Matrix check{};
-        if (!Read(f.h,offset,check.data(),36) || check!=raw) return Result::Failed;
+        if (!Read(f.h,offset,check.data(),36) || check!=raw) return Result::Changed;
         auto put=[&](const Matrix& m) {
             LARGE_INTEGER where{}; where.QuadPart=offset;
             DWORD wrote=0;

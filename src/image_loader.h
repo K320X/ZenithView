@@ -216,9 +216,11 @@ inline WICBitmapTransformOptions OrientationToTransform(UINT o) {
         case 2: return WICBitmapTransformFlipHorizontal;
         case 3: return WICBitmapTransformRotate180;
         case 4: return WICBitmapTransformFlipVertical;
-        case 5: return (WICBitmapTransformOptions)(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
+        // WIC flips the source first. A horizontal reflection of the displayed
+        // portrait therefore needs the opposite quarter turn (EXIF 5 and 7).
+        case 5: return (WICBitmapTransformOptions)(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
         case 6: return WICBitmapTransformRotate90;
-        case 7: return (WICBitmapTransformOptions)(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
+        case 7: return (WICBitmapTransformOptions)(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
         case 8: return WICBitmapTransformRotate270;
         default: return WICBitmapTransformRotate0;
     }

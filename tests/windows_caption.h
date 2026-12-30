@@ -175,6 +175,7 @@ struct CaptionTests {
         Overlay(app,player);
         PhotoMenu(app,photoPath);
         Playback(app,player,clip,mobile);
+        SharedStrip(app,player,photoPath,clip);
         app.video_.reset();
         DestroyWindow(root);
     }
@@ -440,7 +441,7 @@ struct CaptionTests {
         p.DestroyWindows();
         check(p.CreateDeviceIndependent(),"create Direct2D resources");
         check(p.CreateWindows(),"create native overlays");
-        app.videoStrip_=true;
+        app.settings_.showThumbnails=true;
         p.loaded_=p.paused_=true;
         p.duration_=13; p.timePos_=4;
         p.hudMotion_.Reset(1); p.hudAlpha_=1;
@@ -592,7 +593,7 @@ struct CaptionTests {
         p.OnAnimTimer(start+240);
         p.Sample(4,1000);
         check(p.DisplayTime(1017)>4 && p.DisplayTime(1017)<p.DisplayTime(1033) && p.DisplayTime(1600)<4.23, "smooth and bounded clock");
-        app.videoStrip_=false;
+        app.settings_.showThumbnails=false;
         hidden();
         p.paused_=true;
         check(p.HudWanted(), "pause keeps controls");
@@ -636,6 +637,36 @@ struct CaptionTests {
         MediaMenu::testSelection=nullptr;
     }
 
+    static void SharedStrip(PachiriApp& app, Player& p,const fs::path& photo,const fs::path& clip) {
+        check(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,app.d2dFactory_.GetAddressOf())),
+              "photo resources after leaving video");
+        app.CreateIconGeometries();
+        app.folderFiles_={photo.wstring(),clip.wstring()};
+        app.currentIndex_=1;
+        app.settings_.showThumbnails=true;
+        check(app.settings_.Save(AppSettings::Changed::Thumbnails),"seed visible thumbnails");
+        AppSettings stale=app.settings_;
+        app.LoadCurrentIndex();
+        check(app.VideoActive() && p.host_.thumbnailsOn() && p.host_.bottomInset()>0,"direct video respects visible preference");
+        SendMessageW(app.hwnd_,WM_KEYDOWN,'B',0);
+        SendMessageW(app.hwnd_,WM_KEYDOWN,'B',1L<<30);
+        check(!app.StripOn() && !p.host_.thumbnailsOn() && !p.host_.bottomInset(),"B in video hides once");
+        check(stale.Save(),"save unrelated settings in older window");
+        AppSettings fresh;
+        fresh.Load();
+        check(!fresh.showThumbnails,"stale window cannot undo video preference");
+        app.Navigate(-1);
+        check(!app.VideoActive() && !app.StripOn() && !app.image_.frames.empty(),"photo follows video");
+        SendMessageW(app.hwnd_,WM_KEYDOWN,'B',0);
+        fresh.Load();
+        check(fresh.showThumbnails && p.host_.thumbnailsOn() && p.host_.bottomInset()>0,"video follows photo after B and restart");
+        fresh.showThumbnails=false;
+        check(fresh.Save(AppSettings::Changed::Thumbnails),"toggle from another window");
+        SendMessageW(app.hwnd_,WM_ACTIVATE,WA_ACTIVE,0);
+        check(!app.StripOn(),"reactivated window picks up last toggle");
+        std::cout << "OK: shared thumbnails across direct video, photo, restart and stale windows\n";
+    }
+
     static void PhotoMenu(PachiriApp& app, const fs::path& path) {
         app.EnsureWicFactory();
         const auto copy=path.parent_path()/L"edición automática.jpg";
@@ -652,6 +683,34 @@ struct CaptionTests {
         };
         open(copy);
         const auto jpegBefore=bytes(copy);
+        // Check the actual decoded pixels. A valid EXIF tag alone cannot catch
+        // a WIC transform that reflects a portrait along the wrong axis.
+        const auto rotated=path.parent_path()/L"oriented.jpg";
+        auto compare=[](const auto& a,const auto& b) {
+            check(a.width==b.width && a.height==b.height,"horizontal mirror dimensions");
+            for (size_t y=0;y<a.height;++y) for (size_t x=0;x<a.width;++x)
+                check(!memcmp(a.pixels.data()+4*(y*a.width+x),b.pixels.data()+4*(y*b.width+b.width-1-x),4),
+                      "horizontal reflection in displayed coordinates");
+        };
+        for (UINT o=1;o<=8;++o) {
+            auto sample=jpegBefore;
+            check(WriteJpegOrientation(sample,ParseJpeg(sample),o) && WriteFileBytes(rotated.wstring(),sample),
+                  "make JPEG orientation fixture");
+            open(rotated);
+            LoadedImage original;
+            check(LoadImageFile(app.wicFactory_.Get(),rotated.wstring(),original),"load original orientation");
+            const auto& before=original.frames.front();
+            ThumbnailBitmapData small,mirrored;
+            check(DecodeThumbnail(app.wicFactory_.Get(),rotated.wstring(),120,120,small),"original thumbnail");
+            app.PhotoCommand(MediaMenu::Mirror);
+            compare(before,app.image_.frames.front());
+            open(rotated);
+            compare(before,app.image_.frames.front());
+            check(DecodeThumbnail(app.wicFactory_.Get(),rotated.wstring(),120,120,mirrored),"edited thumbnail");
+            compare(small,mirrored);
+        }
+        std::cout << "OK: all 8 JPEG orientations mirrored pixel by pixel, reload and thumbnails\n";
+        open(copy);
         for (bool big : {true,false}) {
             auto sample=jpegBefore;
             std::vector<uint8_t> header={0xff,0xe1,0,22,'E','x','i','f',0,0,'M','M',0,42,0,0,0,8,0,0,0,0,0,0};
@@ -927,6 +986,9 @@ struct CaptionTests {
         up(Player::ItemPlay);
         check(!paused(), "play on up");
         std::cout << "OK: playback, mute, seek, volume and dragging using the test MP4\n";
+        check(p.MirrorMode()==VideoMirrorSave::Lossless,"default to a lossless sibling for H");
+        p.MediaCommand(MediaMenu::MirrorOrientation);
+        check(p.MirrorMode()==VideoMirrorSave::Orientation,"select metadata-only mirror explicitly");
         for (const auto& source : {clip,mobile}) {
             const auto file=clip.parent_path()/(source==clip ? L"mirror.mp4" : L"mobile.mov");
             fs::copy_file(source,file);
@@ -971,10 +1033,55 @@ struct CaptionTests {
             p.HandleKey('R',false,false);
             check(Edit::Movie::Open(p.path_).orientation==ComposeOrientation(before.orientation,1,false),
                   "rotation saved on disk, respecting camera orientation");
+            AutomaticMirror(app,p,file,source==clip);
             p.ResetFileState();
             p.loaded_=false;
+            p.MediaCommand(MediaMenu::MirrorOrientation);
         }
         std::cout << "OK: persistent movie matrix, no changes to audio or video samples, exact undo\n";
         std::cout << "OK: mirror, reopen, unmirror, H.264 and lossless HEVC copies, cancellation and collisions\n";
+    }
+
+    static void AutomaticMirror(PachiriApp& app, Player& p,const fs::path& file,bool exact) {
+        p.MediaCommand(exact ? MediaMenu::MirrorLossless : MediaMenu::MirrorH264);
+        AppSettings fresh;
+        fresh.Load();
+        check(fresh.mirrorSave==p.MirrorMode() && p.MirrorMode()==(exact ? VideoMirrorSave::Lossless : VideoMirrorSave::H264),
+              "mirror mode survives restart");
+        const auto src=file.wstring();
+        const auto initial=Edit::Stamp::Read(src);
+        const auto dest=Edit::MirrorDestination(src);
+        check(!dest.empty() && fs::path(dest).extension()==file.extension(),"new sibling keeps extension");
+        Edit::Handle reader(CreateFileW(src.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+        check(!!reader,"simulate a file browser holding the source open");
+        auto locked=Edit::Movie::Open(src);
+        check(locked.Save(src,2,locked.Encode(2))==Edit::Movie::Result::Busy,"recognize a competing reader");
+        auto dispatch=[&]() {
+            MSG msg{};
+            check(PeekMessageW(&msg,app.hwnd_,WM_APP_VIDEO_COPY,WM_APP_VIDEO_COPY,PM_REMOVE),"requested a file switch");
+            DispatchMessageW(&msg);
+            const auto deadline=GetTickCount64()+4000;
+            while (!p.loaded_ && GetTickCount64()<deadline) { p.ProcessEvents(); Sleep(10); }
+            check(p.loaded_ && p.errorText_.empty(),"load after mirror or undo");
+        };
+        Edit::MovieCopy::testProgress=[](Edit::MovieCopy&) {};
+        p.HandleKey('H',false,false);
+        check(!fs::exists(dest) && p.path_==src && !p.mirrored_ && initial.Matches(src),"cancel H restores original view");
+        Edit::MovieCopy::testProgress=[&](Edit::MovieCopy& job) {
+            const auto until=GetTickCount64()+30000;
+            while (GetTickCount64()<until && job.Poll()) Sleep(20);
+            check(job.saved && job.Verifying()==exact,"H finishes requested encoding and verification");
+        };
+        p.HandleKey('H',false,false);
+        Edit::MovieCopy::testProgress={};
+        dispatch();
+        check(p.path_==dest && app.folderFiles_[app.currentIndex_]==dest && p.movie_.Valid() && p.movie_.orientation==1 &&
+              initial.Matches(src) && !p.mirrored_,"H opens baked video with a read-locked original");
+        check(Edit::MirrorDestination(src)!=dest && Edit::MirrorDestination(dest)!=dest,"repeat never overwrites");
+        const auto saved=Edit::Stamp::Read(dest);
+        p.HandleKey('Z',true,false);
+        dispatch();
+        check(p.path_==src && initial.Matches(src) && saved.Matches(dest),"Ctrl+Z opens original and keeps both files");
+        std::cout << "OK: automatic mirror, cancel, read lock, select copy and Ctrl+Z, lossless=" << exact << "\n";
     }
 };
