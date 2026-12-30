@@ -2,6 +2,6 @@
 
 // The only place where the version of the Windows app is written (used by the code and by res\pachiri.rc)
 #ifndef PACHIRI_VERSION
-#define PACHIRI_VERSION      "0.4.0"
-#define PACHIRI_VERSION_NUM  0,4,0,0
+#define PACHIRI_VERSION      "0.5.0"
+#define PACHIRI_VERSION_NUM  0,5,0,0
 #endif

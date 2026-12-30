@@ -3,11 +3,19 @@
 #include "ui_draw.h"
 #include "appearance.h"
 #include <algorithm>
+#include <chrono>
 #include <dwrite.h>
 #include <string>
 #include <wrl/client.h>
 
 namespace ViewerBar {
+inline constexpr wchar_t PreviousTip[]=L"Archivo anterior (Re Pág)";
+inline constexpr wchar_t NextTip[]=L"Archivo siguiente (Av Pág)";
+inline ULONGLONG Milliseconds() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
 // A direction change starts at the current position. Ease-out reaches the
 // destination with zero velocity and cannot overshoot it, even on a late tick.
 struct Motion {
@@ -87,21 +95,20 @@ inline void More(ID2D1RenderTarget* t, ID2D1SolidColorBrush* b, IDWriteTextForma
 // the same slots when switching formats. Only the middle row is format-specific.
 struct Layout {
     D2D1_RECT_F box{};
-    float scale, middleScale, extra;
+    float scale, middleScale;
     bool stacked;
 
-    Layout(float width, float bottom, bool save = false) {
-        extra = save ? 70.f : 0.f;
-        const float ideal = 596.f + extra;
+    Layout(float width, float bottom) {
+        const float ideal = 596.f;
         const float w = std::clamp(width - 20.f, 1.f, ideal);
         stacked = w < ideal * .84f;
         scale = w / ideal;
-        middleScale = stacked ? (std::min)(1.f, (std::max)(w - 16.f,1.f) / (349.f + extra)) : scale;
+        middleScale = stacked ? (std::min)(1.f, (std::max)(w - 16.f,1.f) / 349.f) : scale;
         const float y = bottom - 12.f;
         box = D2D1::RectF((width - w)/2, y - (stacked ? 72.f : 38.f), (width + w)/2, y);
     }
     float MiddleX(float x) const {
-        return stacked ? (box.left + box.right)/2 + (x - (273.5f + extra/2))*middleScale
+        return stacked ? (box.left + box.right)/2 + (x - 273.5f)*middleScale
                        : box.left + x * scale;
     }
     D2D1_RECT_F Middle(float x, float width = 34.f) const {
@@ -140,7 +147,7 @@ inline void Dividers(ID2D1RenderTarget* t, ID2D1SolidColorBrush* b, const Layout
     divider((l.Common(520).right+l.Common(569).left)/2,l.box.top+19);
     if (photo) {
         divider(l.MiddleX(220),l.box.bottom-19);
-        divider(l.MiddleX(372+l.extra),l.box.bottom-19);
+        divider(l.MiddleX(372),l.box.bottom-19);
     } else divider(l.MiddleX(332),l.box.bottom-19);
 }
 

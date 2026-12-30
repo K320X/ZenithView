@@ -38,6 +38,14 @@ try {
     $source = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12')
     & $ffmpeg @source -frames:v 1 -q:v 3 $jpg
     if ($LASTEXITCODE) { throw 'Failed to generate JPEG' }
+    foreach($ext in 'png','bmp','tiff') {
+        & $ffmpeg @source -frames:v 1 -pix_fmt rgb24 (Join-Path $scratch "pixel test.$ext")
+        if ($LASTEXITCODE) {throw "Failed to generate $ext"}
+    }
+    & $ffmpeg @source -vf 'format=rgba,colorchannelmixer=aa=0.25' -frames:v 1 (Join-Path $scratch 'pixel test alpha.png')
+    if ($LASTEXITCODE) {throw 'Failed to generate transparent PNG'}
+    & $ffmpeg @source -pix_fmt rgb48be -frames:v 1 (Join-Path $scratch 'pixel test 16.png')
+    if ($LASTEXITCODE) {throw 'Failed to generate 16-bit PNG'}
     & $ffmpeg @source -c:v libx264 -pix_fmt yuv420p -t 1 $mp4
     if ($LASTEXITCODE) { throw 'Failed to generate MP4' }
     & $ffmpeg -nostdin -v error -display_rotation 90 -i $mp4 -c copy -movflags use_metadata_tags -metadata 'com.apple.quicktime.model=Zenith Test Camera' $mobile

@@ -8,6 +8,7 @@
 //   host    - receives the video (mpv creates its own child window inside it, on mpv's thread)
 //   input   - invisible layered window (alpha 1/255) that catches mouse input over the video, so mpv's
 //             window never takes the keyboard focus from Pachiri
+//   strip   - a single, full-height thumbnail surface clipped by the parent
 //   bottom  - floating controls with a separate transparent progress layer
 //   top     - layered window with the title, window buttons and messages
 //   info    - optional side panel, shared with the photo viewer
@@ -39,6 +40,7 @@
 #include "viewer_bar.h"
 #include "media_menu.h"
 #include "image_props.h"
+#include "movie_orientation.h"
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
 
@@ -292,11 +294,15 @@ public:
         std::function<void(double, bool)> volumeChanged;
         std::function<void()> revealInExplorer;
         std::function<int()> bottomInset;               // requested strip height, in physical pixels
+        std::function<void(ID2D1RenderTarget*, ID2D1SolidColorBrush*, float)> paintStrip;
+        std::function<void(const ViewerBar::Motion&)> scheduleStrip;
+        std::function<bool()> stripScheduled;
         std::function<bool()> thumbnailsOn;
         std::function<void()> toggleThumbnails;
         std::function<void()> recycle;
         std::function<bool()> thumbnailPressed;
         std::function<void()> copyVideo;
+        std::function<void()> orientationSaved;
         std::function<void()> toggleInfo;
         std::function<bool()> showInfo;
         std::function<void(ID2D1RenderTarget*, ID2D1SolidColorBrush*, bool)> paintInfo;
@@ -310,6 +316,11 @@ public:
 
     bool IsActive() const { return mpv_ != nullptr; }
     int StripPixels() const { return stripPx_; }
+    void AdvanceStripFrame() { OnAnimTimer(); }
+    void RefreshStrip() {
+        stripDirty_=true;
+        if (stripPx_ && !stripMotion_.Moving()) PaintStrip();
+    }
     void StripChanged() {
         Activity();
         UpdateStrip(true);
@@ -350,6 +361,7 @@ public:
         }
         ResetFileState();
         path_ = path;
+        movie_=Edit::Movie::Open(path);
         pendingSeek_ = startAt > 0.5 ? startAt : 0.0;
         ResetZoom(); // zoom and pan are mpv options: they would carry over to the next file
         std::string u = ToUtf8(path);
@@ -480,9 +492,9 @@ public:
         }
         add(video, L"Códec", Property("video-format"));
         add(video, L"Espacio de color", Property("video-params/primaries"));
-        const auto sourceRotation = Integer("video-dec-params/rotate");
+        const auto sourceRotation = movie_.Valid() ? movie_.Angle() : Integer("video-dec-params/rotate");
         if (sourceRotation) add(video, L"Giro de origen", std::to_wstring(sourceRotation)+L"°");
-        if (rotation_) add(video, L"Giro del visor", std::to_wstring(rotation_)+L"°");
+        if (rotation_ && !movie_.Valid()) add(video, L"Giro del visor", std::to_wstring(rotation_)+L"°");
         if (mirrored_) add(video, L"Espejo", L"Horizontal");
         add(audio, L"Códec", Property("audio-codec-name"));
         add(audio, L"Canales", Property("audio-params/hr-channels"));
@@ -516,6 +528,7 @@ public:
     // Keyboard shortcuts while a video is open. Returns false for keys Pachiri itself should handle.
     bool HandleKey(WPARAM vk, bool ctrl, bool shift) {
         if (!mpv_) return false;
+        if (ctrl && vk=='Z') { UndoVideo(); return true; }
         if (speedMenu_ && vk == VK_ESCAPE) { CloseSpeedMenu(); return true; }
         if (const UINT cmd = MediaMenu::Shortcut(vk, ctrl)) {
             MediaCommand(cmd);
@@ -730,6 +743,7 @@ private:
             }
             case MPV_EVENT_FILE_LOADED:
                 loaded_ = true;
+                RestoreMovieMirror();
                 refreshInfo = true;
                 Activity();
                 errorText_.clear();
@@ -1042,10 +1056,11 @@ private:
         return result;
     }
 
-    bool SetMirrorFilter(int angle, bool enable) {
+    bool SetMirrorFilter(int angle, bool enable, int initialSource=-1) {
         // mpv filters see source pixels before the display rotation. A
         // vertical flip there becomes a horizontal mirror on a portrait clip.
-        const bool sideways = (Integer("video-dec-params/rotate")+angle)%180 != 0;
+        const int source=initialSource>=0 ? initialSource : (int)Integer("video-dec-params/rotate");
+        const bool sideways = (source+angle)%180 != 0;
         const char* filter = sideways ? "@zenith-mirror:vflip" : "@zenith-mirror:hflip";
         auto set = [&](const char* key, const char* value) {
             return Api().set_property_string(mpv_,key,value)>=0;
@@ -1059,6 +1074,64 @@ private:
         }
         if (!enable) set("hwdec","auto-safe");
         return true;
+    }
+
+    bool SetDisplay(int angle,bool mirror,int initialSource=-1) {
+        auto rotate=[&](int n) {
+            return Api().set_property_string(mpv_,"video-rotate",std::to_string(n).c_str())>=0;
+        };
+        if (angle!=rotation_ && !rotate(angle)) return false;
+        if ((mirror || mirrored_) && !SetMirrorFilter(angle,mirror,initialSource)) {
+            rotate(rotation_);
+            return false;
+        }
+        rotation_=angle;
+        mirrored_=mirror;
+        ResetZoom();
+        return true;
+    }
+
+    void RestoreMovieMirror() {
+        // mpv exposes the rotation component but drops the reflection. Cancel
+        // its inferred angle and apply the actual display-space reflection.
+        if (!movie_.Valid() || !movie_.Reflected()) return;
+        // FILE_LOADED can precede the first decoded frame. Derive the
+        // decoder's rotation from its first basis vector, even then.
+        const int source=(180-movie_.Angle()+360)%360;
+        const int angle=(movie_.Angle()-source+360)%360;
+        if (!SetDisplay(angle,true,source)) ShowToast(L"No se pudo mostrar el espejo del archivo");
+    }
+
+    void ApplyMovieEdit(UINT cmd,bool undo=false) {
+        const bool flip=cmd==MediaMenu::Mirror;
+        const int turns=flip ? 0 : cmd==MediaMenu::Right ? 1 : -1;
+        const int oldAngle=rotation_;
+        const bool oldMirror=mirrored_;
+        const int angle=(rotation_+90*(mirrored_ ? -turns : turns)+360)%360;
+        if (!SetDisplay(angle,mirrored_!=flip)) { ShowToast(L"No se pudo aplicar el cambio"); return; }
+        if (!movie_.Valid()) {
+            ShowToast(L"Solo vista · No hay orientación compatible en este archivo");
+        } else {
+            const UINT target=ComposeOrientation(movie_.orientation,turns,flip);
+            const auto prior=movie_.raw;
+            const auto result=movie_.Save(path_,target,undo ? undoMatrix_ : movie_.Encode(target));
+            if (result!=Edit::Movie::Result::Saved) {
+                SetDisplay(oldAngle,oldMirror);
+                ShowToast(result==Edit::Movie::Result::CheckFile ?
+                    L"Error de escritura · Comprueba el archivo" : L"No se guardó · Archivo cambiado o sin permisos");
+                return;
+            }
+            undoMatrix_=prior;
+            undoCmd_=undo ? 0 : flip ? MediaMenu::Mirror : turns>0 ? MediaMenu::Left : MediaMenu::Right;
+            if (host_.orientationSaved) host_.orientationSaved();
+            ShowToast(undo ? L"Cambio deshecho" : L"Guardado sin recomprimir · Ctrl+Z para deshacer");
+        }
+        DrawInfo(true);
+    }
+
+    void UndoVideo() {
+        if (loaded_ && mpv_ && undoCmd_) ApplyMovieEdit(undoCmd_,true);
+        else ShowToast(L"No hay cambios que deshacer");
     }
 
     const Appearance::Style& AccentStyle() const {
@@ -1077,30 +1150,12 @@ private:
         if (cmd==MediaMenu::Copy) { if (host_.copyVideo) host_.copyVideo(); return; }
         if (cmd==MediaMenu::Info) { if (host_.toggleInfo) host_.toggleInfo(); return; }
         if (!loaded_ || !mpv_) return;
-        if (cmd==MediaMenu::Mirror) {
-            if (!SetMirrorFilter(rotation_,!mirrored_)) { ShowToast(L"No se pudo voltear el vídeo"); return; }
-            mirrored_=!mirrored_;
-            ShowToast(mirrored_ ? L"Espejo horizontal" : L"Espejo desactivado");
-        } else if (cmd==MediaMenu::Left || cmd==MediaMenu::Right) {
-            const int delta = cmd==MediaMenu::Right ? 90 : -90;
-            // A reflected image reverses the direction of a source rotation.
-            const int next = (rotation_+(mirrored_ ? -delta : delta)+360)%360;
-            auto rotate = [&](int angle) {
-                return Api().set_property_string(mpv_,"video-rotate",std::to_string(angle).c_str())>=0;
-            };
-            if (!rotate(next) || (mirrored_ && !SetMirrorFilter(next,true))) {
-                rotate(rotation_);
-                ShowToast(L"No se pudo girar el vídeo");
-                return;
-            }
-            rotation_=next;
-            ResetZoom();
-            ShowToast(delta>0 ? L"Giro de 90° a la derecha" : L"Giro de 90° a la izquierda");
-        } else return;
-        DrawInfo(true);
+        if (cmd==MediaMenu::Mirror || cmd==MediaMenu::Left || cmd==MediaMenu::Right) ApplyMovieEdit(cmd);
     }
 
     void ResetFileState() {
+        movie_={};
+        undoCmd_=0;
         if (mpv_ && mirrored_) SetMirrorFilter(0,false);
         if (mpv_ && rotation_) Api().set_property_string(mpv_,"video-rotate","0");
         rotation_=0;
@@ -1178,6 +1233,8 @@ private:
                                    0, 0, rc.right, rc.bottom, parent_, nullptr, inst, nullptr);
         inputWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                     0, 0, rc.right, rc.bottom, parent_, nullptr, inst, this);
+        strip_.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
+                                     0, rc.bottom, rc.right, 1, parent_, nullptr, inst, this);
         bottomWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                      0, 0, rc.right, 10, parent_, nullptr, inst, this);
         topWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
@@ -1186,7 +1243,7 @@ private:
         // the controls, the thumbnails or the video frame.
         timelineWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
             L"STATIC", L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, rc.right, 10, parent_, nullptr, inst, nullptr);
-        if (!hostWnd_ || !inputWnd_ || !bottomWnd_ || !topWnd_ || !timelineWnd_) return false;
+        if (!hostWnd_ || !inputWnd_ || !strip_.hwnd || !bottomWnd_ || !topWnd_ || !timelineWnd_) return false;
         // Nearly invisible (1/255) but it catches every click over the video
         SetLayeredWindowAttributes(inputWnd_, 0, 1, LWA_ALPHA);
         top_.hwnd = topWnd_;
@@ -1194,6 +1251,7 @@ private:
         timeline_.hwnd = timelineWnd_;
         SetWindowPos(hostWnd_, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(inputWnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(strip_.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(bottomWnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(timelineWnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(topWnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1208,7 +1266,9 @@ private:
         bottom_.Release();
         timeline_.Release();
         info_.Release();
-        HWND wnds[] = { info_.hwnd, topWnd_, bottomWnd_, timelineWnd_, inputWnd_, hostWnd_ };
+        strip_.Release();
+        HWND wnds[] = { info_.hwnd, topWnd_, bottomWnd_, timelineWnd_, strip_.hwnd, inputWnd_, hostWnd_ };
+        strip_.hwnd=nullptr;
         info_.hwnd = nullptr;
         topWnd_ = bottomWnd_ = timelineWnd_ = inputWnd_ = hostWnd_ = nullptr;
         for (HWND w : wnds) if (w) DestroyWindow(w);
@@ -1311,8 +1371,8 @@ private:
     std::vector<HudItem> BottomItems() const {
         const auto bar = Bar();
         std::vector<HudItem> items{
-            {ItemPrev, bar.Common(27), L"Archivo anterior (Re Pág)"},
-            {ItemNext, bar.Common(63), L"Archivo siguiente (Av Pág)"},
+            {ItemPrev, bar.Common(27), ViewerBar::PreviousTip},
+            {ItemNext, bar.Common(63), ViewerBar::NextTip},
             {ItemPlay, bar.Middle(116), paused_ || eof_ ? L"Reproducir (Espacio)" : L"Pausa (Espacio)"},
             {ItemVolume, bar.Middle(154), muted_ ? L"Activar sonido (M)" : L"Silenciar (M)"},
             {ItemVolSlider, duration_ >= 3600 ? bar.Middle(195,44) : bar.Middle(210,74), L"Volumen (↑ ↓, rueda)"},
@@ -1670,14 +1730,14 @@ private:
     }
 
     void Activity() {
-        lastActivity_ = GetTickCount64();
+        lastActivity_ = ViewerBar::Milliseconds();
         StartAnim();
     }
 
     void ShowToast(const std::wstring& text) {
         toastText_ = text;
         toastAlpha_ = 1.0f;
-        toastTick_ = GetTickCount64();
+        toastTick_ = ViewerBar::Milliseconds();
         StartAnim();
         DrawTop();
     }
@@ -1693,7 +1753,7 @@ private:
         }
     }
 
-    bool HudWanted(ULONGLONG now = GetTickCount64()) const {
+    bool HudWanted(ULONGLONG now = ViewerBar::Milliseconds()) const {
         return !loaded_ || paused_ || eof_ || menuOpen_ || speedMenu_ || draggingSeek_ || draggingVolume_ ||
                !errorText_.empty() || videoPressed_ || buttonPress_.Active() ||
                (host_.thumbnailPressed && host_.thumbnailPressed()) || (now - lastActivity_ < kIdleMs);
@@ -1718,15 +1778,27 @@ private:
         Api().set_property(mpv_, "sub-margin-y", MPV_FORMAT_INT64, &margin);
     }
 
-    // Reveal the parent-drawn strip by clipping, not by resizing mpv. Both
-    // windows keep the full video dimensions, including during a reversal.
-    bool UpdateStrip(bool layout = false, ULONGLONG now = GetTickCount64()) {
+    // Keep an opaque, complete strip in one compositor surface. Moving its
+    // origin never exposes old rows from the parent behind the mpv window.
+    void PaintStrip() {
+        if (!strip_.hwnd || !factory_ || !stripFullPx_ || !host_.paintStrip) return;
+        RECT rc{};
+        GetClientRect(parent_,&rc);
+        if (!strip_.Begin(factory_.Get(),rc.right,stripFullPx_,dpi_,0)) return;
+        strip_.rt->Clear(Palette::CanvasBg());
+        host_.paintStrip(strip_.rt.Get(),strip_.brush.Get(),Dip((int)rc.bottom-stripPx_));
+        strip_.EndAndPresent();
+        stripDirty_=false;
+    }
+
+    bool UpdateStrip(bool layout = false, ULONGLONG now = ViewerBar::Milliseconds()) {
         if (!parent_ || !inputWnd_ || !hostWnd_) return false;
         const int requested = host_.bottomInset ? host_.bottomInset() : 0;
         if (requested) stripFullPx_ = requested;
         const float target = requested && HudWanted(now) ? 1.f : 0.f;
         stripMotion_.Aim(target,now);
         stripMotion_.Tick(now);
+        if (host_.scheduleStrip) host_.scheduleStrip(stripMotion_);
         if (layout && stripMotion_.Moving()) StartAnim();
         const int shown = (int)std::lround(stripMotion_.value*stripFullPx_);
         // The strip still slides for 180 ms. During the return fade, position
@@ -1734,32 +1806,35 @@ private:
         if (!hudMotion_.Moving() && !stripMotion_.Moving()) pinControls_ = false;
         const int inset = pinControls_ ? (CurrentFrame().outgoing ? controlsInset_ : requested) : shown;
         const bool reposition = inset != controlsInset_;
-        if (!layout && stripPx_ == shown && !reposition) return false;
+        if (!layout && stripPx_ == shown && !reposition && !stripDirty_) return false;
         const int old = stripPx_;
         stripPx_ = shown;
         controlsInset_ = inset;
         RECT rc{};
         GetClientRect(parent_, &rc);
-        const int h = VideoAreaHeight();
-        if ((layout || old != shown) && (shown || old)) {
-            for (HWND window : {hostWnd_, inputWnd_}) {
-                HRGN area = shown ? CreateRectRgn(0,0,rc.right,h) : nullptr;
-                if (!SetWindowRgn(window,area,TRUE) && area) DeleteObject(area);
-            }
-            RECT invalid{0,rc.bottom-(std::max)(shown,old),rc.right,rc.bottom};
-            InvalidateRect(parent_,&invalid,FALSE);
+        if (layout || !old) stripDirty_=true;
+        if (shown) {
+            if (stripDirty_) PaintStrip();
+        } else {
+            if (old) ShowWindow(strip_.hwnd,SW_HIDE);
+            stripDirty_=false;
         }
+        HDWP batch=BeginDeferWindowPos(2);
+        constexpr UINT flags=SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS;
+        if (shown && (old!=shown || layout))
+            batch=DeferWindowPos(batch,strip_.hwnd,nullptr,0,rc.bottom-shown,0,0,flags|SWP_NOSIZE|SWP_SHOWWINDOW);
         if (reposition && bottomWnd_) {
             const int anchor = ControlsHeight();
             const int botH = (std::min)(anchor,Px(kBotH));
             if (pinControls_ && !CurrentFrame().outgoing) ShowWindow(bottomWnd_, SW_HIDE);
-            SetWindowPos(bottomWnd_,nullptr,0,anchor-botH,rc.right,botH,SWP_NOZORDER | SWP_NOACTIVATE);
+            if (batch) batch=DeferWindowPos(batch,bottomWnd_,nullptr,0,anchor-botH,rc.right,botH,flags);
         }
+        if (batch) EndDeferWindowPos(batch);
         if (layout) UpdateSubtitleMargin(true);
         return old != shown || reposition;
     }
 
-    void OnAnimTimer(ULONGLONG now = GetTickCount64()) {
+    void OnAnimTimer(ULONGLONG now = ViewerBar::Milliseconds()) {
         UpdateSubtitleMargin();
         if (zoomAnim_) {
             double nz = zoom_ + (zoomTarget_ - zoom_) * 0.35;
@@ -1788,7 +1863,8 @@ private:
             if (toastAlpha_ <= 0) toastText_.clear();
         }
         if (changed || toastFade) DrawTop();
-        if (changed || moved) DrawBottom();
+        if (changed || (moved && bottom_.h!=(std::min)(ControlsHeight(),Px(kBotH)))) DrawBottom();
+        else if (moved) DrawTimeline(CurrentFrame());
         else if (loaded_ && !paused_ && !eof_) DrawTimeline(CurrentFrame(),false);
         if (changed) UpdateCursor();
 
@@ -2037,6 +2113,27 @@ private:
     }
 
     LRESULT OverlayMsg(HWND h, UINT m, WPARAM w, LPARAM l) {
+        if (h==strip_.hwnd) {
+            switch (m) {
+                case WM_MOUSEMOVE:
+                case WM_LBUTTONDOWN:
+                case WM_LBUTTONDBLCLK:
+                case WM_LBUTTONUP: {
+                    if (m==WM_MOUSEMOVE) {
+                        TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,h,0};
+                        TrackMouseEvent(&track);
+                    } else Activity();
+                    const auto pt=ToParentClient(h,l);
+                    return SendMessageW(parent_,m,w,MAKELPARAM(pt.x,pt.y));
+                }
+                case WM_MOUSELEAVE:
+                    if (host_.hoverInfo) host_.hoverInfo({-1,-1});
+                    RefreshStrip();
+                    return 0;
+                case WM_MOUSEWHEEL: return SendMessageW(parent_,m,w,l);
+                case WM_SETCURSOR: SetCursor(LoadCursorW(nullptr,IDC_ARROW)); return TRUE;
+            }
+        }
         // The panel shares the parent origin and its existing press/release
         // logic. Transparent pixels fall through to the video automatically.
         if (h==info_.hwnd) {
@@ -2071,7 +2168,13 @@ private:
             ProcessEvents();
             return 0;
         case WM_TIMER:
-            if (w == kTimerAnim) OnAnimTimer();
+            if (w == kTimerAnim) {
+                // While the high-resolution one-shot is active it is the only
+                // clock for these layers. Fall back inside nested modal loops.
+                const auto now=ViewerBar::Milliseconds();
+                if (!host_.stripScheduled || !host_.stripScheduled() ||
+                    now-stripMotion_.start>stripMotion_.duration+24) OnAnimTimer(now);
+            }
             return 0;
         case WM_MOUSEACTIVATE:
             return MA_ACTIVATE; // activates Pachiri's main window; the keyboard focus stays there
@@ -2285,6 +2388,9 @@ private:
     double speed_ = 1.0;
     long long width_ = 0, height_ = 0;
     int rotation_ = 0;
+    Edit::Movie movie_;
+    Edit::Movie::Matrix undoMatrix_{};
+    UINT undoCmd_=0;
     bool mirrored_ = false;
     std::vector<TrackInfo> tracks_;
     std::wstring errorText_;
@@ -2337,7 +2443,8 @@ private:
     ComPtr<IDWriteFactory> dwrite_;
     ComPtr<IDWriteTextFormat> tfTitle_, tfUi_, tfUiBold_, tfTime_;
     ComPtr<ID2D1PathGeometry> playGeo_, speakerGeo_;
-    LayeredSurface top_, bottom_, timeline_, info_;
+    LayeredSurface top_, bottom_, timeline_, info_, strip_;
+    bool stripDirty_=false;
 };
 
 } // namespace pachiri_video

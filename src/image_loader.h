@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cmath>
+#include "edit_file.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -72,6 +73,7 @@ struct DecodedFrame {
 
 struct LoadedImage {
     std::wstring path;
+    Edit::Stamp stamp;
     UINT width = 0;            // full-resolution size as displayed (EXIF orientation applied)
     UINT height = 0;
     uint64_t fileSize = 0;
@@ -325,6 +327,7 @@ struct JpegInfo {
     bool hasExif = false;
     bool orientPatchable = false;  // Orientation tag present as SHORT x1 -> 2 bytes to overwrite
     size_t orientValueOffset = 0;  // absolute file offset of those 2 bytes
+    size_t exifTiff=0, ifdStart=0, exifEnd=0; // valid directory with no orientation tag
     bool bigEndian = false;
     UINT orientation = 1;
     bool hasMpf = false;           // multi-picture data (Ultra HDR gain map, camera previews)
@@ -369,10 +372,17 @@ inline JpegInfo ParseJpeg(const std::vector<uint8_t>& d) {
                 size_t ifd = rd32(4);
                 if (ifd + 2 <= tiffLen) {
                     size_t n = rd16(ifd);
+                    if (ifd>=8 && ifd+2+12*n+4<=tiffLen) {
+                        ji.exifTiff=tiff;
+                        ji.ifdStart=tiff+ifd;
+                        ji.exifEnd=tiff+tiffLen;
+                        ji.bigEndian=be;
+                    }
                     for (size_t i = 0; i < n; ++i) {
                         size_t e = ifd + 2 + i * 12;
                         if (e + 12 > tiffLen) break;
                         if (rd16(e) == 0x0112) {
+                            ji.ifdStart=0;
                             if (rd16(e + 2) == 3 && rd32(e + 4) == 1) {
                                 ji.orientPatchable = true;
                                 ji.orientValueOffset = tiff + e + 8;
@@ -394,8 +404,7 @@ inline JpegInfo ParseJpeg(const std::vector<uint8_t>& d) {
     return ji;
 }
 
-// Writes the orientation without touching the compressed image data. Returns false when that is
-// impossible (EXIF block present but without an Orientation tag: it would have to be rebuilt).
+// Writes orientation without touching the compressed image data.
 inline bool WriteJpegOrientation(std::vector<uint8_t>& d, const JpegInfo& ji, UINT orient) {
     if (!ji.valid) return false;
     if (ji.orientPatchable) {
@@ -404,7 +413,37 @@ inline bool WriteJpegOrientation(std::vector<uint8_t>& d, const JpegInfo& ji, UI
         else              { d[ji.orientValueOffset] = (uint8_t)orient; d[ji.orientValueOffset + 1] = 0; }
         return true;
     }
-    if (ji.hasExif) return false;
+    if (ji.hasExif) {
+        // Append a new IFD0 to the existing EXIF segment, leaving all camera
+        // data, MakerNote offsets and referenced subdirectories in place.
+        if (!ji.ifdStart || ji.hasMpf || ji.exifEnd>d.size()) return false;
+        const auto be=ji.bigEndian;
+        auto read16=[&](size_t p) { return (d[p+!be]<<8)|d[p+be]; };
+        auto put16=[&](uint8_t* p, unsigned n) { p[!be]=(uint8_t)(n>>8); p[be]=(uint8_t)n; };
+        const size_t count=read16(ji.ifdStart);
+        const size_t start=ji.ifdStart+2;
+        const size_t pad=(ji.exifEnd-ji.exifTiff)&1;
+        const size_t size=2+(count+1)*12+4;
+        const size_t offset=ji.exifEnd+pad-ji.exifTiff;
+        const size_t len=offset+size+8;
+        if (len>65535 || start+count*12+4>ji.exifEnd) return false;
+        std::vector<uint8_t> extra(size+pad);
+        auto p=extra.data()+pad;
+        put16(p,(unsigned)count+1);
+        size_t before=0;
+        while (before<count*12 && read16(start+before)<0x0112) before+=12;
+        memcpy(p+2,d.data()+start,before);
+        auto tag=p+2+before;
+        put16(tag,0x0112); put16(tag+2,3);
+        tag[be ? 7 : 4]=1;
+        put16(tag+8,orient);
+        memcpy(tag+12,d.data()+start+before,count*12+4-before);
+        d.insert(d.begin()+ji.exifEnd,extra.begin(),extra.end());
+        for (int i=0;i<4;i++) d[ji.exifTiff+4+(be ? 3-i : i)]=(uint8_t)(offset>>(8*i));
+        d[ji.exifTiff-8]=(uint8_t)(len>>8);
+        d[ji.exifTiff-7]=(uint8_t)len;
+        return true;
+    }
     if (orient == 1) return true; // nothing to store
     // No EXIF at all (WhatsApp, screenshots...): insert a tiny EXIF segment holding only the orientation.
     // Inserting before any MPF segment keeps its relative offsets valid.
@@ -704,6 +743,7 @@ inline bool LoadAnimatedGif(IWICImagingFactory* wic, IWICBitmapDecoder* decoder,
 inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, LoadedImage& out, const LoadOptions& opt = LoadOptions{}) {
     out = LoadedImage{};
     out.path = path;
+    out.stamp=Edit::Stamp::Read(path);
     if (!wic) { out.error = L"No se pudo iniciar el decodificador de imágenes"; return false; }
 
     // Stream directly from OS page cache with full share permissions (handle closes as soon as LoadImageFile returns!)
@@ -970,6 +1010,83 @@ inline void CopyColorContexts(IWICImagingFactory* wic, IWICBitmapFrameDecode* sr
     }
 }
 
+// PNG animations may be reported by WIC as a single still frame. Inspect
+// the chunk headers before IDAT so a first-frame encoder cannot flatten them.
+inline bool SinglePng(const std::wstring& path) {
+    Edit::Handle f(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+    if (!f) return false;
+    LARGE_INTEGER at{}; at.QuadPart=8;
+    for (int i=0;i<4096;++i) {
+        uint8_t head[8]; DWORD got=0;
+        if (!SetFilePointerEx(f.h,at,nullptr,FILE_BEGIN) || !ReadFile(f.h,head,8,&got,nullptr) || got!=8) break;
+        if (!memcmp(head+4,"acTL",4)) return false;
+        if (!memcmp(head+4,"IDAT",4)) return true;
+        at.QuadPart+=12LL+(uint32_t(head[0])<<24)+(uint32_t(head[1])<<16)+(uint32_t(head[2])<<8)+head[3];
+    }
+    return false;
+}
+
+// Automatic transforms never use the crop/export path: that path can
+// recompress a JPEG, reduce bit depth or round partially transparent pixels.
+inline bool WriteOrientation(IWICImagingFactory* wic,const LoadedImage& img,int turns,bool mirror,
+                             const std::wstring& stage) {
+    const auto fmt=SaveFormatForPath(img.path);
+    if (fmt.convertedToPng || img.container!=fmt.container || img.srcFrameCount!=1) return false;
+    if (fmt.isJpeg) {
+        std::vector<uint8_t> bytes;
+        if (!ReadFileBytes(img.path,bytes)) return false;
+        const auto info=ParseJpeg(bytes);
+        const auto next=ComposeOrientation(info.orientation,turns,mirror);
+        return WriteJpegOrientation(bytes,info,next) && ParseJpeg(bytes).orientation==next &&
+               WriteFileBytes(stage,bytes);
+    }
+    if (fmt.isPng && !SinglePng(img.path)) return false;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICBitmap> pixels;
+    ComPtr<IWICBitmapFlipRotator> rotated;
+    if (FAILED(wic->CreateDecoderFromFilename(img.path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder)) ||
+        FAILED(decoder->GetFrame(0,&frame)) ||
+        FAILED(wic->CreateBitmapFromSource(frame.Get(),WICBitmapCacheOnLoad,&pixels)) ||
+        FAILED(wic->CreateBitmapFlipRotator(&rotated))) return false;
+    const auto orientation=ComposeOrientation(GetExifOrientation(frame.Get()),turns,mirror);
+    if (FAILED(rotated->Initialize(pixels.Get(),OrientationToTransform(orientation)))) return false;
+    ComPtr<IWICStream> output;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> dest;
+    ComPtr<IPropertyBag2> options;
+    if (FAILED(wic->CreateStream(&output)) || FAILED(output->InitializeFromFilename(stage.c_str(),GENERIC_WRITE)) ||
+        FAILED(wic->CreateEncoder(fmt.container,nullptr,&encoder)) ||
+        FAILED(encoder->Initialize(output.Get(),WICBitmapEncoderNoCache)) ||
+        FAILED(encoder->CreateNewFrame(&dest,&options)) || FAILED(dest->Initialize(options.Get()))) return false;
+    ComPtr<IWICMetadataBlockReader> reader;
+    ComPtr<IWICMetadataBlockWriter> writer;
+    if (SUCCEEDED(frame.As(&reader)) && SUCCEEDED(dest.As(&writer))) {
+        if (FAILED(writer->InitializeFromBlockReader(reader.Get()))) return false;
+    }
+    if (fmt.isTiff) {
+        ComPtr<IWICMetadataQueryWriter> query;
+        PROPVARIANT normal{}; normal.vt=VT_UI2; normal.uiVal=1;
+        if (FAILED(dest->GetMetadataQueryWriter(&query)) ||
+            FAILED(query->SetMetadataByName(L"/ifd/{ushort=274}",&normal))) return false;
+    }
+    CopyColorContexts(wic,frame.Get(),dest.Get());
+    UINT w=0,h=0;
+    WICPixelFormatGUID format{};
+    if (FAILED(rotated->GetSize(&w,&h)) || FAILED(dest->SetSize(w,h)) ||
+        FAILED(rotated->GetPixelFormat(&format))) return false;
+    auto requested=format;
+    if (FAILED(dest->SetPixelFormat(&requested)) || requested!=format) return false;
+    double x=0,y=0;
+    if (SUCCEEDED(frame->GetResolution(&x,&y)) && x>0 && y>0)
+        dest->SetResolution(orientation>=5 ? y:x,orientation>=5 ? x:y);
+    ComPtr<IWICPalette> palette;
+    if (SUCCEEDED(wic->CreatePalette(&palette)) && SUCCEEDED(frame->CopyPalette(palette.Get())) &&
+        FAILED(dest->SetPalette(palette.Get()))) return false;
+    return SUCCEEDED(dest->WriteSource(rotated.Get(),nullptr)) && SUCCEEDED(dest->Commit()) &&
+           SUCCEEDED(encoder->Commit()) && SUCCEEDED(output->Commit(STGC_DEFAULT));
+}
+
 // Saves transformed (rotationSteps * 90 CW, then flipH) and optionally cropped image.
 // cropRect is in the transformed (displayed) full-resolution pixel space. Width <= 0 = no crop.
 // The pixels are always re-read from disk at full resolution (never the screen-size preview).
@@ -1085,12 +1202,18 @@ inline SaveResult SaveImageEdit(
         ComPtr<IWICBitmapFlipRotator> rotator;
         if (SUCCEEDED(wic->CreateBitmapFlipRotator(&rotator)) && SUCCEEDED(rotator->Initialize(currentSrc.Get(), opt))) {
             currentSrc = rotator;
+        } else {
+            res.errorMsg=L"No se pudo girar la imagen";
+            return res;
         }
     }
     if (flipH) {
         ComPtr<IWICBitmapFlipRotator> flipper;
         if (SUCCEEDED(wic->CreateBitmapFlipRotator(&flipper)) && SUCCEEDED(flipper->Initialize(currentSrc.Get(), WICBitmapTransformFlipHorizontal))) {
             currentSrc = flipper;
+        } else {
+            res.errorMsg=L"No se pudo voltear la imagen";
+            return res;
         }
     }
 

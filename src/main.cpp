@@ -171,7 +171,6 @@ enum class ToolAction {
     RotateLeft,
     RotateRight,
     FlipH,
-    SaveEdit,
     CropToggle,
     ThumbsToggle,
     CheckerToggle,
@@ -717,6 +716,8 @@ private:
 
     void ClearThumbCache() {
         thumbBitmaps_.clear();
+        thumbPixels_.clear();
+        thumbCanvas_=nullptr;
         thumbLru_.clear();
         thumbLoadedSet_.clear();
     }
@@ -773,8 +774,7 @@ private:
     }
 
     static ULONGLONG StripTime() {
-        using namespace std::chrono;
-        return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+        return ViewerBar::Milliseconds();
     }
 
     void StopStripClock() {
@@ -782,8 +782,8 @@ private:
         stripClock_=nullptr;
     }
 
-    void ScheduleStripFrame() {
-        if (!photoStrip_.Moving() || minimized_ || VideoActive()) { StopStripClock(); return; }
+    void ScheduleStripFrame(const ViewerBar::Motion& motion) {
+        if (!motion.Moving() || minimized_) { StopStripClock(); return; }
         // A one-shot timer for this 180 ms transition only. Schedule against
         // the start time, so drawing a slow frame never adds delay to the rest.
         if (!stripClock_) {
@@ -791,9 +791,9 @@ private:
             stripClock_=CreateWaitableTimerExW(nullptr,nullptr,highResolution,TIMER_MODIFY_STATE|SYNCHRONIZE);
             if (!stripClock_) return; // older Windows: use the existing HUD timer
         }
-        const auto elapsed=StripTime()-photoStrip_.start;
+        const auto elapsed=StripTime()-motion.start;
         const auto frame=elapsed*60/1000+1;
-        const auto next=(std::min)(photoStrip_.duration,(frame*1000+59)/60);
+        const auto next=(std::min)(motion.duration,(frame*1000+59)/60);
         LARGE_INTEGER due{};
         due.QuadPart=-10000LL*(LONGLONG)(next>elapsed ? next-elapsed : 1);
         if (!SetWaitableTimer(stripClock_,&due,0,nullptr,nullptr,FALSE)) StopStripClock();
@@ -801,7 +801,7 @@ private:
 
     void AnimateStrip(bool show) {
         photoStrip_.Aim(show ? 1.f : 0.f,StripTime());
-        ScheduleStripFrame();
+        ScheduleStripFrame(photoStrip_);
         KickAnim();
     }
 
@@ -821,8 +821,12 @@ private:
             return !PeekMessageW(&pending,nullptr,0,0,PM_NOREMOVE);
         }
         if (result!=WAIT_OBJECT_0) { StopStripClock(); return false; }
+        if (VideoActive()) {
+            video_->AdvanceStripFrame();
+            return true;
+        }
         const bool changed=AdvancePhotoStrip();
-        ScheduleStripFrame();
+        ScheduleStripFrame(photoStrip_);
         if (changed) {
             InvalidateRect(hwnd_,nullptr,FALSE);
             UpdateWindow(hwnd_);
@@ -990,6 +994,7 @@ private:
     }
 
     void LoadCurrentIndex(bool deferGpuUpload = false) {
+        photoUndo_.Clear();
         CancelButtonPress();
         KillTimer(hwnd_, TIMER_ANIM_GIF);
         cropMode_ = false;
@@ -1084,6 +1089,9 @@ private:
 
     void CloseVideo() {
         if (video_ && video_->IsActive()) {
+            StopStripClock();
+            thumbBitmaps_.clear();
+            thumbCanvas_=nullptr;
             video_->Close();
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
@@ -1114,6 +1122,16 @@ private:
         };
         h.revealInExplorer = [this]() { RevealInExplorer(); };
         h.bottomInset = [this]() { return VideoStripVisible() ? (int)std::lround(STRIP_HEIGHT * dpi_ / 96.0f) : 0; };
+        h.scheduleStrip = [this](const ViewerBar::Motion& motion) {
+            if (VideoActive()) ScheduleStripFrame(motion);
+        };
+        h.stripScheduled = [this]() { return stripClock_!=nullptr; };
+        h.paintStrip = [this](ID2D1RenderTarget* canvas, ID2D1SolidColorBrush* ink, float parentY) {
+            if (thumbsPending_) DrainReadyThumbnails();
+            const auto size=canvas->GetSize();
+            PaintThumbnails(canvas,ink,size,size.height,parentY);
+            hoverKey_=ComputeHoverKey();
+        };
         h.thumbnailsOn = [this]() { return videoStrip_; };
         h.toggleThumbnails = [this]() { ToggleThumbnails(); };
         h.recycle = [this]() {
@@ -1122,6 +1140,10 @@ private:
         };
         h.thumbnailPressed = [this]() { return buttonPress_.Active(); };
         h.copyVideo = [this]() { CopyVideoToClipboard(); };
+        h.orientationSaved = [this]() {
+            InvalidateThumbnailAt(currentIndex_);
+            RequestVisibleThumbnails();
+        };
         h.toggleInfo = [this]() { ToggleInfo(); };
         h.showInfo = [this]() { return settings_.showInfo; };
         h.paintInfo = [this](ID2D1RenderTarget* canvas, ID2D1SolidColorBrush* ink, bool refresh) {
@@ -1434,22 +1456,66 @@ private:
         if (sh <= vpH + 0.5f) panY_ = 0.0f; else panY_ = std::clamp(panY_, -maxPanY, maxPanY);
     }
 
-    void RotateBy(int deltaSteps) {
+    void AutoPhoto(int turns, bool mirror) {
         if (image_.frames.empty()) return;
         if (cropMode_) ExitCropMode();
-        rotationSteps_ = ((rotationSteps_ + (flipH_ ? -deltaSteps : deltaSteps)) % 4 + 4) % 4;
+        const auto path=image_.path;
+        const auto fmt=SaveFormatForPath(path);
+        const int angle=(rotationSteps_+(flipH_ ? -turns : turns)+4)%4;
+        const bool flip=flipH_!=mirror;
+        if (fmt.convertedToPng || image_.container!=fmt.container || image_.srcFrameCount!=1) {
+            // Never flatten animations or multi-page originals.
+            rotationSteps_=angle;
+            flipH_=flip;
+            ResetViewFit();
+            RefreshDetailsIfVisible();
+            ShowToast(L"Solo vista · Ctrl+Mayús+S para guardar una copia");
+            return;
+        }
+        if (!Edit::Writable(path)) { ShowToast(L"No se guardó · Archivo de solo lectura"); return; }
+        if (!image_.stamp.Matches(path)) { ShowToast(L"El archivo ha cambiado · Vuelve a abrirlo"); return; }
+        if (!EnsureWicFactory()) { ShowToast(L"No se pudo iniciar el editor"); return; }
+        Edit::Stage stage(path);
+        if (stage.path.empty()) { ShowToast(L"No se puede escribir en esta carpeta"); return; }
+        if (!WriteOrientation(wicFactory_.Get(),image_,angle,flip,stage.path)) {
+            ShowToast(L"No se pudo guardar sin pérdidas · Se conserva el original");
+            return;
+        }
+        LoadedImage checked;
+        const bool swap=(angle&1)!=0;
+        if (!LoadImageFile(wicFactory_.Get(),stage.path,checked,DisplayLoadOptions()) ||
+            checked.container!=image_.container || checked.srcFrameCount!=1 ||
+            checked.srcBitsPerChannel!=image_.srcBitsPerChannel ||
+            checked.width!=(swap ? image_.height : image_.width) ||
+            checked.height!=(swap ? image_.width : image_.height)) {
+            ShowToast(L"No se pudo verificar el cambio · Se conserva el original");
+            return;
+        }
+        fullRes_.Cancel();
+        fullResRequested_=false;
+        if (!photoUndo_.Commit(path,image_.stamp,stage)) {
+            ShowToast(L"No se guardó · Comprueba el archivo y sus permisos");
+            return;
+        }
+        checked.path=path;
+        checked.stamp=photoUndo_.saved;
+        image_=std::move(checked);
+        rotationSteps_=0;
+        flipH_=false;
+        if (rt_) UploadCurrentImageBitmaps();
+        InvalidateThumbnailAt(currentIndex_);
+        RequestVisibleThumbnails();
         ResetViewFit();
         RefreshDetailsIfVisible();
         InvalidateRect(hwnd_, nullptr, FALSE);
-        ShowToast(deltaSteps > 0 ? L"Rotado +90° (Ctrl+S para guardar)" : L"Rotado -90° (Ctrl+S para guardar)");
+        ShowToast(L"Guardado · Ctrl+Z para deshacer");
     }
 
-    void ToggleFlipH() {
-        if (image_.frames.empty()) return;
-        if (cropMode_) ExitCropMode();
-        flipH_ = !flipH_;
-        ShowToast(L"Volteado horizontalmente (Ctrl+S para guardar)");
-        InvalidateRect(hwnd_, nullptr, FALSE);
+    void UndoPhoto() {
+        if (!photoUndo_.Restore(image_.path)) { ShowToast(L"No se puede deshacer este cambio"); return; }
+        InvalidateThumbnailAt(currentIndex_);
+        LoadCurrentIndex();
+        ShowToast(L"Cambio deshecho");
     }
 
     enum class OverwriteChoice { Overwrite, Copy, Cancel };
@@ -1492,7 +1558,7 @@ private:
         return choice;
     }
 
-    // Single save path for Ctrl+S, Ctrl+Shift+S, the "Guardar" button and the crop bar.
+    // Explicit copy/export and crop still use the original save choices.
     // Returns true when something was saved.
     bool DoSave(bool overwrite, bool withCrop) {
         if (image_.frames.empty() || image_.path.empty()) return false;
@@ -1626,7 +1692,9 @@ private:
 
     void InvalidateThumbnailAt(size_t idx) {
         prefetcher_.Clear(); // file changed on disk: drop any stale prefetched decode
+        thumbWorker_.ResetFolder(folderFiles_); // discard in-flight thumbnails from before the edit
         thumbBitmaps_.erase(idx);
+        thumbPixels_.erase(idx);
         thumbLoadedSet_.erase(idx);
         thumbLru_.remove(idx);
     }
@@ -1707,6 +1775,7 @@ private:
         settings_.accentRgb=*chosen;
         accent_=Appearance::Style(*chosen);
         settings_.Save();
+        if (VideoActive()) video_->RefreshStrip();
         InvalidateRect(hwnd_,nullptr,FALSE);
     }
 
@@ -2026,25 +2095,20 @@ private:
         thumbsPending_=false;
         if (!StripOn()) return;
         auto ready = thumbWorker_.DrainReady();
-        uint64_t curGen = thumbWorker_.GetGeneration();
-        D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-
-        for (const auto& item : ready) {
-            if (item.generation != curGen) continue;
-            ComPtr<ID2D1Bitmap> bmp;
-            if (SUCCEEDED(rt_->CreateBitmap(D2D1::SizeU(item.data.width, item.data.height),
-                item.data.pixels.data(), item.data.width * 4, bp, &bmp))) {
-                thumbBitmaps_[item.index] = bmp;
-                thumbLoadedSet_.insert(item.index);
-                thumbLru_.remove(item.index);
-                thumbLru_.push_back(item.index);
-                while (thumbLru_.size() > MAX_THUMB_CACHE) {
-                    size_t evict = thumbLru_.front();
-                    thumbLru_.pop_front();
-                    thumbBitmaps_.erase(evict);
-                    thumbLoadedSet_.erase(evict);
-                }
+        const auto generation=thumbWorker_.GetGeneration();
+        for (auto& item:ready) {
+            if (item.generation!=generation) continue;
+            thumbBitmaps_.erase(item.index);
+            thumbPixels_[item.index]=std::move(item.data);
+            thumbLoadedSet_.insert(item.index);
+            thumbLru_.remove(item.index);
+            thumbLru_.push_back(item.index);
+            while (thumbLru_.size()>MAX_THUMB_CACHE) {
+                size_t evict=thumbLru_.front();
+                thumbLru_.pop_front();
+                thumbBitmaps_.erase(evict);
+                thumbPixels_.erase(evict);
+                thumbLoadedSet_.erase(evict);
             }
         }
     }
@@ -2119,8 +2183,8 @@ private:
             struct It { ToolAction act; float w; const wchar_t* tip; bool danger; };
             std::vector<It> its;
             if (folderFiles_.size() > 1) {
-                its.push_back({ ToolAction::Prev, btnS, L"Anterior (←)", false });
-                its.push_back({ ToolAction::Next, btnS, L"Siguiente (→)", false });
+                its.push_back({ ToolAction::Prev, btnS, ViewerBar::PreviousTip, false });
+                its.push_back({ ToolAction::Next, btnS, ViewerBar::NextTip, false });
                 its.push_back({ ToolAction::None, 9.0f, L"", false });
             }
             its.push_back({ ToolAction::OpenFile, btnS, L"Abrir otro archivo (Ctrl+O)", false });
@@ -2224,8 +2288,7 @@ private:
         }
 
         const bool multi = folderFiles_.size() > 1;
-        const bool save = rotationSteps_ != 0 || flipH_;
-        const ViewerBar::Layout bar(sz.width, sz.height - GetViewportBottomMargin(), save);
+        const ViewerBar::Layout bar(sz.width, sz.height - GetViewportBottomMargin());
         toolbarRect_ = bar.box;
         auto add = [&](ToolAction action, D2D1_RECT_F rc, const wchar_t* tip, bool toggled = false,
                        std::wstring text = {}) {
@@ -2234,15 +2297,14 @@ private:
             b.rect = rc;
             b.tooltip = tip;
             b.toggled = toggled;
-            b.primary = action == ToolAction::SaveEdit;
             b.danger = action == ToolAction::Delete;
             b.isText = !text.empty();
             b.label = std::move(text);
             b.enabled = multi || (action != ToolAction::Prev && action != ToolAction::Next && action != ToolAction::ThumbsToggle);
             buttons_.push_back(b);
         };
-        add(ToolAction::Prev, bar.Common(27), L"Anterior (←)");
-        add(ToolAction::Next, bar.Common(63), L"Siguiente (→)");
+        add(ToolAction::Prev, bar.Common(27), ViewerBar::PreviousTip);
+        add(ToolAction::Next, bar.Common(63), ViewerBar::NextTip);
         add(ToolAction::ZoomOut, bar.Middle(116), L"Alejar (-)");
         add(ToolAction::ZoomReset, bar.Middle(156,44), L"Ajustar / 100% (0 / 1)",
             false, std::to_wstring((int)std::lround(PhysZoom()*100)) + L"%");
@@ -2250,10 +2312,9 @@ private:
         add(ToolAction::RotateLeft, bar.Middle(243), L"Rotar izquierda 90° (L)");
         add(ToolAction::RotateRight, bar.Middle(278), L"Rotar derecha 90° (R)");
         add(ToolAction::FlipH, bar.Middle(313), L"Voltear horizontal (H)", flipH_);
-        if (save) add(ToolAction::SaveEdit, bar.Middle(348,68), L"Guardar en archivo (Ctrl+S)", false, L"Guardar");
-        add(ToolAction::CropToggle, bar.Middle(349+bar.extra), L"Recorte rápido (C)");
-        add(ToolAction::CheckerToggle, bar.Middle(396+bar.extra), L"Fondo de transparencia (T)", settings_.showCheckerboard);
-        add(ToolAction::InfoToggle, bar.Middle(431+bar.extra), L"Información (I)", settings_.showInfo);
+        add(ToolAction::CropToggle, bar.Middle(349), L"Recorte rápido (C)");
+        add(ToolAction::CheckerToggle, bar.Middle(396), L"Fondo de transparencia (T)", settings_.showCheckerboard);
+        add(ToolAction::InfoToggle, bar.Middle(431), L"Información (I)", settings_.showInfo);
         add(ToolAction::ThumbsToggle, bar.Common(484), L"Miniaturas (B)", multi && settings_.showThumbnails);
         add(ToolAction::Fullscreen, bar.Common(520), L"Pantalla completa (F)", fullscreen_);
         add(ToolAction::Delete, bar.Common(569), L"Enviar a la Papelera (Supr)");
@@ -2398,23 +2459,13 @@ private:
         }
     }
 
-    // While a video is open, the video and its controls are child windows. The only part of this window
-    // still visible is the thumbnail strip below them (when it is on).
+    // The full-size player covers this surface. Thumbnails have their own
+    // layer and must never be drawn here a second time.
     void RenderUnderVideo() {
         buttons_.clear();    // the photo toolbar and window buttons do not exist in video mode
         winButtons_.clear();
-        D2D1_SIZE_F sz = rt_->GetSize();
-        rt_->BeginDraw();
-        rt_->SetTransform(D2D1::Matrix3x2F::Identity());
-        rt_->Clear(Palette::CanvasBg());
-        if (video_->StripPixels() > 0 && folderFiles_.size() > 1)
-            DrawThumbnailStrip(sz, video_->StripPixels() * 96.f / dpi_);
-        HRESULT hr = rt_->EndDraw();
+        video_->RefreshStrip();
         hoverKey_ = ComputeHoverKey();
-        if (hr == D2DERR_RECREATE_TARGET) {
-            ReleaseDeviceResources();
-            InvalidateRect(hwnd_, nullptr, FALSE);
-        }
     }
 
     bool VideoStripVisible() const { return videoStrip_ && folderFiles_.size() > 1; }
@@ -2694,7 +2745,7 @@ private:
         if (unified) {
             const auto sz = GetClientDips();
             ViewerBar::Dividers(rt_.Get(), brush_.Get(),
-                ViewerBar::Layout(sz.width, sz.height - GetViewportBottomMargin(), rotationSteps_ != 0 || flipH_), true, a);
+                ViewerBar::Layout(sz.width, sz.height - GetViewportBottomMargin()), true, a);
         }
 
         const UiButton* hoveredBtn = nullptr;
@@ -2702,9 +2753,8 @@ private:
             bool hov = b.enabled && Hovered({b.action}, b.rect);
             if (hov) hoveredBtn = &b;
 
-            const bool save=b.action==ToolAction::SaveEdit;
-            if (save || b.toggled) {
-                ViewerBar::Highlight(rt_.Get(),brush_.Get(),b.rect,accent_,a,hov,save);
+            if (b.toggled) {
+                ViewerBar::Highlight(rt_.Get(),brush_.Get(),b.rect,accent_,a,hov);
             } else if (b.primary) {
                 D2D1_COLOR_F fill = hov ? Palette::PrimaryHover() : Palette::PrimaryFill();
                 fill.a *= a;
@@ -2718,7 +2768,7 @@ private:
             }
 
             if (b.isText) {
-                D2D1_COLOR_F tc = save ? D2D1::ColorF(accent_.accentText) : b.toggled ? D2D1::ColorF(accent_.selectedText) :
+                D2D1_COLOR_F tc = b.toggled ? D2D1::ColorF(accent_.selectedText) :
                     b.primary ? Palette::PrimaryText() : Palette::TextPrimary();
                 tc.a *= a;
                 brush_->SetColor(tc);
@@ -2762,13 +2812,22 @@ private:
     }
 
     void DrawThumbnailStrip(D2D1_SIZE_F sz, float shown) {
-        D2D1_RECT_F stripRc = D2D1::RectF(0.0f, sz.height - shown, sz.width, sz.height);
-        brush_->SetColor(Palette::StripBg());
-        rt_->FillRectangle(stripRc, brush_.Get());
-        brush_->SetColor(Palette::BorderSubtle());
-        rt_->DrawLine(D2D1::Point2F(0.0f, stripRc.top), D2D1::Point2F(sz.width, stripRc.top), brush_.Get(), 1.0f);
+        PaintThumbnails(rt_.Get(),brush_.Get(),sz,shown,0);
+    }
 
-        rt_->PushAxisAlignedClip(stripRc, D2D1_ANTIALIAS_MODE_ALIASED);
+    void PaintThumbnails(ID2D1RenderTarget* canvas, ID2D1SolidColorBrush* ink, D2D1_SIZE_F sz,
+                         float shown, float parentY) {
+        if (thumbCanvas_!=canvas) {
+            thumbBitmaps_.clear();
+            thumbCanvas_=canvas;
+        }
+        D2D1_RECT_F stripRc = D2D1::RectF(0.0f, sz.height - shown, sz.width, sz.height);
+        ink->SetColor(Palette::StripBg());
+        canvas->FillRectangle(stripRc, ink);
+        ink->SetColor(Palette::BorderSubtle());
+        canvas->DrawLine(D2D1::Point2F(0.0f, stripRc.top), D2D1::Point2F(sz.width, stripRc.top), ink, 1.0f);
+
+        canvas->PushAxisAlignedClip(stripRc, D2D1_ANTIALIAS_MODE_ALIASED);
 
         float totalW = folderFiles_.size() * THUMB_STEP + 24.0f;
         float startOffset = (totalW < sz.width) ? (sz.width - totalW) * 0.5f + 12.0f : (12.0f - thumbScrollX_);
@@ -2781,11 +2840,21 @@ private:
             float tx = startOffset + i * THUMB_STEP;
             D2D1_RECT_F slot = D2D1::RectF(tx, ty, tx + THUMB_W, ty + THUMB_H);
             bool isSel = (i == currentIndex_);
-            bool isHov = Hovered({ToolAction::Thumbnail, i}, slot);
+            auto hit=slot;
+            hit.top+=parentY;
+            hit.bottom+=parentY;
+            bool isHov = Hovered({ToolAction::Thumbnail, i}, hit);
 
-            brush_->SetColor(D2D1::ColorF(0.145f, 0.145f, 0.145f, 1.0f));
-            rt_->FillRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), brush_.Get());
+            ink->SetColor(D2D1::ColorF(0.145f, 0.145f, 0.145f, 1.0f));
+            canvas->FillRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), ink);
 
+            if (auto raw=thumbPixels_.find(i); raw!=thumbPixels_.end() && !thumbBitmaps_.contains(i)) {
+                const auto& d=raw->second;
+                auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
+                ComPtr<ID2D1Bitmap> bmp;
+                if (SUCCEEDED(canvas->CreateBitmap(D2D1::SizeU(d.width,d.height),d.pixels.data(),d.width*4,props,&bmp)))
+                    thumbBitmaps_[i]=std::move(bmp);
+            }
             auto it = thumbBitmaps_.find(i);
             if (it != thumbBitmaps_.end() && it->second) {
                 D2D1_SIZE_F bsz = it->second->GetSize();
@@ -2802,7 +2871,7 @@ private:
                     D2D1_RECT_F dst = D2D1::RectF(
                         tx + (THUMB_W - dw) * 0.5f, ty + (THUMB_H - dh) * 0.5f,
                         tx + (THUMB_W + dw) * 0.5f, ty + (THUMB_H + dh) * 0.5f);
-                    rt_->DrawBitmap(it->second.Get(), dst, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                    canvas->DrawBitmap(it->second.Get(), dst, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 } else {
                     float cx = tx + THUMB_W * 0.5f;
                     float cy = ty + THUMB_H * 0.5f;
@@ -2811,30 +2880,30 @@ private:
                         D2D1::Matrix3x2F::Rotation(rot * 90.0f) *
                         D2D1::Matrix3x2F::Scale(fl ? -s : s, s) *
                         D2D1::Matrix3x2F::Translation(cx, cy);
-                    rt_->SetTransform(m);
-                    rt_->DrawBitmap(it->second.Get(), D2D1::RectF(0, 0, bsz.width, bsz.height),
+                    canvas->SetTransform(m);
+                    canvas->DrawBitmap(it->second.Get(), D2D1::RectF(0, 0, bsz.width, bsz.height),
                                     opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-                    rt_->SetTransform(D2D1::Matrix3x2F::Identity());
+                    canvas->SetTransform(D2D1::Matrix3x2F::Identity());
                 }
             }
 
             if (isSel) {
                 if (accent_.edge) {
-                    brush_->SetColor(D2D1::ColorF(0xffffff,.8f));
-                    rt_->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), brush_.Get(), 4.0f);
+                    ink->SetColor(D2D1::ColorF(0xffffff,.8f));
+                    canvas->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), ink, 4.0f);
                 }
-                brush_->SetColor(D2D1::ColorF(accent_.accent));
-                rt_->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), brush_.Get(), 2.0f);
+                ink->SetColor(D2D1::ColorF(accent_.accent));
+                canvas->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), ink, 2.0f);
             } else if (isHov) {
-                brush_->SetColor(Palette::TextMuted());
-                rt_->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), brush_.Get(), 1.2f);
+                ink->SetColor(Palette::TextMuted());
+                canvas->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), ink, 1.2f);
             } else {
-                brush_->SetColor(Palette::BorderSubtle());
-                rt_->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), brush_.Get(), 1.0f);
+                ink->SetColor(Palette::BorderSubtle());
+                canvas->DrawRoundedRectangle(D2D1::RoundedRect(slot, 5.0f, 5.0f), ink, 1.0f);
             }
         }
 
-        rt_->PopAxisAlignedClip();
+        canvas->PopAxisAlignedClip();
     }
 
     void DrawInfoOverlay(ID2D1RenderTarget* canvas, ID2D1SolidColorBrush* ink) {
@@ -3127,10 +3196,9 @@ private:
                 break;
             }
             case ToolAction::ZoomReset: SetZoom100(); break;
-            case ToolAction::RotateLeft: RotateBy(-1); break;
-            case ToolAction::RotateRight: RotateBy(1); break;
-            case ToolAction::FlipH: ToggleFlipH(); break;
-            case ToolAction::SaveEdit: SaveCurrentTransform(true); break;
+            case ToolAction::RotateLeft: AutoPhoto(-1,false); break;
+            case ToolAction::RotateRight: AutoPhoto(1,false); break;
+            case ToolAction::FlipH: AutoPhoto(0,true); break;
             case ToolAction::CropToggle: if (cropMode_) ExitCropMode(); else EnterCropMode(); break;
             case ToolAction::ThumbsToggle: ToggleThumbnails(); break;
             case ToolAction::CheckerToggle: ToggleCheckerboard(); break;
@@ -3273,7 +3341,7 @@ private:
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             BeginPaint(hwnd_, &ps);
-            Render(); // in video mode only the thumbnail strip, below the video
+            Render();
             EndPaint(hwnd_, &ps);
             return 0;
         }
@@ -3346,9 +3414,10 @@ private:
 
         case WM_APP_THUMB_READY:
             thumbsPending_=true;
+            if (VideoActive()) { video_->RefreshStrip(); return 0; }
             // Batch new bitmaps into the next animation frame. A paint per
             // decoded file can starve the lower-priority WM_TIMER messages.
-            if (VideoActive() || !photoStrip_.Moving()) InvalidateRect(hwnd_,nullptr,FALSE);
+            if (!photoStrip_.Moving()) InvalidateRect(hwnd_,nullptr,FALSE);
             return 0;
 
         case WM_APP_FOLDER_READY:
@@ -3365,8 +3434,10 @@ private:
                 ULONGLONG now = GetTickCount64();
                 // Modal loops can temporarily take over dispatch. Settle
                 // any overdue motion there and keep WM_TIMER as the fallback.
-                if (stripClock_ && StripTime()-photoStrip_.start>photoStrip_.duration+24) StopStripClock();
-                if (!stripClock_ && AdvancePhotoStrip()) needRepaint=true;
+                if (!VideoActive()) {
+                    if (stripClock_ && StripTime()-photoStrip_.start>photoStrip_.duration+24) StopStripClock();
+                    if (!stripClock_ && AdvancePhotoStrip()) needRepaint=true;
+                }
 
                 // Main HUD: visible if (crop/empty) OR (saved ShowHud is active AND cursor is inside window)
                 const bool keepHud = buttonPress_.Active() && hudAlpha_ > 0.25f;
@@ -3478,7 +3549,8 @@ private:
             int hk = ComputeHoverKey();
             if (hk != hoverKey_ || wasOutside) {
                 hoverKey_ = hk;
-                InvalidateRect(hwnd_, nullptr, FALSE);
+                if (VideoActive()) video_->RefreshStrip();
+                else InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return 0;
         }
@@ -3616,7 +3688,8 @@ private:
                 if (totalW > sz.width) {
                     thumbScrollX_ = std::clamp(thumbScrollX_ - (delta / 120.0f) * THUMB_STEP * 2.2f, 0.0f, totalW - sz.width);
                     RequestVisibleThumbnails();
-                    InvalidateRect(hwnd_, nullptr, FALSE);
+                    if (VideoActive()) video_->RefreshStrip();
+                    else InvalidateRect(hwnd_, nullptr, FALSE);
                 }
                 return 0;
             }
@@ -3646,6 +3719,8 @@ private:
             if (wp == VK_ESCAPE && (CancelButtonPress() || (lp & (1L << 30)))) return 0;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if ((lp & (1L<<30)) && (wp=='L' || wp=='R' || wp=='H' || (ctrl && wp=='Z'))) return 0;
+            if (ctrl && wp=='Z' && !VideoActive() && !cropMode_) { UndoPhoto(); return 0; }
 
             if (VideoActive()) {
                 if (video_->HandleKey(wp, ctrl, shift)) return 0;
@@ -3678,10 +3753,10 @@ private:
             }
             switch (wp) {
                 case VK_LEFT:
-                    if (ctrl) RotateBy(-1); else Navigate(-1);
+                    if (ctrl) AutoPhoto(-1,false); else Navigate(-1);
                     break;
                 case VK_RIGHT:
-                    if (ctrl) RotateBy(1); else Navigate(1);
+                    if (ctrl) AutoPhoto(1,false); else Navigate(1);
                     break;
                 case VK_SPACE:
                 case VK_NEXT:
@@ -3757,6 +3832,7 @@ private:
     float dpi_ = 96.0f;
 
     AppSettings settings_;
+    Edit::PhotoUndo photoUndo_;
     Appearance::Style accent_;
     ComPtr<ID2D1Factory> d2dFactory_;
     ComPtr<IDWriteFactory> dwriteFactory_;
@@ -3882,6 +3958,8 @@ private:
     ThumbnailWorker thumbWorker_;
     float thumbScrollX_ = 0.0f;
     std::unordered_map<size_t, ComPtr<ID2D1Bitmap>> thumbBitmaps_;
+    std::unordered_map<size_t, ThumbnailBitmapData> thumbPixels_;
+    ID2D1RenderTarget* thumbCanvas_=nullptr; // cache key, never dereferenced
     std::unordered_set<size_t> thumbLoadedSet_;
     std::list<size_t> thumbLru_;
 };

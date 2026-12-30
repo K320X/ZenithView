@@ -13,7 +13,7 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 ## Probar en Windows
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
-En **0.4.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
+En **0.5.0** las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y Papelera conservan su posición al cambiar de formato. En ventanas estrechas
 los controles se distribuyen en dos filas. El botón de velocidad ocupa el lugar de Información.
 Las fotos dejan libres los dos laterales. Para navegar, usa la barra inferior, las miniaturas o el teclado.
@@ -35,11 +35,27 @@ la imagen a resolución completa con el giro y el espejo aplicados. En vídeo co
 original para pegarlo en una carpeta o adjuntarlo. **Información** (I) muestra el panel lateral.
 Su botón **Copiar** copia los datos como texto. Las fotos muestran los datos EXIF disponibles.
 En vídeo se muestran dimensiones, duración, códecs, frecuencia y datos de grabación cuando existen.
-Los giros y el espejo de vídeo solo afectan a la reproducción actual y se reinician al pasar a otro archivo.
+
+**L**, **R** y **H** guardan directamente el giro o el espejo en el archivo compatible.
+Se aplica también desde el menú y desde los botones de las fotos. **Ctrl+Z** revierte el
+último cambio mientras el archivo sigue abierto. El recorte conserva sus opciones de guardado.
+
+- En JPEG se modifica la orientación EXIF. En PNG, BMP y TIFF de una sola imagen se
+  transforman los píxeles en el formato original. Se comprueba que la nueva foto se abre y
+  conserva tamaño, profundidad y formato antes de sustituir la anterior. Para deshacer se
+  conserva temporalmente el archivo anterior en la misma carpeta con extensión .undo.
+- En MP4, MOV, M4V, 3GP y 3G2 con una sola pista de vídeo y una matriz compatible se actualizan
+  los 36 bytes de orientación de la pista. Los fotogramas y las pistas de sonido quedan intactos.
+  Zenith View interpreta también el espejo al reabrir el vídeo. Algunas aplicaciones ignoran
+  esa indicación o la descartan al importar el archivo.
+- Con un formato incompatible puede aparecer **Solo vista**. Por ejemplo, los GIF animados,
+  TIFF de varias páginas y MKV conservan el original. Un error de escritura se indica en pantalla.
 
 Pulsa **B** o el botón de miniaturas para abrir o cerrar la tira. Se desliza durante 180 ms en
 ambos sentidos y frena al final. Al invertir la dirección parte de su posición actual.
 Al ocultarla se conservan hasta 72 miniaturas de la carpeta para reutilizarlas al volver a abrir.
+En vídeo se mueve una única capa opaca de altura constante sobre el reproductor.
+Las etiquetas de navegación muestran **Re Pág** y **Av Pág** en ambos modos.
 Al pasar de foto a vídeo los controles se muestran desde el primer fotograma de la barra.
 Mientras se reproduce un vídeo, tras tres segundos sin actividad queda solo la línea de progreso
 al pie de la ventana. La bajada dura 180 ms. Al mover el ratón o pausar, la línea se desvanece
@@ -100,7 +116,8 @@ puedes quitarlo en **Aplicaciones instaladas**. La desinstalación también reti
 | Ctrl+C | Copiar imagen | Ctrl+C | Copiar archivo de vídeo |
 | T | Fondo de transparencia | M | Silenciar |
 | | | , . | Fotograma anterior / siguiente |
-| Ctrl+S | Guardar cambios | Mayús + , . | Más lenta / más rápida |
+| Ctrl+Z | Deshacer giro o espejo | Ctrl+Z | Deshacer giro o espejo |
+| Ctrl+Mayús+S | Exportar cambios de vista | Mayús + , . | Más lenta / más rápida |
 | | | Re Pág / Av Pág | Archivo anterior / siguiente |
 | Clic | Mostrar / ocultar barra | Clic / doble clic | Pausa / pantalla completa |
 | Clic derecho | Menú | Clic derecho | Menú |
@@ -132,7 +149,7 @@ $llvm = Join-Path $work 'llvm-mingw-20261215-ucrt-x86_64'
 .\build.ps1 -LlvmMingw $llvm -WorkDir $work -Prueba
 ```
 
-La prueba requiere FFmpeg con libx264. Genera un JPEG y dos MP4, uno con orientación de móvil.
+La prueba requiere FFmpeg con libx264. Genera fotos JPEG, PNG, BMP y TIFF y dos MP4, uno con orientación de móvil.
 Verifica la identidad del ejecutable,
 el guardado de preferencias, la decodificación WIC y la reproducción hasta el final en mpv.
 En ventanas ocultas comprueba los botones de ventana, bienvenida, foto, vídeo, recorte, información
@@ -150,7 +167,10 @@ el cambio de acento con el vídeo pausado y la transparencia entre los botones d
 Se prueban los laterales sin botones, la información de cámara, los giros,
 el espejo y el reinicio de la orientación al navegar. La prueba inspecciona el mapa de bits,
 el texto y la lista de archivos en memoria sin escribir en el portapapeles de Windows.
-Al terminar compara las huellas de los archivos de prueba con las originales.
+Las pruebas de escritura usan copias desechables. Comprueban el espejo por píxeles, la reapertura,
+la restauración del original y que los cambios en el vídeo se limiten a la matriz de orientación.
+Se comprueba que la tira de vídeo permanece opaca y conserva el mismo contenido al desplazarse.
+Al terminar compara las huellas de los archivos de referencia con las originales.
 Usa un registro privado para probar el alta, la actualización y la baja de las 35 asociaciones.
 La prueba de registro deja fuera los accesos del menú Inicio y la elección del visor predeterminado.
 

@@ -1,4 +1,4 @@
-Zenith View 0.4.0 para Windows x64
+Zenith View 0.5.0 para Windows x64
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
@@ -11,7 +11,12 @@ PROBAR
   un hexadecimal como #FF4017 o abrir la paleta. «Azul cielo» recupera el color original.
   El acento se guarda solo en Zenith View. Los menús siguen el modo claro u oscuro de Windows.
   Ctrl+C copia la foto tal como está orientada o el archivo de vídeo original. El botón Copiar del panel
-  de información copia sus datos como texto. En vídeo, los giros y el espejo solo afectan a la vista actual.
+  de información copia sus datos como texto.
+  L, R y H guardan los giros y el espejo directamente en fotos y vídeos compatibles.
+  Ctrl+Z deshace el último giro o espejo mientras sigues en ese archivo.
+  Los JPEG usan EXIF. Los PNG, BMP y TIFF compatibles se guardan en su formato original.
+  MP4 y MOV con una pista de vídeo compatible guardan la orientación sin recomprimir.
+  Algunos reproductores o servicios pueden ignorar el espejo. «Solo vista» indica que el archivo no cambió.
   Usa las flechas de la barra inferior o el teclado para pasar a otro archivo. Los laterales quedan libres.
   Durante la reproducción, tras tres segundos sin actividad solo queda la línea de progreso abajo.
   Al mover el ratón o pausar, la línea se desvanece abajo y reaparece junto con los botones.
@@ -34,9 +39,9 @@ REQUISITOS
   Windows 10 u 11 de 64 bits.
 
 ATAJOS
-  ← →  anterior / siguiente      Rueda  zoom              0  ajustar     1  tamaño real
+  Re Pág / Av Pág  anterior / siguiente      Rueda  zoom              0  ajustar     1  tamaño real
   L / R  girar 90°               H  espejo                Ctrl+C  copiar
-  Fotos: C  recortar             Ctrl+S  guardar
+  Fotos: C  recortar             Ctrl+Z  deshacer el último giro o espejo en foto o vídeo
   B  miniaturas                  I  información           T  fondo de transparencia
   F  pantalla completa           Supr  a la Papelera      Ctrl+E  mostrar en el Explorador
   Vídeo: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad

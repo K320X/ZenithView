@@ -221,7 +221,7 @@ struct CaptionTests {
                 Gesture(app.hwnd_, xy(b.rect), xy(other.rect), ButtonTarget{b.action}, actions);
             }
         };
-        app.flipH_ = true; // include the Save button
+        app.flipH_ = true;
         toolbar();
         app.flipH_ = false;
         const auto viewport=app.GetViewportRect();
@@ -291,6 +291,13 @@ struct CaptionTests {
                 {ToolAction::Fullscreen, Player::ItemFullscreen}, {ToolAction::Delete, Player::ItemDelete}}) {
             auto b = std::find_if(app.buttons_.begin(),app.buttons_.end(),[&](const UiButton& v){return v.action==act;});
             check(b!=app.buttons_.end(), "missing common photo control");
+            if (act==ToolAction::Prev || act==ToolAction::Next) {
+                const wchar_t* expected=act==ToolAction::Prev ? L"Archivo anterior (Re Pág)" : L"Archivo siguiente (Av Pág)";
+                const auto items=p.BottomItems();
+                auto v=std::find_if(items.begin(),items.end(),[&](const auto& item){return item.id==id;});
+                check(b->tooltip==std::wstring(expected) && v!=items.end() && !wcscmp(v->tip,expected),
+                      "same page key hint in both modes");
+            }
             auto fromPhoto = Center(b->rect,p.dpi_), fromVideo = Control(p,id);
             check(GET_X_LPARAM(fromPhoto)==GET_X_LPARAM(fromVideo), "horizontal alignment");
             const int baseline = p.Px(540-STRIP_HEIGHT)-p.Px(p.kBotH);
@@ -379,6 +386,29 @@ struct CaptionTests {
         p.ContinueStrip(1);
         p.Layout();
         check(p.StripPixels()==p.Px(STRIP_HEIGHT), "strip shown");
+        check(p.strip_.presentedAlpha==255 && p.strip_.h==p.Px(STRIP_HEIGHT),"full video strip surface");
+        const auto count=(size_t)p.strip_.w*p.strip_.h;
+        const auto original=static_cast<const unsigned*>(p.strip_.bits);
+        std::vector<unsigned> snapshot(original,original+count);
+        check(std::all_of(snapshot.begin(),snapshot.end(),[](auto n){return (n>>24)==255;}),
+              "strip has no holes to old parent pixels");
+        const auto openAt=ViewerBar::Milliseconds();
+        p.ContinueStrip(0);
+        p.UpdateStrip(true,openAt);
+        int previous=0;
+        for (int step=1;step<=12;step++) {
+            p.OnAnimTimer(openAt+15*step);
+            RECT area{},layer{};
+            GetClientRect(app.hwnd_,&area);
+            GetWindowRect(p.strip_.hwnd,&layer);
+            MapWindowPoints(nullptr,app.hwnd_,(POINT*)&layer,2);
+            check(layer.top==area.bottom-p.StripPixels() && p.StripPixels()>=previous &&
+                  layer.bottom-layer.top==p.Px(STRIP_HEIGHT),"single strip moves as a unit");
+            check(p.strip_.bits==original && std::equal(snapshot.begin(),snapshot.end(),original),
+                  "no accumulated borders or repeated thumbnails");
+            previous=p.StripPixels();
+        }
+        std::cout << "OK: opaque video thumbnail layer and identical content across 12 positions\n";
         check(p.timeline_.bits && p.bottom_.bits, "render controls and seek line");
         app.BuildWindowButtons(app.GetClientDips());
         app.mouseX_=app.mouseY_=-1000;
@@ -431,7 +461,7 @@ struct CaptionTests {
         RECT before{},after{};
         GetClientRect(p.hostWnd_,&before);
         auto hidden = [&]() {
-            const auto begin=GetTickCount64();
+            const auto begin=ViewerBar::Milliseconds();
             p.lastActivity_=begin-3100;
             p.hoverPart_=Player::Part::Bottom;
             check(!p.HudWanted(begin),"stationary cursor does not prevent hiding");
@@ -445,7 +475,7 @@ struct CaptionTests {
                   "progress flush with bottom edge");
         };
         auto reveal = [&](int inset) {
-            const auto begin=GetTickCount64();
+            const auto begin=ViewerBar::Milliseconds();
             const int lower=p.lastRailY_;
             const int anchor=before.bottom-inset-p.Px(p.kBotH);
             const int upper=anchor+p.Px(ViewerBar::Layout(p.HudW(),p.kBotH).box.top)-p.Px(7)-p.Px(1.5f);
@@ -484,7 +514,7 @@ struct CaptionTests {
         check(p.PointerActivity({20,34}) && p.HudWanted(), "movement wakes controls");
         reveal(p.Px(STRIP_HEIGHT));
         // Interrupt a downward slide and skip the exact transparent tick.
-        const auto start=GetTickCount64();
+        const auto start=ViewerBar::Milliseconds();
         p.lastActivity_=start-3100;
         p.OnAnimTimer(start);
         p.OnAnimTimer(start+45);
@@ -513,7 +543,7 @@ struct CaptionTests {
         check(!p.hudMotion_.Moving() && p.hudAlpha_==1.f && p.bottom_.presentedAlpha==255 &&
               p.timeline_.presentedAlpha==255,"file changes start with the whole bar visible");
         p.ResetFileState();
-        p.lastActivity_=GetTickCount64();
+        p.lastActivity_=ViewerBar::Milliseconds();
         std::cout << "OK: native Direct2D overlays, idle, 50/100ms synchronized fade with/without strip, reversal\n";
     }
 
@@ -544,14 +574,41 @@ struct CaptionTests {
 
     static void PhotoMenu(PachiriApp& app, const fs::path& path) {
         app.EnsureWicFactory();
-        check(LoadImageFile(app.wicFactory_.Get(),path.wstring(),app.image_),"open test photo for menu");
-        app.image_.path=path.wstring();
+        const auto copy=path.parent_path()/L"edición automática.jpg";
+        fs::copy_file(path,copy);
+        auto bytes=[](const fs::path& file) {
+            std::vector<uint8_t> v;
+            check(ReadFileBytes(file.wstring(),v),"read edited photo");
+            return v;
+        };
+        auto open=[&](const fs::path& f) {
+            app.folderFiles_={f.wstring()};
+            app.currentIndex_=0;
+            check(LoadImageFile(app.wicFactory_.Get(),f.wstring(),app.image_),"open test photo for menu");
+        };
+        open(copy);
+        const auto jpegBefore=bytes(copy);
+        for (bool big : {true,false}) {
+            auto sample=jpegBefore;
+            std::vector<uint8_t> header={0xff,0xe1,0,22,'E','x','i','f',0,0,'M','M',0,42,0,0,0,8,0,0,0,0,0,0};
+            if (!big) {
+                header[10]=header[11]='I';
+                std::swap(header[12],header[13]); std::swap(header[14],header[17]);
+            }
+            sample.insert(sample.begin()+2,header.begin(),header.end());
+            const auto info=ParseJpeg(sample);
+            check(info.hasExif && !info.orientPatchable && WriteJpegOrientation(sample,info,7) &&
+                  ParseJpeg(sample).orientation==7,"extend EXIF directory with no orientation tag");
+        }
         CommonMenu(app.BuildPhotoMenu(),false,false);
         app.PhotoCommand(MediaMenu::Right);
+        check(ParseJpeg(bytes(copy)).orientation==6,"JPEG right saved immediately");
         app.PhotoCommand(MediaMenu::Mirror);
+        check(ParseJpeg(bytes(copy)).orientation==5,"JPEG horizontal after right");
+        open(copy);
         app.PhotoCommand(MediaMenu::Info);
-        check(app.rotationSteps_==1 && app.flipH_ && !app.infoSections_.empty(),"photo actions reuse toolbar");
-        CommonMenu(app.BuildPhotoMenu(),true,true);
+        check(!app.rotationSteps_ && !app.flipH_ && !app.infoSections_.empty(),"no pending photo edits");
+        CommonMenu(app.BuildPhotoMenu(),true,false);
         bool bitmap=false;
         app.testClipboard_=[&](UINT format,HGLOBAL data) {
             if (format==CF_DIB) {
@@ -567,8 +624,38 @@ struct CaptionTests {
         app.testClipboard_={};
         for (auto key : {'I','H','L'}) SendMessageW(app.hwnd_,WM_KEYDOWN,key,0);
         check(!app.settings_.showInfo && !app.flipH_ && app.rotationSteps_==0,"photo shortcuts");
+        check(ParseJpeg(bytes(copy)).orientation==1 && app.image_.width==320,"photo shortcuts persist");
+        const auto before=bytes(copy);
+        app.PhotoCommand(MediaMenu::Mirror);
+        check(ParseJpeg(bytes(copy)).orientation==2 && app.photoUndo_.Restore(copy.wstring()) &&
+              bytes(copy)==before,"undo restores exact JPEG");
+        open(copy);
+        SetFileAttributesW(copy.c_str(),FILE_ATTRIBUTE_READONLY);
+        app.PhotoCommand(MediaMenu::Right);
+        SetFileAttributesW(copy.c_str(),FILE_ATTRIBUTE_NORMAL);
+        check(bytes(copy)==before,"read-only original intact");
+        for (auto extension : {L".png",L".bmp",L".tiff",L" alpha.png",L" 16.png"}) {
+            const auto file=path.parent_path()/(std::wstring(L"pixel test")+extension);
+            open(file);
+            const UINT depth=app.image_.srcBitsPerChannel;
+            auto& src=app.image_.frames.front();
+            const auto w=src.width,h=src.height;
+            const auto data=std::move(src.pixels);
+            app.PhotoCommand(MediaMenu::Mirror);
+            open(file);
+            auto& dst=app.image_.frames.front();
+            check(w==dst.width && h==dst.height && app.image_.srcBitsPerChannel==depth,"restored dimensions and bit depth");
+            for (size_t y=0;y<h;y++) for (size_t x=0;x<w;x++)
+                check(!memcmp(data.data()+(y*w+x)*4,dst.pixels.data()+(y*w+w-1-x)*4,4),
+                      "mirror all pixels on disk");
+            app.PhotoCommand(MediaMenu::Left);
+            open(file);
+            check(app.image_.width==h && app.image_.height==w,"rotation after mirror");
+        }
+        app.photoUndo_.Clear();
+        app.folderFiles_={path.wstring(),L"video.mp4"};
         app.image_=LoadedImage{};
-        std::cout << "OK: photo menu, I/L/H, rotated bitmap payload, isolated clipboard\n";
+        std::cout << "OK: JPEG, PNG, BMP and TIFF autosave, reload, undo and protected originals\n";
     }
 
     static void VideoMenu(PachiriApp& app, Player& p, const fs::path& clip, bool portrait) {
@@ -750,5 +837,38 @@ struct CaptionTests {
         up(Player::ItemPlay);
         check(!paused(), "play on up");
         std::cout << "OK: playback, mute, seek, volume and dragging using the test MP4\n";
+        for (const auto& source : {clip,mobile}) {
+            const auto file=clip.parent_path()/(source==clip ? L"mirror.mp4" : L"mobile.mov");
+            fs::copy_file(source,file);
+            auto bytes=[&]() {
+                std::vector<uint8_t> v;
+                check(ReadFileBytes(file.wstring(),v),"read movie fixture");
+                return v;
+            };
+            const auto initial=bytes();
+            p.ResetFileState();
+            p.loaded_=false;
+            load(file);
+            p.path_=file.wstring();
+            p.movie_=Edit::Movie::Open(p.path_);
+            const auto before=p.movie_;
+            check(before.Valid(),"track matrix found");
+            p.HandleKey('H',false,false);
+            auto disk=Edit::Movie::Open(p.path_);
+            check(disk.Reflected() && disk.orientation==ComposeOrientation(before.orientation,0,true),
+                  "movie persisted reflection");
+            const auto after=bytes();
+            check(initial.size()==after.size() && std::equal(initial.begin(),initial.begin()+before.offset,after.begin()) &&
+                  std::equal(initial.begin()+before.offset+36,initial.end(),after.begin()+before.offset+36),
+                  "audio, encoded frames and other atoms identical");
+            p.HandleKey('Z',true,false);
+            check(bytes()==initial,"Ctrl+Z restores original video byte for byte");
+            p.HandleKey('R',false,false);
+            check(Edit::Movie::Open(p.path_).orientation==ComposeOrientation(before.orientation,1,false),
+                  "rotation saved on disk, respecting camera orientation");
+            p.ResetFileState();
+            p.loaded_=false;
+        }
+        std::cout << "OK: persistent movie matrix, no changes to audio or video samples, exact undo\n";
     }
 };
