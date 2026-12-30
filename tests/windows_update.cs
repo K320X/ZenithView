@@ -13,6 +13,9 @@ internal static class UpdateChecks {
         throw new Exception("Expected rejection");
     }
     static void Test(string package, string previous, string root) {
+        var framework=(System.Runtime.Versioning.TargetFrameworkAttribute)Attribute.GetCustomAttribute(
+            typeof(ZenithUpdate).Assembly,typeof(System.Runtime.Versioning.TargetFrameworkAttribute));
+        Check(framework!=null && framework.FrameworkName==".NETFramework,Version=v4.8");
         var video=Path.Combine(root,"Vídeo de prueba & 100%.mp4");
         using (var state=new MemoryStream()) {
             Check(ZenithUpdate.ReadRestart(state,previous)==null);

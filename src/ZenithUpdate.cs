@@ -16,6 +16,10 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
+// csc.exe is invoked directly, without a project file. Tell the runtime
+// which framework to target so HTTPS follows Windows' TLS defaults.
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+
 internal static class ZenithUpdate {
     const string Repo = "K320X/ZenithView";
     const string Channel = "windows-updates";

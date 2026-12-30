@@ -223,6 +223,7 @@ enum class CropHandle {
 
 constexpr UINT_PTR TIMER_ANIM_GIF = 1;
 constexpr UINT_PTR TIMER_HUD_FADE = 2;
+constexpr UINT_PTR TIMER_WELCOME = 3;
 
 constexpr float TOPBAR_HEIGHT = 36.0f;
 constexpr float WINBTN_W      = 44.0f;
@@ -720,7 +721,6 @@ private:
     void ReleaseDeviceResources() {
         frameBitmaps_.clear();
         ClearThumbCache();
-        welcomeIcon_.Reset();
         checkerBrush_.Reset();
         scrimBrush_.Reset();
         brush_.Reset();
@@ -2294,7 +2294,7 @@ private:
             float total = gap * (float)(defs.size() - 1);
             for (const Def& d : defs) total += d.w;
             float x = (sz.width - total) * 0.5f;
-            const float y = sz.height * 0.5f + 34.0f;
+            const float y = WelcomeCenter(sz) + 34.0f;
             for (size_t i = 0; i < defs.size(); ++i) {
                 UiButton b;
                 b.action = defs[i].act;
@@ -2501,6 +2501,9 @@ private:
         } else if (image_.frames.empty() && folderFiles_.empty()) {
             DrawEmptyState(rt_.Get(),sz);
             DrawTopOverlay(sz, 1.0f, 1.0f);
+            // Only a visible welcome frame can request another. Opening media
+            // or displaying the install/update panel stops the sequence.
+            if (AnimateWelcome()) SetTimer(hwnd_,TIMER_WELCOME,33,nullptr);
         } else if (!image_.frames.empty() && !frameBitmaps_.empty()) {
             DrawImageCanvas();
             if (cropMode_) {
@@ -2630,30 +2633,24 @@ private:
         }
     }
 
-    // Keep the welcome artwork off the path for opening a picture or a movie.
-    void DrawWelcomeIcon(ID2D1RenderTarget* canvas,D2D1_SIZE_F sz) {
-        if (sz.height < 410.0f) return;
-        if (!welcomeIcon_ && EnsureWicFactory()) {
-            HICON icon = static_cast<HICON>(LoadImageW(hInst_, MAKEINTRESOURCEW(101), IMAGE_ICON, 128, 128, 0));
-            if (!icon) return;
-            ComPtr<IWICBitmap> bitmap;
-            const HRESULT loaded = wicFactory_->CreateBitmapFromHICON(icon, &bitmap);
-            DestroyIcon(icon);
-            if (FAILED(loaded)) return;
-            ComPtr<IWICBitmapSource> source;
-            if (SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, bitmap.Get(), &source))) {
-                canvas->CreateBitmapFromWicBitmap(source.Get(), &welcomeIcon_);
-            }
-        }
-        if (!welcomeIcon_) return;
-        const float cx = sz.width * 0.5f, cy = sz.height * 0.5f - 115.0f;
-        canvas->DrawBitmap(welcomeIcon_.Get(), D2D1::RectF(cx - 36, cy - 36, cx + 36, cy + 36));
+    // Keep the actual visible block centred. Use this same origin for
+    // drawing and hit testing, including the shorter installed welcome.
+    float WelcomeCenter(D2D1_SIZE_F sz) const {
+        const bool note=setup_==Setup::Offer || setup_==Setup::Incomplete ||
+                        (setup_==Setup::Done && offerDefaults_) || !setupNote_.empty();
+        return sz.height*.5f-(note ? 32.f : 10.f);
     }
 
-    void DrawEmptyState(ID2D1RenderTarget* canvas,D2D1_SIZE_F sz) {
+    bool AnimateWelcome() const {
+        return welcomeMotion_ && !minimized_ && !updatePanel_.Active() &&
+               !loadFailed_ && image_.frames.empty() && folderFiles_.empty() &&
+               !VideoActive() && IsWindowVisible(hwnd_);
+    }
+
+    void DrawEmptyState(ID2D1RenderTarget* canvas,D2D1_SIZE_F sz,ULONGLONG now=ViewerBar::Milliseconds()) {
         if (!EnsureTextFormats()) return;
-        Welcome::Panorama(canvas,d2dFactory_.Get(),brush_.Get(),sz,accent_);
-        DrawWelcomeIcon(canvas,sz);
+        Welcome::Panorama(canvas,d2dFactory_.Get(),brush_.Get(),sz,accent_,welcomeMotion_ ? now : 0);
+        const float y=WelcomeCenter(sz);
         const bool done = setup_ == Setup::Done;
         const std::wstring title = done ? ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado" : ZENITH_TITLE;
         const std::wstring sub = done ? L"Ya puedes abrirlo desde el menú Inicio."
@@ -2664,17 +2661,17 @@ private:
         if (done && offerDefaults_) note = L"Se abrirá Configuración de Windows para que lo confirmes.";
 
         brush_->SetColor(Palette::TextPrimary());
-        D2D1_RECT_F titleRc = D2D1::RectF(0, sz.height * 0.5f - 64.0f, sz.width, sz.height * 0.5f - 14.0f);
+        D2D1_RECT_F titleRc = D2D1::RectF(0, y - 64.0f, sz.width, y - 14.0f);
         canvas->DrawTextW(title.c_str(), (UINT32)title.size(), tfTitle_.Get(), titleRc, brush_.Get());
 
         brush_->SetColor(D2D1::ColorF(0xe0d9d7));
-        D2D1_RECT_F subRc = D2D1::RectF(0, sz.height * 0.5f - 8.0f, sz.width, sz.height * 0.5f + 22.0f);
+        D2D1_RECT_F subRc = D2D1::RectF(0, y - 8.0f, sz.width, y + 22.0f);
         canvas->DrawTextW(sub.c_str(), (UINT32)sub.size(), tfUi_.Get(), subRc, brush_.Get());
 
         if (!note.empty()) {
             brush_->SetColor(D2D1::ColorF(0xccc4c2));
             const float w = (std::min)(sz.width - 40.0f, 420.0f);
-            D2D1_RECT_F noteRc = D2D1::RectF((sz.width - w) * 0.5f, sz.height * 0.5f + 80.0f, (sz.width + w) * 0.5f, sz.height * 0.5f + 124.0f);
+            D2D1_RECT_F noteRc = D2D1::RectF((sz.width - w) * 0.5f, y + 80.0f, (sz.width + w) * 0.5f, y + 124.0f);
             canvas->DrawTextW(note.c_str(), (UINT32)note.size(), tfUi_.Get(), noteRc, brush_.Get());
         }
 
@@ -3425,6 +3422,15 @@ private:
             }
             break;
 
+        case WM_CREATE:
+        case WM_SETTINGCHANGE:
+        case WM_SHOWWINDOW:
+            if (msg==WM_SHOWWINDOW && !wp) KillTimer(hwnd_,TIMER_WELCOME);
+            else {
+                SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&welcomeMotion_,0);
+                if (folderFiles_.empty()) InvalidateRect(hwnd_,nullptr,FALSE);
+            }
+            break;
         case WM_DISPLAYCHANGE:
             GetLargestMonitorSize(previewMaxW_, previewMaxH_);
             break;
@@ -3483,6 +3489,7 @@ private:
             CancelButtonPress();
             if (wp == SIZE_MINIMIZED) {
                 minimized_ = true;
+                KillTimer(hwnd_,TIMER_WELCOME);
                 KillTimer(hwnd_, TIMER_ANIM_GIF); // no GIF work while nobody can see it
                 return 0;
             }
@@ -3561,6 +3568,11 @@ private:
             return 0;
 
         case WM_TIMER: {
+            if (wp==TIMER_WELCOME) {
+                KillTimer(hwnd_,TIMER_WELCOME);
+                if (AnimateWelcome()) InvalidateRect(hwnd_,nullptr,FALSE);
+                return 0;
+            }
             if (wp==Updates::DailyTimer) { updatePanel_.Automatic(hwnd_); return 0; }
             if (wp==Updates::BackgroundTimer) {
                 updatePanel_.PollBackground(hwnd_,!cropMode_ && setup_!=Setup::Working && !GetCapture() &&
@@ -3965,6 +3977,7 @@ private:
         }
 
         case WM_DESTROY:
+            KillTimer(hwnd_,TIMER_WELCOME);
             KillTimer(hwnd_,Updates::DailyTimer);
             KillTimer(hwnd_,Updates::BackgroundTimer);
             updatePanel_.Close();
@@ -3990,7 +4003,6 @@ private:
     ComPtr<ID2D1HwndRenderTarget> rt_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1BitmapBrush> checkerBrush_;
-    ComPtr<ID2D1Bitmap> welcomeIcon_;
     ComPtr<IDWriteTextFormat> tfUi_;
     ComPtr<IDWriteTextFormat> tfUiBold_;
     ComPtr<IDWriteTextFormat> tfTopTitle_;
@@ -4028,6 +4040,7 @@ private:
     ComPtr<ID2D1PathGeometry> rotLeftGeo_;
     ComPtr<ID2D1PathGeometry> rotRightGeo_;
     bool animTimerOn_ = false;
+    BOOL welcomeMotion_ = TRUE;
     bool zoomAnimActive_ = false;
     ViewerBar::Motion percentZoom_;
     bool zoomToFit_=false;

@@ -260,6 +260,10 @@ struct CaptionTests {
         app.cropMode_ = false;
         app.image_.frames.clear();
         app.setup_ = PachiriApp::Setup::Offer;
+        check(!app.AnimateWelcome(),"hidden welcome does not run an animation timer");
+        check(Welcome::Twinkle(0,0,.5f)<.01f && Welcome::Twinkle(725,0,.5f)>.99f &&
+              Welcome::Twinkle(0,0,4.5f)>.31f && Welcome::Twinkle(725,0,4.5f)<.69f,
+              "welcome twinkle retains the small star pulse and softens large stars");
         toolbar();
         app.setup_ = PachiriApp::Setup::Working;
         app.BuildButtons();

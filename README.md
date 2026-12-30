@@ -12,7 +12,7 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 
 ## Descargar para Windows
 
-**[Descargar Zenith View 1.0.0 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.0/ZenithView-1.0.0-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
+**[Descargar Zenith View 1.0.1 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.1/ZenithView-1.0.1-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
 
 1. Extrae el ZIP completo en una carpeta donde puedas escribir.
 2. Abre **ZenithView.exe**. El visor funciona con todas sus herramientas desde esa carpeta.
@@ -26,6 +26,10 @@ certificado Authenticode. El canal de actualizaciones tiene su propia firma.
 ## Primeros pasos
 
 ![Inicio de Zenith View con el paisaje de montaña y las opciones Abrir archivo e Instalar](docs/inicio.png)
+
+Las estrellas de la bienvenida tintinean al ritmo de las pantallas de actualización.
+El brillo cambia menos en las grandes. La animación se detiene al minimizar, abrir un
+archivo o desactivar los efectos de animación de Windows.
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto.
 Las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,

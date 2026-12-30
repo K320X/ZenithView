@@ -255,8 +255,7 @@ class Panel {
                                          {275,56},{324,33},{65,32},{236,58},{301,42}};
         for (unsigned i=0;i<std::size(stars);++i) {
             const auto p=stars[i];
-            const unsigned period=1450+(i*269)%1270;
-            const float f=.5f-.5f*std::cos((elapsed%period)*6.2831853f/period+i*2.35f);
+            const float f=Appearance::StarPulse(elapsed,i);
             b->SetColor(ColorF(Appearance::Mix(color,0xffffff,(unsigned)std::lround(34*f*f)),.2f+.8f*f));
             const float r=.95f*(.75f+.62f*f);
             t->FillEllipse(Ellipse(p,r,r),b);

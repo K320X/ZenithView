@@ -12,6 +12,12 @@ using RGB24 = unsigned; // 0xRRGGBB, never a Win32 COLORREF
 constexpr RGB24 ZenithOrange = 0xff4017;
 constexpr RGB24 Sky = 0x9cdafa;
 
+// Independent phases shared by the welcome sky and the update dialogs.
+inline float StarPulse(unsigned long long elapsed, unsigned index) {
+    const unsigned period=1450+(index*269)%1270;
+    return .5f-.5f*std::cos((elapsed%period)*6.2831853f/period+index*2.35f);
+}
+
 template<class C>
 inline std::optional<RGB24> Parse(std::basic_string_view<C> text) {
     auto space=[](C c) { return c==' ' || c=='\t' || c=='\n' || c=='\r'; };

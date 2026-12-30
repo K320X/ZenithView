@@ -3,12 +3,18 @@
 #include <d2d1.h>
 #include <wrl/client.h>
 #include <initializer_list>
+#include <algorithm>
 
-// A wider view of the mountains from the installer. Only paint an empty
-// welcome screen. No textures, network, random changes on redraw or idle timer.
+// The same sky on every redraw. Only the brightness and size of stars change.
 namespace Welcome {
+inline float Twinkle(ULONGLONG elapsed,unsigned index,float radius) {
+    // Keep the smallest points lively. The large four-point stars vary less.
+    const float strength=1-.64f*std::clamp((radius-.95f)/.61f,0.f,1.f);
+    return .5f+(Appearance::StarPulse(elapsed,index)-.5f)*strength;
+}
+
 inline void Panorama(ID2D1RenderTarget* canvas,ID2D1Factory* factory,ID2D1SolidColorBrush* ink,
-                     D2D1_SIZE_F size,const Appearance::Style& style) {
+                     D2D1_SIZE_F size,const Appearance::Style& style,ULONGLONG elapsed) {
     using namespace D2D1;
     using Microsoft::WRL::ComPtr;
     if (!factory || !canvas || !ink || size.width<=0 || size.height<=0) return;
@@ -27,16 +33,23 @@ inline void Panorama(ID2D1RenderTarget* canvas,ID2D1Factory* factory,ID2D1SolidC
     wash(511*sy,864*sx,504*sy,{{0,ColorF(tint(37))},{.46f,ColorF(tint(15))},{1,ColorF(0x141417)}});
     unsigned seed=17;
     auto random=[&] { seed=1664525u*seed+1013904223u; return (seed>>8)/16777216.f; };
+    const auto starlight=Appearance::Mix(color,0xffe6d3,61);
     for (int i=0;i<196;++i) {
         const float x=random()*size.width,y=random()*(430*sy),f=random(),opacity=.18f+.69f*random();
         if (std::abs(x-size.width*.5f)<188 && y>size.height*.5f-161) continue;
-        ink->SetColor(ColorF(Appearance::Mix(color,0xffe6d3,61),opacity));
-        const float r=.42f+f*f*f*1.14f;
-        if (i%17) canvas->FillEllipse(Ellipse(Point2F(x,y),r,r),ink);
-        else {
-            canvas->FillEllipse(Ellipse(Point2F(x,y),1.25f,1.25f),ink);
-            canvas->DrawLine(Point2F(x-3.6f,y),Point2F(x+3.6f,y),ink,1);
-            canvas->DrawLine(Point2F(x,y-4.5f),Point2F(x,y+4.5f),ink,1);
+        const bool point=i%17!=0;
+        const float radius=point ? .42f+f*f*f*1.14f : 4.5f;
+        const float light=Twinkle(elapsed,i,radius);
+        const float alpha=(.2f+.8f*light)*(point ? .34f+.75f*opacity : 1.f);
+        ink->SetColor(ColorF(Appearance::Mix(starlight,0xffffff,(unsigned)std::lround(34*light*light)),alpha));
+        if (point) {
+            const float r=radius*(.75f+.62f*light);
+            canvas->FillEllipse(Ellipse(Point2F(x,y),r,r),ink);
+        } else {
+            const float s=.64f+.9f*light;
+            canvas->FillEllipse(Ellipse(Point2F(x,y),s,s),ink);
+            canvas->DrawLine(Point2F(x-3.6f*s,y),Point2F(x+3.6f*s,y),ink,s);
+            canvas->DrawLine(Point2F(x,y-4.5f*s),Point2F(x,y+4.5f*s),ink,s);
         }
     }
 
