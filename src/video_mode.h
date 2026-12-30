@@ -345,7 +345,10 @@ public:
     bool CancelButtonPress() {
         if (!buttonPress_.Active()) return false;
         const bool top = buttonPress_.Owns(topWnd_);
+        const bool seek = buttonPress_.Pressed(ItemSeek);
         buttonPress_.Cancel();
+        if (seek) FinishScrub(false);
+        draggingVolume_=false;
         if (top) DrawTop(); else DrawBottom();
         return true;
     }
@@ -543,6 +546,8 @@ public:
     // Keyboard shortcuts while a video is open. Returns false for keys Pachiri itself should handle.
     bool HandleKey(WPARAM vk, bool ctrl, bool shift) {
         if (!mpv_) return false;
+        if (buttonPress_.Pressed(ItemSeek) &&
+            (vk==VK_SPACE || vk=='K' || vk==VK_LEFT || vk==VK_RIGHT)) return true;
         if (ctrl && vk=='Z') { UndoVideo(); return true; }
         if (speedMenu_ && vk == VK_ESCAPE) { CloseSpeedMenu(); return true; }
         if (const UINT cmd = MediaMenu::Shortcut(vk, ctrl)) {
@@ -609,6 +614,7 @@ private:
     static constexpr float kWinBtnW = 44.0f;
     static constexpr float kWinBtnH = 34.0f;
     static constexpr UINT_PTR kTimerAnim = 1;
+    static constexpr UINT_PTR kTimerPreview = 2;
 
     enum Item { ItemNone, ItemPrev, ItemPlay, ItemNext, ItemVolume, ItemVolSlider, ItemSeek, ItemSubs,
                 ItemAudio, ItemSpeed, ItemFullscreen, ItemThumbs, ItemDelete, ItemWinMore, ItemWinMin, ItemWinMax, ItemWinClose,
@@ -736,14 +742,16 @@ private:
                 auto* p = static_cast<mpv_event_property*>(e->data);
                 switch (e->reply_userdata) {
                 case 1: {
+                    if (buttonPress_.Pressed(ItemSeek) || GetTickCount64()<settlingUntil_) break;
                     double v = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0;
                     double old = timePos_;
-                    if (!draggingSeek_) Sample(v,GetTickCount64());
+                    Sample(v,GetTickCount64());
                     if (paused_ || (hudAlpha_ > 0.01f && std::floor(old) != std::floor(timePos_))) redrawBottom = true;
                     break;
                 }
                 case 2: duration_ = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0; redrawBottom = true; StartAnim(); break;
                 case 3:
+                    if (buttonPress_.Pressed(ItemSeek)) break;
                     paused_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data);
                     clockPos_ = timePos_;
                     clockTick_ = GetTickCount64();
@@ -782,6 +790,16 @@ private:
             case MPV_EVENT_PLAYBACK_RESTART:
                 // FILE_LOADED can arrive before the first frame is presented.
                 if (loaded_) SetWaitingForFrame(false);
+                // Discard position events queued by earlier previews. A restart
+                // for a superseded frame must not unlock the final seek.
+                if (settlingUntil_ && loaded_ && !buttonPress_.Pressed(ItemSeek)) {
+                    int seeking=0;
+                    if (api.get_property(mpv_,"seeking",MPV_FORMAT_FLAG,&seeking)>=0 && !seeking) {
+                        settlingUntil_=0;
+                        clockTick_=GetTickCount64();
+                        redrawBottom=true;
+                    }
+                }
                 break;
             case MPV_EVENT_VIDEO_RECONFIG:
             case MPV_EVENT_AUDIO_RECONFIG:
@@ -861,12 +879,12 @@ private:
         Activity();
     }
 
-    void SeekAbsolute(double sec, bool exact) {
+    void SeekAbsolute(double sec) {
         if (!mpv_ || !loaded_ || duration_ <= 0.0) return;
         sec = std::clamp(sec, 0.0, duration_);
         char buf[32];
         snprintf(buf, sizeof(buf), "%.3f", sec);
-        Command({ "seek", buf, exact ? "absolute+exact" : "absolute+keyframes" });
+        Command({ "seek", buf, "absolute+exact" });
         timePos_ = sec;
         clockPos_ = sec;
         clockTick_ = GetTickCount64();
@@ -1298,6 +1316,10 @@ private:
     }
 
     void ResetFileState() {
+        if (bottomWnd_) KillTimer(bottomWnd_,kTimerPreview);
+        if (buttonPress_.Pressed(ItemSeek)) buttonPress_.Cancel();
+        resumeAfterSeek_=false;
+        settlingUntil_=lastSeekTick_=0;
         movie_={};
         undoCmd_=0;
         canUnmirror_=false;
@@ -1561,6 +1583,7 @@ private:
     // Interpolate between mpv notifications instead of moving the line by
     // discrete frame steps. Stop predicting on stalls and snap on real seeks.
     double DisplayTime(ULONGLONG now) const {
+        if (buttonPress_.Pressed(ItemSeek) || now<settlingUntil_) return timePos_;
         if (eof_) return duration_;
         if (!clockTick_ || paused_ || draggingSeek_ || !loaded_) return timePos_;
         const double dt = (std::min)(now-clockTick_, 220ULL)/1000.;
@@ -2095,19 +2118,58 @@ private:
         return true;
     }
 
-    void ApplySeekDrag(float x, bool exact) {
-        auto items = BottomItems();
-        for (auto& it : items) if (it.id == ItemSeek) {
-            double frac = std::clamp((double)(x - it.r.left) / (std::max)(1.0f, it.r.right - it.r.left), 0.0, 1.0);
-            ULONGLONG now = GetTickCount64();
-            if (exact || now - lastSeekTick_ > 45) {
-                SeekAbsolute(duration_ * frac, exact);
-                lastSeekTick_ = now;
-            } else {
-                timePos_ = duration_ * frac;
-            }
+    double TrackTime(float x) const {
+        const auto track=Bar().Seek();
+        return duration_*std::clamp(double(x-track.left)/(std::max)(1.f,track.right-track.left),0.,1.);
+    }
+
+    void BeginScrub() {
+        // The last pause notification can predate a click on Play.
+        int stopped=paused_;
+        Api().get_property(mpv_,"pause",MPV_FORMAT_FLAG,&stopped);
+        if (!stopped && Api().set_property_string(mpv_,"pause","yes")<0) {
+            buttonPress_.Cancel();
+            return;
         }
+        resumeAfterSeek_=!stopped && !eof_;
+        paused_=true;
+        seekStart_=timePos_;
+        lastSeekTick_=settlingUntil_=0;
         DrawBottom();
+    }
+
+    void PreviewScrub() {
+        KillTimer(bottomWnd_,kTimerPreview);
+        if (!buttonPress_.Pressed(ItemSeek) || !draggingSeek_) return;
+        lastSeekTick_=GetTickCount64();
+        SeekAbsolute(timePos_);
+    }
+
+    void MoveScrub(float x) {
+        timePos_=TrackTime(x);
+        // Bound decoding work without losing the last position when the
+        // pointer stops between previews. The thumb itself follows every move.
+        const auto since=GetTickCount64()-lastSeekTick_;
+        if (since>=50 || !SetTimer(bottomWnd_,kTimerPreview,UINT(50-since),nullptr)) PreviewScrub();
+        DrawBottom();
+    }
+
+    void FinishScrub(bool commit,float x=0) {
+        if (bottomWnd_) KillTimer(bottomWnd_,kTimerPreview);
+        if (mpv_ && loaded_ && (commit || draggingSeek_)) {
+            SeekAbsolute(commit ? TrackTime(x) : seekStart_);
+            // Normally cleared by PLAYBACK_RESTART. Bound the guard in case
+            // the decoder cannot seek, or the chosen frame is already shown.
+            settlingUntil_=GetTickCount64()+750;
+        }
+        draggingSeek_=false;
+        if (resumeAfterSeek_ && mpv_ && loaded_ &&
+            Api().set_property_string(mpv_,"pause","no")>=0) {
+            paused_=false;
+            clockTick_=GetTickCount64();
+            StartAnim();
+        }
+        resumeAfterSeek_=false;
     }
 
     void ApplyVolumeDrag(float x) {
@@ -2330,6 +2392,7 @@ private:
             ProcessEvents();
             return 0;
         case WM_TIMER:
+            if (w==kTimerPreview && h==bottomWnd_) { PreviewScrub(); return 0; }
             if (w == kTimerAnim) {
                 // While the high-resolution one-shot is active it is the only
                 // clock for these layers. Fall back inside nested modal loops.
@@ -2373,7 +2436,7 @@ private:
                 draggingSeek_ = buttonPress_.Pressed(ItemSeek);
                 draggingVolume_ = buttonPress_.Pressed(ItemVolSlider);
             }
-            if (draggingSeek_) { ApplySeekDrag(x, false); return 0; }
+            if (draggingSeek_) { MoveScrub(x); return 0; }
             if (draggingVolume_) { ApplyVolumeDrag(x); return 0; }
             if (videoPressed_) {
                 // Dragging a zoomed video moves it, like a photo
@@ -2425,9 +2488,10 @@ private:
                 if (it != ItemWinMore) return 0;
             }
             if (it != ItemNone) {
-                if (it == ItemSeek && (!loaded_ || duration_ <= 0.0)) return 0;
+                if (it == ItemSeek && (!mpv_ || !loaded_ || duration_ <= 0.0)) return 0;
                 pressPt_ = pc;
                 buttonPress_.Begin(h, it);
+                if (buttonPress_.Pressed(ItemSeek)) BeginScrub();
                 return 0;
             }
             if (part == Part::Bottom && InButton(Bar().box,x,y)) return 0;
@@ -2461,11 +2525,12 @@ private:
                 float x, y;
                 PartCoords(part, ToParentClient(h, l), x, y);
                 const auto button = HitItem(part, x, y);
-                const bool seek = draggingSeek_, volume = draggingVolume_;
-                draggingSeek_ = draggingVolume_ = false;
+                const bool seek = buttonPress_.Pressed(ItemSeek), volume = draggingVolume_;
+                draggingVolume_ = false;
                 const bool click = buttonPress_.Finish(h, button);
-                if (seek || (click && button == ItemSeek)) {
-                    ApplySeekDrag(x, true);
+                if (seek) {
+                    FinishScrub(draggingSeek_ || click,x);
+                    DrawBottom();
                 } else if (volume || (click && button == ItemVolSlider)) {
                     ApplyVolumeDrag(x);
                     if (host_.volumeChanged) host_.volumeChanged(volume_, muted_);
@@ -2490,12 +2555,10 @@ private:
             if (buttonPress_.Owns(h)) CancelButtonPress();
             break;
         case WM_CAPTURECHANGED:
-            buttonPress_.CaptureChanged(h);
+            // Finish clears ownership before releasing capture. Only an
+            // unexpected loss should roll back the seek and restore pause.
+            if (buttonPress_.Owns(h)) CancelButtonPress();
             videoPressed_ = videoPanning_ = false;
-            if (draggingSeek_ || draggingVolume_) {
-                draggingSeek_ = draggingVolume_ = false;
-                DrawBottom();
-            }
             return 0;
         case WM_RBUTTONDOWN:
             if (speedMenu_) CloseSpeedMenu();
@@ -2594,6 +2657,9 @@ private:
     POINT lastMouse_{ -1, -1 };
     float mouseDipX_ = 0.0f;
     bool draggingSeek_ = false;
+    bool resumeAfterSeek_ = false;
+    double seekStart_ = 0;
+    ULONGLONG settlingUntil_ = 0;
     bool draggingVolume_ = false;
     ULONGLONG lastSeekTick_ = 0;
     std::wstring toastText_;

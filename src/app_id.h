@@ -4,11 +4,14 @@
 // These literals are shared with the resource compiler and the UTF-8 mpv API.
 #ifdef PACHIRI_TEST_BUILD
 #define ZENITH_ID "ZenithViewPrueba"
-#define ZENITH_NAME "Zenith View Prueba"
+#define ZENITH_NAME "ZenithView Prueba"
+#define ZENITH_UPDATE_PRODUCT "Zenith View Prueba"
 #define ZENITH_EXE "ZenithViewPrueba.exe"
 #else
 #define ZENITH_ID "ZenithView"
-#define ZENITH_NAME "Zenith View"
+#define ZENITH_NAME "ZenithView"
+// Version 1.0.3 and older verify this VERSIONINFO field before updating.
+#define ZENITH_UPDATE_PRODUCT "Zenith View"
 #define ZENITH_EXE "ZenithView.exe"
 #endif
 

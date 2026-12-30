@@ -1,12 +1,11 @@
 #pragma once
 
-// Installing, updating and uninstalling Zenith View from its own exe. There is no script to run: many PCs refuse them.
+// Installing, updating and uninstalling ZenithView from its own exe. There is no script to run: many PCs refuse them.
 // Everything is for the current user only, so it never needs administrator rights:
 //   %LOCALAPPDATA%\ZenithView                           the program, next to its settings.ini
 //   HKCU\Software\Classes and HKCU\Software\ZenithView  file types: "Abrir con" and Aplicaciones predeterminadas
 //   HKCU\...\CurrentVersion\Uninstall\ZenithView        its entry in Configuracion > Aplicaciones
-//   Zenith View.lnk                                      in the Start menu
-// None of this runs when a photo or a video is opened: see wWinMain.
+//   ZenithView.lnk                                       in the Start menu
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -68,6 +67,7 @@ inline constexpr Companion kCompanions[] = {
     { L"vulkan\\vulkan-1.dll", true },
     { L"vulkan\\VulkanRT-License.txt", false },
     { L"LICENSE.txt", false },
+    { L"LEEME.txt", false },
     { L"THIRD_PARTY_NOTICES.md", false },
 };
 
@@ -459,7 +459,7 @@ inline bool Register(std::wstring& error) {
     text(kUninstallKey, L"DisplayName", ZENITH_TITLE);
     text(kUninstallKey, L"DisplayVersion", PACHIRI_WIDE(PACHIRI_VERSION));
     text(kUninstallKey, L"DisplayIcon", exe + L",0");
-    text(kUninstallKey, L"Publisher", L"Zenith View");
+    text(kUninstallKey, L"Publisher", L"ZenithView");
     text(kUninstallKey, L"Comments", L"Versión independiente basada en Pachiri de DustHandler.");
     text(kUninstallKey, L"InstallLocation", InstallDir());
     text(kUninstallKey, L"InstallDate", today);
@@ -492,9 +492,25 @@ inline void Unregister() {
     RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
 }
 
+// A signed update replaces files without running the installer. Preserve a
+// user's custom shortcut arguments and never replace an unrelated shortcut.
+inline void RenameLegacyLink(const std::wstring& link,const std::wstring& exe) {
+    if (link.empty() || FileExists(link)) return;
+    const auto old=FolderOf(link)+L"\\" PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT) L".lnk";
+    if (!FileExists(old)) return;
+    ComPtr<IShellLinkW> sl;
+    ComPtr<IPersistFile> file;
+    wchar_t target[MAX_PATH]{};
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&sl))) &&
+        SUCCEEDED(sl.As(&file)) && SUCCEEDED(file->Load(old.c_str(),STGM_READ)) &&
+        sl->GetPath(target,MAX_PATH,nullptr,SLGP_RAWPATH)==S_OK && SameFile(target,exe))
+        MoveFileW(old.c_str(),link.c_str());
+}
+
 inline HRESULT CreateStartMenuLink() {
     const std::wstring link = StartMenuLink(), exe = InstalledExe();
     if (link.empty()) return E_FAIL;
+    RenameLegacyLink(link,exe);
     ComPtr<IShellLinkW> sl;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl));
     if (FAILED(hr)) return hr;
@@ -508,6 +524,34 @@ inline HRESULT CreateStartMenuLink() {
 }
 
 inline void TellExplorer() { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr); }
+
+inline bool UpgradeDisplayNames() {
+    auto replace=[](const std::wstring& key,const wchar_t* name,const wchar_t* before,const wchar_t* after) {
+        wchar_t value[128]{};
+        DWORD bytes=sizeof(value);
+        if (RegGetValueW(HKEY_CURRENT_USER,key.c_str(),name,RRF_RT_REG_SZ,nullptr,value,&bytes)!=ERROR_SUCCESS ||
+            wcscmp(value,before)!=0) return true;
+        return SetText(key,name,after)==ERROR_SUCCESS;
+    };
+    const auto old=PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT);
+    return replace(kOpenWithKey,L"FriendlyAppName",old,ZENITH_TITLE) &&
+           replace(std::wstring(kAppKey)+L"\\Capabilities",L"ApplicationName",old,ZENITH_TITLE) &&
+           replace(std::wstring(L"Software\\Classes\\")+kImageProgId,nullptr,
+                   L"Imagen (" PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT) L")",L"Imagen (" ZENITH_TITLE L")") &&
+           replace(std::wstring(L"Software\\Classes\\")+kVideoProgId,nullptr,
+                   L"Vídeo (" PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT) L")",L"Vídeo (" ZENITH_TITLE L")") &&
+           replace(kUninstallKey,L"Publisher",L"Zenith View",L"ZenithView") &&
+           replace(kUninstallKey,L"DisplayName",old,ZENITH_TITLE);
+}
+
+inline void MigrateLegacyName() {
+    wchar_t name[64]{};
+    DWORD size=sizeof(name);
+    if (RegGetValueW(HKEY_CURRENT_USER,kUninstallKey,L"DisplayName",RRF_RT_REG_SZ,nullptr,name,&size)!=ERROR_SUCCESS ||
+        wcscmp(name,PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT))!=0 || !RunningInstalledCopy()) return;
+    RenameLegacyLink(StartMenuLink(),InstalledExe());
+    if (UpgradeDisplayNames()) TellExplorer();
+}
 
 // ---------------------------------------------------------------------------------------------
 // Install and uninstall. Both expect COM to be initialized and no other installed copy open.
@@ -550,6 +594,7 @@ inline bool Uninstall(std::wstring& error) {
 
     // The program goes first: if something keeps it from going, its entry in Configuracion stays to try again.
     if (FileExists(exe)) {
+        RenameLegacyLink(StartMenuLink(),exe);
         SetFileAttributesW(exe.c_str(), FILE_ATTRIBUTE_NORMAL);
         if (SameFile(SelfExe(), exe)) {
             // It is this very program. Windows does not delete an exe that is running, but it lets it be moved: it

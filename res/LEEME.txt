@@ -1,4 +1,4 @@
-Zenith View 1.0.3 para Windows x64
+ZenithView 1.0.4 para Windows x64
 https://github.com/K320X/ZenithView
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
@@ -11,9 +11,9 @@ PROBAR
   Haz clic derecho en una foto o un vídeo para copiar, consultar Información, girar o voltear.
   El botón «Más» (···), a la izquierda de minimizar, abre el mismo menú.
   En «Más» → «Color de acento» puedes elegir un color o pulsar «Personalizado…» para pegar
-  un hexadecimal como #FF4017 o abrir la paleta. «Naranja Zenith» es el predeterminado.
+  un hexadecimal como #FF4017 o abrir la paleta. «Naranja ZenithView» es el predeterminado.
   «Azul cielo» sigue disponible. Las actualizaciones mantienen el color que hayas guardado.
-  El acento se guarda solo en Zenith View. Los menús siguen el modo claro u oscuro de Windows.
+  El acento se guarda solo en ZenithView. Los menús siguen el modo claro u oscuro de Windows.
   Ctrl+C copia la foto tal como está orientada o el archivo de vídeo original. El botón Copiar del panel
   de información copia sus datos como texto.
   L y R guardan los giros en archivos compatibles. H voltea la imagen de izquierda a derecha.
@@ -23,7 +23,7 @@ PROBAR
   Se mantienen el nombre y la extensión. Se usa HEVC sin pérdida. El tamaño puede aumentar bastante.
   Puedes cancelar durante la conversión. Se comprueban vídeo y audio antes de sustituir el archivo.
   Ctrl+Z vuelve a invertir la imagen sin pérdida. El códec y ciertos metadatos pueden cambiar.
-  Si el vídeo ya se ve bien en Zenith pero sale girado fuera, usa «Más» → «Fijar el espejo actual sin pérdida».
+  Si el vídeo ya se ve bien en ZenithView pero sale girado fuera, usa «Más» → «Fijar el espejo actual sin pérdida».
   Esta opción aparece si el archivo tiene una marca de espejo y conserva la orientación que estás viendo.
   Al pulsar el porcentaje de una foto ajustada vas al 100 %. Desde otro zoom vuelves a ajustarla.
   «Más» → «Guardar copia compatible» aplica el giro y el espejo a los fotogramas en MP4, MOV y M4V.
@@ -37,24 +37,26 @@ PROBAR
   Al silenciar, el altavoz se pone rojo y el nivel de volumen se conserva en gris oscuro.
   Pulsa 1× para elegir entre 0,5×, 1×, 1,25×, 1,5× y 2×.
   Los botones y las miniaturas se activan al soltar sobre el mismo elemento que pulsaste.
-  Puedes arrastrar las barras de reproducción y volumen para ajustarlas en tiempo real.
+  Pulsa la línea de tiempo para pausar y arrastra para elegir un fotograma.
+  Al soltar, el vídeo continúa desde allí. Si ya estaba en pausa, seguirá en pausa.
+  Pulsa Esc para recuperar la posición anterior. Cambiar el volumen no interrumpe el vídeo.
   Para cancelar, suelta fuera del botón o pulsa Esc mientras mantienes pulsado el ratón.
   Re Pág y Av Pág recorren los archivos de la carpeta, aunque mezcles fotos y vídeos.
   Tus preferencias se guardan en %LOCALAPPDATA%\ZenithView\settings.ini.
 
 INSTALACIÓN OPCIONAL
-  «Instalar Zenith View» añade el programa al menú Inicio y a «Abrir con» en tu cuenta de Windows.
+  «Instalar ZenithView» añade el programa al menú Inicio y a «Abrir con» en tu cuenta de Windows.
   Verás el destino en %LOCALAPPDATA%\ZenithView antes de confirmar. «Seguir probando» deja el visor portátil.
   El panel permanece visible durante la instalación. Si falla, muestra el motivo y permite reintentar.
   Windows gestiona las asociaciones en Configuración → Aplicaciones → Aplicaciones predeterminadas.
   Puedes mantener Pachiri instalado en paralelo. El ejecutable carece de certificado Authenticode.
   «Más» → «Actualizaciones» permite buscar versiones y activar o desactivar las actualizaciones automáticas.
-  Zenith comprueba si hay una versión nueva cada 24 horas mientras está abierto. Si está cerrado,
+  ZenithView comprueba si hay una versión nueva cada 24 horas mientras está abierto. Si está cerrado,
   hace la consulta pendiente al abrirlo. La copia portátil también recibe actualizaciones.
   Tras verificar la descarga, «Reiniciar ahora» vuelve a abrir el archivo y recupera la posición y la pausa
   del vídeo. Cierra las demás ventanas de esa copia antes de reiniciar. «Al cerrar» actualiza al salir
   sin volver a abrir el visor. Se conservan tus ajustes.
-  La versión instalada se quita desde Configuración → Aplicaciones → Aplicaciones instaladas → Zenith View.
+  La versión instalada se quita desde Configuración → Aplicaciones → Aplicaciones instaladas → ZenithView.
   Guarda una copia de settings.ini si quieres conservar los ajustes al desinstalar.
 
 REQUISITOS
@@ -69,5 +71,5 @@ ATAJOS
   Vídeo: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
 
 LICENCIA
-  Zenith View y Pachiri son software libre (GPL-3.0-or-later, ver LICENSE.txt). libmpv-2.dll y vulkan-1.dll tienen sus
+  ZenithView y Pachiri son software libre (GPL-3.0-or-later, ver LICENSE.txt). libmpv-2.dll y vulkan-1.dll tienen sus
   propias licencias, detalladas en THIRD_PARTY_NOTICES.md.

@@ -282,6 +282,7 @@ public:
             return false;
         }
         comInitialized_ = true;
+        pachiri_setup::MigrateLegacyName();
         if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory_.GetAddressOf()))) {
             if (parallelDecodeThread.joinable()) parallelDecodeThread.join();
             return false;

@@ -1087,6 +1087,7 @@ struct CaptionTests {
         for (auto key : {"config", "audio"}) api.set_option_string(p.mpv_, key, "no");
         api.set_option_string(p.mpv_, "vo", "null");
         api.set_option_string(p.mpv_, "pause", "yes");
+        api.set_option_string(p.mpv_, "keep-open", "yes");
         check(api.initialize(p.mpv_) >= 0, "init player for control checks");
         auto load=[&](const fs::path& file) {
             const auto path=video::ToUtf8(file.wstring());
@@ -1181,9 +1182,84 @@ struct CaptionTests {
             up(slider);
             check(!GetCapture() && !p.draggingSeek_ && !p.draggingVolume_, "end slider drag");
         }
+        check(paused(),"scrubbing a paused video leaves it paused");
+        check(api.observe_property(p.mpv_,1,"time-pos",MPV_FORMAT_DOUBLE)>=0 &&
+              api.observe_property(p.mpv_,3,"pause",MPV_FORMAT_FLAG)>=0,"observe live seek and pause");
         down(Player::ItemPlay);
         up(Player::ItemPlay);
         check(!paused(), "play on up");
+        // Deliberately press before the play notification reaches the UI.
+        // This is a real mpv instance and the same overlay that owns capture.
+        auto track=[&](double fraction) {
+            const auto bar=p.Bar().Seek();
+            return MAKELPARAM(p.Px(float(bar.left+(bar.right-bar.left)*fraction)),
+                              GET_Y_LPARAM(Control(p,Player::ItemSeek)));
+        };
+        auto move=[&](double f) { SendMessageW(p.bottomWnd_,WM_MOUSEMOVE,MK_LBUTTON,track(f)); };
+        auto release=[&](double f) { SendMessageW(p.bottomWnd_,WM_LBUTTONUP,0,track(f)); };
+        auto position=[&]() {
+            double sec=-1;
+            check(get(p.mpv_,"time-pos",MPV_FORMAT_DOUBLE,&sec)>=0,"read playback position");
+            return sec;
+        };
+        down(Player::ItemSeek);
+        check(paused(),"playing video pauses on timeline press, before the first move");
+        move(.72);
+        Sleep(70);
+        move(.25);
+        Sleep(100);
+        const auto held=position();
+        Sleep(120);
+        p.ProcessEvents();
+        check(paused() && std::abs(held-.25)<.09 && std::abs(position()-held)<.001,
+              "drag preview stays on the selected frame while held");
+        check(std::abs(p.DisplayTime(GetTickCount64())-.25)<.005,"old positions do not move the thumb");
+        p.HandleKey(VK_SPACE,false,false);
+        check(paused(),"space cannot restart during an active seek");
+        move(.82);
+        release(.42);
+        check(!paused() && !GetCapture() && std::abs(p.timePos_-.42)<.005,
+              "release overrides last preview and resumes playback");
+        const auto deadline=GetTickCount64()+1500;
+        while (GetTickCount64()<deadline) {
+            p.ProcessEvents();
+            if (position()>=.47 && !p.settlingUntil_) break;
+            Sleep(5);
+        }
+        check(position()>=.47 && position()<.72 && !p.settlingUntil_,"decoder advances from release, not last preview");
+        down(Player::ItemSeek);
+        check(paused(),"second press also freezes playback");
+        const auto origin=p.timePos_;
+        move(.15);
+        SendMessageW(p.bottomWnd_,WM_CANCELMODE,0,0);
+        check(!paused() && !GetCapture() && std::abs(p.timePos_-origin)<.005,"cancel restores playback");
+        down(Player::ItemSeek);
+        move(.2);
+        SendMessageW(app.hwnd_,WM_KEYDOWN,VK_ESCAPE,0);
+        check(!paused() && !GetCapture() && !p.draggingSeek_,"Escape cancels the scrub and restores playback");
+        down(Player::ItemSeek);
+        SetCapture(app.hwnd_);
+        check(!paused() && !p.buttonPress_.Active() && GetCapture()==app.hwnd_,"lost capture resumes without stealing it");
+        ReleaseCapture();
+        down(Player::ItemSeek);
+        up(Player::ItemVolume);
+        check(!paused() && !GetCapture(),"invalid release restores playback");
+        down(Player::ItemPlay);
+        up(Player::ItemPlay);
+        check(paused(),"pause before scrubbing");
+        down(Player::ItemSeek);
+        move(.17);
+        move(.66);
+        SendMessageW(p.bottomWnd_,WM_TIMER,Player::kTimerPreview,0);
+        release(.33);
+        SendMessageW(p.bottomWnd_,WM_TIMER,Player::kTimerPreview,0);
+        Sleep(100);
+        p.ProcessEvents();
+        check(paused() && std::abs(position()-.33)<.09 && std::abs(p.Position()-.33)<.09,
+              "delayed preview cannot undo a paused release");
+        down(Player::ItemPlay);
+        up(Player::ItemPlay);
+        std::cout << "OK: timeline pauses on press, holds preview, commits exact release, restores pause and handles cancellation\n";
         std::cout << "OK: playback, mute, seek, volume and dragging using the test MP4\n";
         // Simulate older files with a reflected display matrix.
         for (const auto& source : {clip,mobile}) {

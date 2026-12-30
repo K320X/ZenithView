@@ -1,13 +1,13 @@
 # Componentes de terceros
 
-Zenith View deriva de [Pachiri](https://github.com/dusthandler/Pachiri) de DustHandler.
+ZenithView deriva de [Pachiri](https://github.com/dusthandler/Pachiri) de DustHandler.
 Ambos proyectos se distribuyen bajo GPL-3.0-or-later. La edición de [Windows](#windows)
-lleva el nombre Zenith View. La de [Linux](#linux) corresponde al proyecto de origen.
+lleva el nombre ZenithView. La de [Linux](#linux) corresponde al proyecto de origen.
 
 ## Windows
 
 Junto a `ZenithView.exe` se distribuyen, sin modificar,
-**`libmpv-2.dll`** (el motor de reproducción que Zenith View carga al abrir un vídeo) y
+**`libmpv-2.dll`** (el motor de reproducción que ZenithView carga al abrir un vídeo) y
 **`vulkan\vulkan-1.dll`** (el cargador de Vulkan, solo para PC que no lo tengan).
 
 ### libmpv-2.dll
@@ -34,9 +34,9 @@ cada biblioteca incluida. Las principales:
 | Opus, Vorbis, Speex, LAME, libsoxr, Rubber Band | Audio | BSD-3, BSD-3, BSD-3, LGPL-2.0+, LGPL-2.1+, GPL-2.0+ |
 | libdvdcss, libdvdread, libdvdnav, libbluray | DVD y Blu-ray | GPL-2.0-or-later, GPL-2.0+, GPL-2.0+, LGPL-2.1+ |
 | shaderc, glslang, SPIRV-Cross | Compilación de shaders | Apache-2.0 y BSD-3 |
-| LuaJIT, MuJS | Scripts de mpv (Zenith View no los usa) | MIT, ISC |
+| LuaJIT, MuJS | Scripts de mpv (ZenithView no los usa) | MIT, ISC |
 | zlib, libpng, libjpeg-turbo, libwebp, libjxl, lcms2, zimg | Imágenes y color | Zlib, libpng, IJG/BSD-3, BSD-3, BSD-3, MIT, WTFPL |
-| libcurl, LibreSSL, libssh, libxml2 | Red y formatos (Zenith View abre archivos locales) | curl, OpenSSL/ISC, LGPL-2.1, MIT |
+| libcurl, LibreSSL, libssh, libxml2 | Red y formatos (ZenithView abre archivos locales) | curl, OpenSSL/ISC, LGPL-2.1, MIT |
 
 ### vulkan\vulkan-1.dll
 
@@ -47,7 +47,7 @@ cada biblioteca incluida. Las principales:
 | DLL | `vulkan-1.dll` (SHA-256 `cd862090370454630b31b174e3d4eb474fda38ea034998d1fe1767b0c99a8696`) |
 | Licencia | Apache-2.0 y MIT (texto completo en `vulkan\VulkanRT-License.txt`) |
 
-Zenith View solo la carga si Windows no tiene ya un cargador de Vulkan instalado por el controlador de la gráfica.
+ZenithView solo la carga si Windows no tiene ya un cargador de Vulkan instalado por el controlador de la gráfica.
 
 ## Linux
 
@@ -70,12 +70,12 @@ gráfica; la incluida (`lib/va`) es solo para los que no.
 
 ## Código fuente
 
-- Este repositorio contiene el código de Zenith View y conserva el historial de [Pachiri](https://github.com/dusthandler/Pachiri).
+- Este repositorio contiene el código de ZenithView y conserva el historial de [Pachiri](https://github.com/dusthandler/Pachiri).
 - Linux: SDL, FFmpeg y libmpv se compilan con `linux/packaging/build-deps.sh`, que descarga siempre las mismas
   versiones de sus repositorios oficiales. El resto sale de paquetes de Ubuntu 24.04: su código fuente exacto se
   obtiene con `apt-get source <paquete>=<versión>` usando los datos de `lib/PAQUETES.txt`.
 - libmpv y sus bibliotecas: el código de cada componente está en su proyecto original, en las versiones que fija
-  la receta de compilación indicada arriba. Si distribuyes Zenith View y alguien te pide el código fuente exacto de la
+  la receta de compilación indicada arriba. Si distribuyes ZenithView y alguien te pide el código fuente exacto de la
   DLL que acompaña a tu versión, debes poder dárselo (GPL v3, sección 6).
 
 ## Patentes y DVD

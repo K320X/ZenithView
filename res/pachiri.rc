@@ -31,12 +31,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName",      "Zenith View"
+            VALUE "CompanyName",      "ZenithView"
             VALUE "FileDescription",  ZENITH_NAME
             VALUE "FileVersion",      PACHIRI_VERSION
             VALUE "InternalName",     ZENITH_ID
             VALUE "OriginalFilename", ZENITH_EXE
-            VALUE "ProductName",      ZENITH_NAME
+            VALUE "ProductName",      ZENITH_UPDATE_PRODUCT
             VALUE "Comments",         "Visor de fotos y vídeos basado en Pachiri de DustHandler. GPL-3.0-or-later."
             VALUE "ProductVersion",   PACHIRI_VERSION
         END

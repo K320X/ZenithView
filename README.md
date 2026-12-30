@@ -1,22 +1,22 @@
 <p align="center"><img src="res/zenith.svg" width="104" alt="Cumbre y sol naranja"></p>
 
-# Zenith View
+# ZenithView
 
 Visor de fotos y vídeos para Windows 10 y 11 de 64 bits. Con **Re Pág** y **Av Pág** puedes
 recorrer una carpeta con imágenes y vídeos mezclados sin salir de la ventana.
 
 Esta edición independiente parte de [Pachiri 1.0.1 de DustHandler](https://github.com/dusthandler/Pachiri/releases/tag/v1.0.1)
-(`5671bf1`). La primera versión de Zenith View fue la **0.1.0**, modificada el 29 de diciembre de 2026.
+(`5671bf1`). La primera versión de ZenithView fue la **0.1.0**, modificada el 29 de diciembre de 2026.
 Conserva el código de reproducción y decodificación de Pachiri. Cambian la identidad de Windows, la
 pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/` corresponde a Pachiri.
 
 ## Descargar para Windows
 
-**[Descargar Zenith View 1.0.3 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.3/ZenithView-1.0.3-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
+**[Descargar ZenithView 1.0.4 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.4/ZenithView-1.0.4-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
 
 1. Extrae el ZIP completo en una carpeta donde puedas escribir.
 2. Abre **ZenithView.exe**. El visor funciona con todas sus herramientas desde esa carpeta.
-3. Si quieres tenerlo en Inicio y en «Abrir con», pulsa **Instalar Zenith View**. Verás
+3. Si quieres tenerlo en Inicio y en «Abrir con», pulsa **Instalar ZenithView**. Verás
    la ruta antes de confirmar. **Seguir probando** mantiene la copia portátil.
 
 La instalación es para tu cuenta, en `%LOCALAPPDATA%\ZenithView`. No cambia las aplicaciones
@@ -25,7 +25,7 @@ certificado Authenticode. El canal de actualizaciones tiene su propia firma.
 
 ## Primeros pasos
 
-![Inicio de Zenith View con el paisaje de montaña y las opciones Abrir archivo e Instalar](docs/inicio.png)
+![Inicio de ZenithView con el paisaje de montaña y las opciones Abrir archivo e Instalar](docs/inicio.png)
 
 Las estrellas de la bienvenida tintinean al ritmo de las pantallas de actualización.
 El brillo cambia menos en las grandes. La animación se detiene al minimizar, abrir un
@@ -52,7 +52,7 @@ Al ocultar la cabecera, los botones de ventana dejan ver la foto entre los icono
 En **Más → Color de acento** elige una de las nueve muestras o abre **Personalizado…**.
 Puedes pegar un hexadecimal como `#FF4017`, usar tres dígitos como `#F81` o abrir la paleta.
 El prefijo `#` es opcional. **Aplicar** guarda el color en esta edición del visor.
-**Naranja Zenith** (`#FF4017`) es el predeterminado. **Azul cielo** (`#9CDAFA`) sigue disponible.
+**Naranja ZenithView** (`#FF4017`) es el predeterminado. **Azul cielo** (`#9CDAFA`) sigue disponible.
 Al actualizar se conserva el color guardado. Los controles eligen el contraste del texto y los iconos
 automáticamente. El acento se aplica también al progreso, al volumen activo y a la miniatura
 seleccionada. **Más** permite cambiarlo incluso antes de abrir un archivo.
@@ -87,7 +87,7 @@ derecha de lo que ves, incluso en fotos verticales. Los comandos del menú hacen
 - Con un formato incompatible puede aparecer **Solo vista**. Por ejemplo, los GIF animados,
   TIFF de varias páginas y MKV conservan el original. Un error de escritura se indica en pantalla.
 
-**Si un vídeo anterior ya se ve bien en Zenith y sale girado en otro visor**, usa
+**Si un vídeo anterior ya se ve bien en ZenithView y sale girado en otro visor**, usa
 **Más → Fijar el espejo actual sin pérdida**. Aparece al detectar una marca de espejo
 en MP4, MOV o M4V y graba lo que ves en el propio vídeo. H invertiría el espejo otra vez.
 
@@ -102,7 +102,7 @@ carátulas y pistas de datos auxiliares. La copia necesita un nombre nuevo. Se p
   decodificada antes de entregarla. Puede ocupar varias veces el tamaño original.
 
 El espejo en los fotogramas y las copias requieren FFmpeg con libx264 y libx265 en Archivos de programa,
-en la carpeta ffmpeg o ffmpeg\bin. La reproducción y los cambios por orientación funcionan sin FFmpeg. Zenith View
+en la carpeta ffmpeg o ffmpeg\bin. La reproducción y los cambios por orientación funcionan sin FFmpeg. ZenithView
 no incluye ese programa. Cada servicio de mensajería puede recomprimir lo que recibe.
 
 ### Miniaturas y controles
@@ -126,21 +126,23 @@ Al silenciar, el altavoz se pone rojo. La barra y el indicador conservan el nive
 El selector y el teclado ofrecen
 0,5×, 1×, 1,25×, 1,5× y 2×.
 
-Suelta el ratón sobre el mismo elemento para activarlo. Para cancelar, suelta fuera
-o pulsa **Esc** mientras lo mantienes pulsado. Las barras de reproducción y volumen aplican un
-clic al soltar y responden en tiempo real al arrastrar.
+Suelta el ratón sobre el mismo botón para activarlo. Para cancelar, suelta fuera o pulsa **Esc**.
+Al pulsar la línea de tiempo, el vídeo y el sonido se pausan. Arrastra para ver el fotograma
+y suelta para continuar desde ese punto. Si ya estaba en pausa, seguirá en pausa.
+**Esc** cancela el desplazamiento y recupera la posición anterior. El volumen se puede ajustar
+durante la reproducción.
 
 ### Actualizaciones de Windows
 
 En **Más → Actualizaciones** puedes consultar la versión, buscar una nueva o desactivar
-la actualización automática. Zenith consulta GitHub si han pasado 24 horas desde la última
+la actualización automática. ZenithView consulta GitHub si han pasado 24 horas desde la última
 comprobación, tanto al abrirlo como si permanece abierto. Si está cerrado, la siguiente
 comprobación pendiente se hace al abrirlo. **Buscar actualizaciones** funciona en cualquier
 momento y pide confirmación para descargar. La edición de prueba se mantiene separada.
 
 Cuando una descarga automática o manual queda verificada, el panel ofrece dos opciones.
 
-- **Reiniciar ahora** actualiza solo Zenith y vuelve a abrir la foto o el vídeo en curso.
+- **Reiniciar ahora** actualiza solo ZenithView y vuelve a abrir la foto o el vídeo en curso.
   En vídeo recupera la posición y la pausa. Si hay más ventanas de esa copia, ciérralas primero.
   El archivo se comunica entre procesos locales y se omite si ya no está disponible.
 - **Al cerrar** aplica la versión al cerrar la última ventana de esa copia y deja el visor cerrado.
@@ -153,7 +155,7 @@ versión nueva, elige **Descargar** para autorizarla. Ocultar el progreso despu�
 la descarga deja que termine en segundo plano. El progreso muestra el porcentaje por paquete
 cuando el servidor indica el tamaño y los KB recibidos en caso contrario. El visor anuncia
 la verificación y avisa cuando la versión está lista. Los avisos de recuperación tras el
-cierre se muestran al volver a abrir Zenith View. La animación de las estrellas, las ondas
+cierre se muestran al volver a abrir ZenithView. La animación de las estrellas, las ondas
 y los símbolos respeta la opción de efectos de animación de Windows.
 
 La versión estable la determina el manifiesto firmado de la rama **windows-updates**
@@ -166,7 +168,7 @@ Si el motor multimedia coincide se descarga solo el paquete de la aplicación.
 También se puede abrir una compilación completa más reciente sin archivo y pulsar
 **Actualizar** para sustituir una instalación anterior.
 
-| Elemento | Zenith View | Edición de prueba |
+| Elemento | ZenithView | Edición de prueba |
 |---|---|---|
 | Ejecutable | `ZenithView.exe` | `ZenithViewPrueba.exe` |
 | Carpeta de ajustes e instalación | `%LOCALAPPDATA%\ZenithView` | `%LOCALAPPDATA%\ZenithViewPrueba` |
@@ -174,7 +176,7 @@ También se puede abrir una compilación completa más reciente sin archivo y pu
 
 Cada edición guarda sus preferencias en `settings.ini`. Puedes seguir utilizando Pachiri.
 Para volver a tu visor anterior tras haber cambiado las asociaciones, selecciónalo en
-**Configuración → Aplicaciones → Aplicaciones predeterminadas**. Si instalaste Zenith View,
+**Configuración → Aplicaciones → Aplicaciones predeterminadas**. Si instalaste ZenithView,
 puedes quitarlo en **Aplicaciones instaladas**. La desinstalación también retira sus preferencias.
 
 ## Qué hace
@@ -252,7 +254,9 @@ En ventanas ocultas comprueba los botones de ventana, bienvenida, foto, vídeo, 
 y miniaturas al 100, 125, 150 y 200 % de escala. Verifica qué orden se enviaría al soltar, sin abrir
 diálogos visibles ni modificar las fotos o vídeos. Prueba la cancelación al soltar fuera, cambiar de botón, perder la
 captura, pulsar Esc o desactivar la ventana. Con el MP4 comprueba también reproducción, silencio,
-volumen, las cinco velocidades y desplazamiento por la línea de tiempo. También se comprueban
+volumen, las cinco velocidades y desplazamiento por la línea de tiempo. Verifica la pausa al pulsar,
+la vista previa, la posición al soltar y la cancelación con Esc o al perder la captura del ratón.
+También se comprueban
 el centrado común de la barra, la desaceleración de las miniaturas, la inversión de la animación,
 la ocultación con el puntero quieto y la posición de la línea en las capas de Direct2D.
 Se comprueba que la línea y la barra recuperen la misma opacidad en cada fotograma de prueba
@@ -299,11 +303,11 @@ con UpdateChecks como clase de entrada y las mismas referencias .NET de build.ps
 Pasa al verificador la carpeta de paquetes y un ZenithView.exe anterior. Verifica
 la firma, el rechazo de cambios y de versiones repetidas, y la recuperación ante un archivo
 bloqueado en una carpeta temporal. Publica el código correspondiente en main con una etiqueta
-propia como `zenith-v1.0.3` para evitar colisiones con las etiquetas de Pachiri.
+propia como `zenith-v1.0.4` para evitar colisiones con las etiquetas de Pachiri.
 
 Prepara un único commit en windows-updates con stable.txt, app.zip, runtime.zip
 y .gitattributes. Publica primero la etiqueta de ese commit con el nombre
-`windows-x64-1.0.3` para la versión 1.0.3, sustituyendo el número en cada entrega.
+`windows-x64-1.0.4` para la versión 1.0.4, sustituyendo el número en cada entrega.
 Comprueba que ambos ZIP de esa etiqueta se pueden descargar y coinciden con las huellas
 firmadas. Después avanza la rama windows-updates hasta el mismo commit. Conserva las etiquetas
 anteriores para las descargas pendientes. Nunca reutilices un número de versión.
@@ -321,7 +325,7 @@ entre fotos y vídeos. Las actualizaciones del proyecto original se incorporan d
 
 ## Licencia
 
-Zenith View conserva la [licencia GPL-3.0-or-later](LICENSE) de Pachiri.
+ZenithView conserva la [licencia GPL-3.0-or-later](LICENSE) de Pachiri.
 Las bibliotecas de vídeo tienen sus propias condiciones, recogidas en los
 [avisos de terceros](THIRD_PARTY_NOTICES.md). El código original y el proceso de compilación de
 Linux siguen disponibles en [Pachiri 1.0.1](https://github.com/dusthandler/Pachiri/tree/v1.0.1).

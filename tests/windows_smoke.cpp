@@ -36,7 +36,15 @@ static void checkRegistration(const fs::path& dir) {
     check(setup::Register(error) && setup::Register(error), "register and update");
     const std::wstring caps = L"Software\\ZenithView\\Capabilities";
     check(readText(apps, L"ZenithView") == caps, "app registration");
-    check(readText(caps, L"ApplicationName") == L"Zenith View", "display name");
+    check(readText(caps, L"ApplicationName") == L"ZenithView", "display name");
+    check(setup::SetText(setup::kUninstallKey,L"DisplayName",L"Zenith View")==ERROR_SUCCESS &&
+          setup::SetText(caps,L"ApplicationName",L"Zenith View")==ERROR_SUCCESS &&
+          setup::SetText(setup::kOpenWithKey,L"FriendlyAppName",L"Personalizado")==ERROR_SUCCESS &&
+          setup::UpgradeDisplayNames() && setup::UpgradeDisplayNames() &&
+          readText(setup::kUninstallKey,L"DisplayName")==L"ZenithView" &&
+          readText(caps,L"ApplicationName")==L"ZenithView" &&
+          readText(setup::kOpenWithKey,L"FriendlyAppName")==L"Personalizado",
+          "upgrade branding once without changing custom values");
     auto verify = [&](const wchar_t* ext, const wchar_t* id) {
         check(readText(caps + L"\\FileAssociations", ext) == id, "format association");
         const auto key = std::wstring(L"Software\\Classes\\") + id + L"\\shell\\open\\command";

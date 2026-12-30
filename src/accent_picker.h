@@ -11,7 +11,7 @@
 namespace Appearance {
 struct Preset { const wchar_t* name; RGB24 rgb; };
 inline constexpr Preset Presets[]={
-    {L"Naranja Zenith (predeterminado)",ZenithOrange},
+    {L"Naranja ZenithView (predeterminado)",ZenithOrange},
     {L"Azul cielo",Sky}, {L"Azul intenso",0x559bff},
     {L"Turquesa",0x4fe0d1}, {L"Verde",0x87da8d}, {L"Ámbar",0xffc460},
     {L"Coral",0xff785e}, {L"Rosa",0xff89bd}, {L"Violeta",0xba9aff}

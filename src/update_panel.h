@@ -93,7 +93,7 @@ class Panel {
             detail_=L"Versión " PACHIRI_WIDE(PACHIRI_VERSION); break;
         case State::Offer:
             title_=L"Nueva versión disponible";
-            detail_=L"Versión "+version_+L". Podrás reiniciar Zenith\nahora o instalarla al cerrar.";
+            detail_=L"Versión "+version_+L". Podrás reiniciar ZenithView\nahora o instalarla al cerrar.";
             action_=L"Descargar"; break;
         case State::Downloading:
             title_=L"Descargando la actualización";
@@ -110,7 +110,7 @@ class Panel {
                 pendingAuto_=false;
             }
             title_=L"Actualización lista";
-            detail_=L"La versión "+pendingVersion_+L" está lista. Al reiniciar Zenith\nvolverás al archivo que estás viendo.";
+            detail_=L"Versión "+pendingVersion_+L". Al reiniciar ZenithView\nvolverás al archivo que estás viendo.";
             action_=L"Reiniciar ahora"; break;
         case State::Install:
         case State::Upgrade:
@@ -134,10 +134,10 @@ class Panel {
             detail_=L"Hay otra comprobación o una actualización\npendiente de instalar al cerrar el visor."; break;
         case State::Trial:
             title_=L"Edición de prueba";
-            detail_=L"Esta edición de Zenith View se actualiza\nde forma manual."; break;
+            detail_=L"Esta edición de ZenithView se actualiza\nde forma manual."; break;
         case State::Preference:
             title_=L"No se guardó la preferencia";
-            detail_=L"Comprueba los permisos de la carpeta\nde configuración de Zenith View."; break;
+            detail_=L"Comprueba los permisos de la carpeta\nde configuración de ZenithView."; break;
         case State::Recovery:
             title_=L"No se completó la instalación";
             detail_=L"Copia anterior junto al visor, en\n"+version_+L"\\previous"; break;
@@ -227,7 +227,7 @@ class Panel {
         return DefWindowProcW(h,m,w,l);
     }
 
-    // The sun over two ridges echoes Zenith's icon. All of the artwork is
+    // The sun over two ridges echoes ZenithView's icon. All of the artwork is
     // drawn in DIPs, with the selected accent as the light source.
     void Landscape(ID2D1RenderTarget* t,ID2D1SolidColorBrush* b,ULONGLONG now) {
         using namespace D2D1;
@@ -452,7 +452,7 @@ public:
     void Restart(const Resume& resume) {
         if (!std::exchange(restartRequested_,false) || !Active() || state_!=State::Ready || !pending_.answer) return;
         if (!pachiri_setup::OpenCopies(pachiri_setup::SelfExe()).empty()) {
-            detail_=L"Cierra las otras ventanas de Zenith View\ny vuelve a pulsar «Reiniciar ahora».";
+            detail_=L"Cierra las otras ventanas de ZenithView\ny vuelve a pulsar «Reiniciar ahora».";
             Draw();
             return;
         }

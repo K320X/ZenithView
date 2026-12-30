@@ -48,5 +48,5 @@ try {
     if (!$signer.VerifyData([Text.Encoding]::ASCII.GetBytes($body),$signature,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)) {throw 'Failed signing check'}
     [IO.File]::WriteAllText((Join-Path $outputDir 'stable.txt'),$body+[Convert]::ToBase64String($signature)+$lf,[Text.Encoding]::ASCII)
     [IO.File]::WriteAllText((Join-Path $outputDir '.gitattributes'),"stable.txt -text"+$lf+"*.zip binary"+$lf,[Text.Encoding]::ASCII)
-    Write-Output "Signed Zenith View $version"
+    Write-Output "Signed ZenithView $version"
 } finally { $signer.Dispose(); $key.Dispose() }

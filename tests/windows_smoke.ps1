@@ -10,10 +10,10 @@ $app = Get-Item -LiteralPath (Join-Path $build 'ZenithView.exe')
 $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
 $cxx = (Get-Item -LiteralPath (Join-Path $LlvmMingw 'bin\clang++.exe')).FullName
 $version = $app.VersionInfo
-if ($version.ProductName -cne 'Zenith View' -or $version.OriginalFilename -cne $app.Name) {
+if ($version.ProductName -cne 'Zenith View' -or $version.OriginalFilename -cne $app.Name -or $version.FileDescription -cne 'ZenithView') {
     throw 'Unexpected release identity'
 }
-Write-Host "OK: $($version.ProductName) $($version.ProductVersion)"
+Write-Host "OK: $($version.FileDescription) $($version.ProductVersion)"
 $leaf = 'smoke-' + [Guid]::NewGuid().ToString('N')
 $scratch = Join-Path $work $leaf
 $null = New-Item -ItemType Directory -Path $scratch
