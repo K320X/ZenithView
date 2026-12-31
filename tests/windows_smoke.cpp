@@ -98,9 +98,9 @@ static void checkVideo(const fs::path& file) {
 }
 
 int wmain(int argc, wchar_t** argv) try {
-    if (argc==3 && std::wstring_view(argv[1])==L"--open-track") {
-        MusicOpen::Launch launch;
-        return launch.Forward(argv[2]) ? 0 : 2;
+    if (argc==3 && (std::wstring_view(argv[1])==L"--open" || std::wstring_view(argv[1])==L"--shift-open")) {
+        MediaOpen::Launch launch;
+        return launch.Forward(argv[2],nullptr,std::wstring_view(argv[1])==L"--shift-open") ? 0 : 2;
     }
     check(argc == 5, "usage: smoke <empty directory> <test.jpg> <test.mp4> <mobile.mp4>");
     const auto home = fs::absolute(argv[1]);
@@ -159,7 +159,7 @@ int wmain(int argc, wchar_t** argv) try {
     }
     checkVideo(argv[3]);
     CaptionTests::Run(argv[2],argv[3],argv[4]);
-    CaptionTests::MusicWindow(argv[2],argv[3]);
+    CaptionTests::PlayerWindows(argv[2],argv[3],argv[4]);
     CoUninitialize();
     return 0;
 } catch (const std::exception& e) {

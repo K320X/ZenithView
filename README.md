@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.9/ZenithView-1.0.9-Windows-x64.zip">Descargar ZenithView 1.0.9 para Windows x64</a></strong><br>
+  <strong><a href="https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.10/ZenithView-1.0.10-Windows-x64.zip">Descargar ZenithView 1.0.10 para Windows x64</a></strong><br>
   <a href="https://github.com/K320X/ZenithView/releases">Versiones</a> ·
   <a href="#modo-compacto">Modo compacto</a> ·
   <a href="docs/guia.md">Guía de uso</a> ·
@@ -32,6 +32,9 @@ elige la carpeta que las contiene. ZenithView las reúne en una sola galería y 
 [Cómo abrir las fotos de un teléfono](docs/guia.md#ver-fotos-de-subcarpetas).
 
 ## Encuentra un momento del vídeo
+
+Haz doble clic en otro vídeo para reproducirlo en la última ventana de vídeo que usaste.
+Para ver los dos a la vez, mantén pulsada **Mayús** mientras abres el segundo.
 
 Pasa el ratón por la barra para ver el fotograma y su tiempo sin interrumpir la reproducción.
 Si arrastras, el vídeo se pausa hasta que sueltes el ratón. También puedes cambiar la velocidad,

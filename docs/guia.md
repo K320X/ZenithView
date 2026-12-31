@@ -25,6 +25,18 @@ El brillo cambia menos en las grandes. La animación se detiene al minimizar, ab
 archivo o desactivar los efectos de animación de Windows.
 
 Abre **ZenithView.exe** desde la carpeta completa. Pulsa **Abrir archivo** o arrastra una foto, un vídeo o un archivo de audio.
+
+Al hacer doble clic en un archivo desde el explorador, ZenithView se comporta según el tipo de archivo.
+
+- **Foto.** Cada foto se abre en una ventana nueva.
+- **Vídeo.** El nuevo vídeo sustituye al anterior y empieza desde el principio. Para abrirlo en otra
+  ventana, mantén pulsada **Mayús** al hacer doble clic hasta que se abra. Si tienes varios vídeos,
+  el siguiente doble clic normal usa la última ventana de vídeo que activaste.
+- **Música.** La nueva canción sustituye a la anterior incluso con **Mayús** pulsada.
+
+Si una ventana está exportando un vídeo, la exportación continúa y el nuevo vídeo se abre aparte.
+Para elegir una ventana concreta, arrastra el vídeo a ella o usa **Ctrl+O** desde esa ventana.
+
 Las fotos y los vídeos comparten una barra flotante. Las flechas, miniaturas,
 pantalla completa y **Más opciones** (⋮) conservan su posición al cambiar de formato. El botón de
 velocidad ocupa el lugar de Información. El tamaño mínimo es de **528 × 297 píxeles**
@@ -180,7 +192,7 @@ y el artista cuando están disponibles. Pulsa **I** para ver los detalles.
 Si ya estás escuchando música, haz doble clic en otra canción para sustituir la que suena
 en la misma ventana. La nueva empieza desde el principio, incluso si la anterior estaba
 en pausa. Se conservan el volumen y el modo compacto. Al abrir una canción de otra carpeta
-se carga su lista. Las fotos y los vídeos pueden abrirse en ventanas independientes.
+se carga su lista. Puedes seguir viendo fotos o vídeos sin interrumpir la música.
 
 En una misma carpeta, **Re Pág** y **Av Pág** recorren las fotos y los vídeos juntos
 o solo la música, según el archivo que abras. **B** muestra u oculta la lista de canciones

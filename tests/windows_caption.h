@@ -220,7 +220,7 @@ struct CaptionTests {
         DestroyWindow(root);
     }
 
-    static void MusicWindow(const fs::path& photo,const fs::path& movie) {
+    static void PlayerWindows(const fs::path& photo,const fs::path& movie,const fs::path& mobile) {
         // Replicate Explorer opening a second copy, but only with the test
         // binary. Other builds must never receive fixture paths.
         MSG msg{};
@@ -230,7 +230,7 @@ struct CaptionTests {
         cls.hInstance=inst;
         cls.lpfnWndProc=ZenithViewApp::StaticWndProc;
         cls.lpszClassName=ZENITH_WINDOW;
-        check(RegisterClassW(&cls),"music window class");
+        check(RegisterClassW(&cls),"player window class");
         ZenithViewApp app;
         app.settings_.videoMuted=true;
         check(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,app.d2dFactory_.GetAddressOf())),
@@ -248,7 +248,7 @@ struct CaptionTests {
         auto waitMusic=[&](const fs::path& expected,bool paused=false) {
             const auto deadline=GetTickCount64()+5000;
             while (GetTickCount64()<deadline) {
-                while (PeekMessageW(&msg,h,MusicOpen::Play,MusicOpen::Play,PM_REMOVE)) DispatchMessageW(&msg);
+                while (PeekMessageW(&msg,h,MediaOpen::Play,MediaOpen::Play,PM_REMOVE)) DispatchMessageW(&msg);
                 while (PeekMessageW(&msg,h,WM_APP_FOLDER_READY,WM_APP_FOLDER_READY,PM_REMOVE)) DispatchMessageW(&msg);
                 auto& p=*app.video_;
                 p.ProcessEvents();
@@ -258,41 +258,42 @@ struct CaptionTests {
             }
             check(false,"expected new song playing with the new list");
         };
-        auto secondProcess=[&](const fs::path& path,bool forwarded) {
+        auto secondProcess=[&](const fs::path& path,bool forwarded,bool shift=false) {
             auto exe=zenith_setup::SelfExe();
-            auto command=L"\""+exe+L"\" --open-track \""+path.wstring()+L"\"";
+            auto command=L"\""+exe+(shift ? L"\" --shift-open \"" : L"\" --open \"")+path.wstring()+L"\"";
             STARTUPINFOW si{sizeof(si)};
             PROCESS_INFORMATION pi{};
             check(CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
-                                 nullptr,nullptr,&si,&pi)!=FALSE,"launch second music request");
+                                 nullptr,nullptr,&si,&pi)!=FALSE,"launch second file request");
             CloseHandle(pi.hThread);
             const auto end=GetTickCount64()+6000;
             while (WaitForSingleObject(pi.hProcess,5)==WAIT_TIMEOUT && GetTickCount64()<end) {
                 // Dispatch synchronous WM_COPYDATA while the sender is waiting.
-                PeekMessageW(&msg,h,WM_NULL,WM_NULL,PM_NOREMOVE);
+                PeekMessageW(&msg,nullptr,WM_NULL,WM_NULL,PM_NOREMOVE);
             }
             DWORD result=0;
             GetExitCodeProcess(pi.hProcess,&result);
             CloseHandle(pi.hProcess);
-            check(result==(forwarded ? 0u : 2u),"route only music to a live player in the same build");
+            check(result==(forwarded ? 0u : 2u),"route to the expected player in the same build");
         };
         secondProcess(first,false);
         app.OpenFromUser(first.wstring());
         waitMusic(first);
         auto& p=*app.video_;
         auto engine=p.mpv_;
-        check(GetPropW(h,MusicOpen::Property) && app.folderFiles_.size()==4,"music advertised");
+        check(GetPropW(h,MediaOpen::AudioProperty) && !GetPropW(h,MediaOpen::VideoProperty) &&
+              app.folderFiles_.size()==4,"music advertised");
         secondProcess(photo,false);
         secondProcess(movie,false);
         secondProcess(folder/L"missing.mp3",false);
         std::wstring bad=movie.wstring();
-        COPYDATASTRUCT data{MusicOpen::Request,(DWORD)((bad.size()+1)*sizeof(wchar_t)),bad.data()};
+        COPYDATASTRUCT data{MediaOpen::AudioRequest,(DWORD)((bad.size()+1)*sizeof(wchar_t)),bad.data()};
         check(!SendMessageW(h,WM_COPYDATA,(WPARAM)h,(LPARAM)&data),"reject video in audio message");
         data.cbData=3;
         check(!SendMessageW(h,WM_COPYDATA,(WPARAM)h,(LPARAM)&data),"reject malformed payload");
         p.ToggleList();
         const bool list=p.ListVisible();
-        secondProcess(second,true);
+        secondProcess(second,true,true); // Shift never starts a second music player
         waitMusic(second);
         check(p.mpv_==engine && app.hwnd_==h && p.ListVisible()==list && p.muted_ &&
               app.folderFiles_.at(app.currentIndex_)==second.wstring(),"reuse engine, list, mute and window");
@@ -320,7 +321,7 @@ struct CaptionTests {
             SendMessageW(h,WM_APP_VIDEO_NAV,2,124);
             secondProcess(first,true);
             check(panel.Active(),"new song waits for the dialog event loop");
-            check(PeekMessageW(&msg,h,MusicOpen::Play,MusicOpen::Play,PM_REMOVE)!=FALSE,"posted song request");
+            check(PeekMessageW(&msg,h,MediaOpen::Play,MediaOpen::Play,PM_REMOVE)!=FALSE,"posted song request");
             DispatchMessageW(&msg);
             check(!panel.Active(),"song request dismisses the old dialog");
         };
@@ -331,16 +332,86 @@ struct CaptionTests {
         check(app.mini_.active && fs::exists(other) && p.Path()==first.wstring(),"new song after delete prompt");
         Updates::Panel::testPrompt={};
         app.ToggleCompact();
+        std::cout<<"OK: independent processes, one playing song even with Shift, normal and compact, paused, last request and other folder\n";
+
+        auto waitVideo=[&](ZenithViewApp& viewer,const fs::path& expected,bool paused=false) {
+            const auto deadline=GetTickCount64()+5000;
+            auto window=viewer.hwnd_;
+            while (GetTickCount64()<deadline) {
+                while (PeekMessageW(&msg,window,MediaOpen::Play,MediaOpen::Play,PM_REMOVE)) DispatchMessageW(&msg);
+                while (PeekMessageW(&msg,window,WM_APP_FOLDER_READY,WM_APP_FOLDER_READY,PM_REMOVE)) DispatchMessageW(&msg);
+                auto& player=*viewer.video_;
+                player.ProcessEvents();
+                if (player.loaded_ && !player.IsAudio() && player.Path()==expected.wstring() &&
+                    player.Paused()==paused && (paused || player.Position()>.04) &&
+                    viewer.folderFiles_.size()>1 && player.Property("path")==expected.wstring()) return;
+                Sleep(5);
+            }
+            check(false,"expected video playing in the selected window");
+        };
         app.OpenPathFast(movie.wstring(),false,0,true);
-        check(!GetPropW(h,MusicOpen::Property) && !p.IsAudio(),"stop routing on video");
+        waitVideo(app,movie,true);
+        check(!GetPropW(h,MediaOpen::AudioProperty) && GetPropW(h,MediaOpen::VideoProperty),"only video advertised");
         secondProcess(first,false);
+        secondProcess(photo,false);
+        secondProcess(movie.parent_path()/L"missing.mp4",false);
+        bad=first.wstring();
+        data={MediaOpen::VideoRequest,(DWORD)((bad.size()+1)*sizeof(wchar_t)),bad.data()};
+        check(!SendMessageW(h,WM_COPYDATA,(WPARAM)h,(LPARAM)&data),"reject music in video message");
+        secondProcess(mobile,true);
+        waitVideo(app,mobile);
+        check(p.mpv_==engine && app.hwnd_==h && p.muted_ && app.folderFiles_.at(app.currentIndex_)==mobile.wstring(),
+              "paused video replaced in the same window and gallery with mute preserved");
+        const auto elsewhere=other.parent_path()/L"04 vídeo & prueba.MP4";
+        fs::copy_file(movie,elsewhere);
+        fs::copy_file(photo,other.parent_path()/L"05 prueba.jpg");
+        secondProcess(movie,true);
+        secondProcess(elsewhere,true);
+        waitVideo(app,elsewhere);
+        check(app.folderFiles_.size()==2 && app.currentIndex_==0 && p.mpv_==engine,
+              "last request wins and changes the mixed gallery");
+        Updates::Panel::testPrompt=[&](Updates::Panel& panel) {
+            secondProcess(movie,false);
+            check(panel.Active() && app.incomingMedia_.empty(),"external video never cancels an export");
+            panel.Key(VK_ESCAPE,0);
+        };
+        Dialogs::Show(h,{Dialogs::Kind::Progress,L"Prueba",L"Vídeo",L"Cancelar"});
+        Updates::Panel::testPrompt={};
+        check(!MediaOpen::Launch{}.Forward(movie.wstring(),h),"explicit in-app video stays in its target");
+        secondProcess(movie,false,true);
+        check(app.incomingMedia_.empty() && p.Path()==elsewhere.wstring(),"Shift leaves the original alone");
+
+        // The non-forwarded launch gets its own window. Make the test window
+        // hidden so no other desktop or player receives the simulated clicks.
+        ZenithViewApp extra;
+        extra.settings_.videoMuted=true;
+        extra.d2dFactory_=app.d2dFactory_;
+        const HWND h2=CreateWindowExW(0,ZENITH_WINDOW,L"Test 2",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
+                                     50,50,840,560,nullptr,nullptr,inst,&extra);
+        check(h2 && !IsWindowVisible(h2),"second video window");
+        extra.OpenPathFast(movie.wstring(),false,0,true);
+        waitVideo(extra,movie,true);
+        secondProcess(mobile,true);
+        waitVideo(extra,mobile);
+        check(p.Path()==elsewhere.wstring() && app.incomingMedia_.empty(),"most recent video receives the next launch");
+        SendMessageW(h,WM_ACTIVATE,WA_ACTIVE,0);
+        secondProcess(movie,true);
+        waitVideo(app,movie);
+        check(extra.video_->Path()==mobile.wstring() && extra.incomingMedia_.empty(),"reactivated window wins");
         app.OpenPathFast(photo.wstring());
-        check(!GetPropW(h,MusicOpen::Property) && !app.VideoActive(),"stop routing on photo");
+        check(!GetPropW(h,MediaOpen::AudioProperty) && !GetPropW(h,MediaOpen::VideoProperty) &&
+              !app.VideoActive(),"stop routing on photo");
+        secondProcess(movie,true);
+        waitVideo(extra,movie);
+        check(app.image_.path==photo.wstring() && app.incomingMedia_.empty(),"a photo never gets replaced");
+        extra.CloseVideo();
+        DestroyWindow(h2);
+        secondProcess(movie,false);
         secondProcess(first,false);
         app.CloseVideo();
         DestroyWindow(h);
         UnregisterClassW(ZENITH_WINDOW,inst);
-        std::cout<<"OK: independent processes, one playing song, normal and compact, paused, last request, other folder and gallery isolation\n";
+        std::cout<<"OK: video reuse, Shift bypass, two windows, last activation, gallery, export, music and photo isolation\n";
     }
 
     static void PinWindowChecks(HWND root) {

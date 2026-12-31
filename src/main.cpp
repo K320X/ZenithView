@@ -45,7 +45,7 @@
 #include "update_panel.h"
 #include "welcome.h"
 #include "image_loader.h"
-#include "audio_open.h"
+#include "media_open.h"
 #include "photo_folders.h"
 #include "image_props.h"
 #include "thumb_worker.h"
@@ -1057,14 +1057,19 @@ private:
     }
 
     void OpenFromUser(const std::wstring& path) {
-        MusicOpen::Launch launch;
+        MediaOpen::Launch launch;
         if (!launch.Forward(path, hwnd_)) OpenSelection(path);
     }
 
+    MediaOpen::Kind PlayerKind() const {
+        if (!VideoActive()) return MediaOpen::Kind::None;
+        return video_->IsAudio() ? MediaOpen::Kind::Audio : MediaOpen::Kind::Video;
+    }
+
     void OpenSelection(const std::wstring& path) {
-        // A track already in the list keeps its manual order, shuffle history
-        // and current layout. A different folder needs its own playlist.
-        if (VideoActive() && video_->IsAudio() && IsAudioFile(path)) {
+        // Keep the gallery (or the reordered playlist) when it already
+        // contains the selection. A different folder needs its own scan.
+        if (VideoActive() && PlayerKind()==MediaOpen::FileKind(path)) {
             for (size_t i=0; i<folderFiles_.size(); ++i) {
                 if (!SamePathI(folderFiles_[i], path)) continue;
                 currentIndex_=i;
@@ -1075,11 +1080,15 @@ private:
         OpenPathFast(path);
     }
 
-    void PlayIncomingTrack() {
-        if (incomingTrack_.empty()) return;
-        auto path=std::exchange(incomingTrack_, {});
-        if (!VideoActive() || !video_->IsAudio()) return;
-        if (!zenith_setup::FileExists(path)) { ShowToast(L"No se encontró la canción"); return; }
+    void PlayIncomingMedia() {
+        if (incomingMedia_.empty()) return;
+        auto path=std::exchange(incomingMedia_, {});
+        const auto kind=PlayerKind();
+        if (kind==MediaOpen::Kind::None || kind!=MediaOpen::FileKind(path)) return;
+        if (!zenith_setup::FileExists(path)) {
+            ShowToast(kind==MediaOpen::Kind::Video ? L"No se encontró el vídeo" : L"No se encontró la canción");
+            return;
+        }
         OpenSelection(path);
         if (IsIconic(hwnd_)) ShowWindow(hwnd_,SW_RESTORE);
         if (IsWindowVisible(hwnd_)) SetForegroundWindow(hwnd_);
@@ -1359,8 +1368,8 @@ private:
     }
 
     void CloseVideo() {
-        MusicOpen::Advertise(hwnd_,false);
-        incomingTrack_.clear();
+        MediaOpen::Advertise(hwnd_,MediaOpen::Kind::None);
+        incomingMedia_.clear();
         if (video_ && video_->IsActive()) {
             StopFrameClock();
             thumbBitmaps_.clear();
@@ -1510,7 +1519,7 @@ private:
             loadFailed_ = true;
             loadErrorText_ = err.empty() ? L"No se pudo abrir el archivo" : err;
         }
-        MusicOpen::Advertise(hwnd_,VideoActive() && video_->IsAudio());
+        MediaOpen::Advertise(hwnd_,PlayerKind());
         SyncThumbWorker();
         PrefetchNextPhoto(DisplayLoadOptions());
         UpdateWindowTitle();
@@ -3692,8 +3701,11 @@ private:
                 if (wp==2) deferredAudioEnd_=lp;
                 return 0;
             }
-            if (msg==MusicOpen::Play) {
-                if (!incomingTrack_.empty()) updatePanel_.Key(VK_ESCAPE,0);
+            if (msg==MediaOpen::Play) {
+                // A progress panel may have opened since the request was
+                // accepted. Dialogs::Show reposts it after the job finishes.
+                if (!incomingMedia_.empty() && (confirmingDelete_ || PlayerKind()==MediaOpen::Kind::Audio))
+                    updatePanel_.Key(VK_ESCAPE,0);
                 return 0;
             }
             if (msg==Updates::ShowPanel) return 0;
@@ -3717,16 +3729,21 @@ private:
         }
         switch (msg) {
         case WM_COPYDATA: {
-            if (!VideoActive() || !video_->IsAudio() || !GetPropW(hwnd_,MusicOpen::Property)) return FALSE;
+            const auto kind=PlayerKind();
+            if (kind==MediaOpen::Kind::None || !GetPropW(hwnd_,MediaOpen::Property(kind))) return FALSE;
+            // A new launch must never cancel an export or take over a native
+            // file dialog. A delete question can safely be dismissed.
+            if (kind==MediaOpen::Kind::Video && (!IsWindowEnabled(hwnd_) ||
+                (updatePanel_.Active() && !confirmingDelete_))) return FALSE;
             std::wstring path;
-            if (!MusicOpen::Read((HWND)wp,(const COPYDATASTRUCT*)lp,path)) return FALSE;
+            if (!MediaOpen::Read((HWND)wp,(const COPYDATASTRUCT*)lp,kind,path)) return FALSE;
             // Copy before returning. Only the newest pending selection matters.
-            if (incomingTrack_.empty() && !PostMessageW(hwnd_,MusicOpen::Play,0,0)) return FALSE;
-            incomingTrack_=std::move(path);
+            if (incomingMedia_.empty() && !PostMessageW(hwnd_,MediaOpen::Play,0,0)) return FALSE;
+            incomingMedia_=std::move(path);
             return TRUE;
         }
-        case MusicOpen::Play:
-            PlayIncomingTrack();
+        case MediaOpen::Play:
+            PlayIncomingMedia();
             return 0;
         case Updates::ConfirmSetup:
             if (updatePanel_.TakeSetupRequest()) StartSetup();
@@ -3823,6 +3840,7 @@ private:
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) CancelButtonPress();
             else if (!folderFiles_.empty()) {
+                if (GetPropW(hwnd_,MediaOpen::VideoProperty)) MediaOpen::TouchVideo(hwnd_);
                 AppSettings latest;
                 latest.showThumbnails = StripOn();
                 latest.Load();
@@ -4400,7 +4418,7 @@ private:
         }
 
         case WM_DESTROY:
-            MusicOpen::Advertise(hwnd_,false);
+            MediaOpen::Advertise(hwnd_,MediaOpen::Kind::None);
             StopPhotoSearch();
             KillTimer(hwnd_,TIMER_WELCOME);
             KillTimer(hwnd_,Updates::DailyTimer);
@@ -4448,7 +4466,7 @@ private:
     bool playerFade_=false;
     ULONGLONG fadeStart_=0;
     AudioView::Queue audioQueue_;
-    std::wstring incomingTrack_;
+    std::wstring incomingMedia_;
     std::optional<LPARAM> deferredAudioEnd_;
     bool confirmingDelete_=false;
     ViewerBar::StripMotion photoStrip_;
@@ -4574,7 +4592,7 @@ Dialogs::Result Dialogs::Show(HWND owner,Prompt prompt) {
         if (IsWindow(owner)) {
             if (compact && !app->mini_.active && app->VideoActive() && app->video_->IsAudio()) app->ToggleCompact();
             auto ended=std::exchange(app->deferredAudioEnd_,std::nullopt);
-            if (!app->incomingTrack_.empty()) PostMessageW(owner,MusicOpen::Play,0,0);
+            if (!app->incomingMedia_.empty()) PostMessageW(owner,MediaOpen::Play,0,0);
             else if (ended) PostMessageW(owner,WM_APP_VIDEO_NAV,2,*ended);
         }
         return result;
@@ -4610,6 +4628,9 @@ Dialogs::Result Dialogs::Show(HWND owner,Prompt prompt) {
 }
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+    // Sample before any file checks, locks or player initialization. Explorer
+    // sends the same command line with either Shift key pressed.
+    bool separateVideo = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     std::wstring initialFile;
@@ -4626,6 +4647,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 return exitCode;
             }
             if (_wcsicmp(argv[1],L"--reanudar")==0) {
+                separateVideo=true; // the update restart owns its playback position
                 resume=Updates::TakeResume();
                 initialFile=resume.path;
             } else if (_wcsicmp(argv[1], L"--recien-instalado") == 0)
@@ -4637,8 +4659,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     ZenithViewApp app;
     {
-        MusicOpen::Launch launch;
-        if (launch.Forward(initialFile)) return 0;
+        MediaOpen::Launch launch;
+        if (launch.Forward(initialFile,nullptr,separateVideo)) return 0;
         if (!app.Init(hInst, initialFile, justInstalled,resume.seconds,resume.paused)) return 1;
     }
     return app.Run();

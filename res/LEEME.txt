@@ -1,4 +1,4 @@
-ZenithView 1.0.9 para Windows x64
+ZenithView 1.0.10 para Windows x64
 https://github.com/K320X/ZenithView
 Edición de Windows modificada por K320X el 31 de diciembre de 2026.
 https://github.com/K320X/ZenithView#origen-y-licencia
@@ -45,6 +45,8 @@ PROBAR
   Pulsa Esc para recuperar la posición anterior. Cambiar el volumen no interrumpe el vídeo.
   Para cancelar, suelta fuera del botón o pulsa Esc mientras mantienes pulsado el ratón.
   Re Pág y Av Pág recorren los archivos de la carpeta, aunque mezcles fotos y vídeos.
+  Haz doble clic en otro vídeo para reproducirlo en la última ventana de vídeo que usaste.
+  Para abrir una ventana aparte, mantén pulsada Mayús al hacer doble clic en el vídeo.
   Para escuchar MP3, WAV, AIFF, FLAC y otros audios, arrastra un archivo o pulsa Ctrl+O.
   Haz doble clic en otra canción para escucharla en el mismo reproductor, también en modo compacto.
   En audio, Re Pág y Av Pág cambian de pista y B muestra u oculta la lista de audios.
