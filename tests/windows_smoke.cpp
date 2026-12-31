@@ -4,8 +4,8 @@ struct CaptionTests;
 #include "../src/main.cpp"
 #include <iostream>
 
-namespace setup = pachiri_setup;
-namespace video = pachiri_video;
+namespace setup = zenith_setup;
+namespace video = zenith_video;
 namespace fs = std::filesystem;
 
 static void check(bool ok, const char* message) {
@@ -29,14 +29,17 @@ static void checkRegistration(const fs::path& dir) {
     check(RegOverridePredefKey(HKEY_CURRENT_USER, hive) == ERROR_SUCCESS, "isolate HKCU");
     const wchar_t* apps = L"Software\\RegisteredApplications";
     const wchar_t* jpg = L"Software\\Classes\\.jpg\\OpenWithProgids";
-    const wchar_t* original = L"Software\\Pachiri\\Capabilities";
-    check(setup::SetText(apps, L"Pachiri", original) == ERROR_SUCCESS, "seed registration");
-    check(setup::SetText(jpg, L"Pachiri.Image", L"existing") == ERROR_SUCCESS, "seed image association");
+    const wchar_t* original = L"Software\\OtherViewer\\Capabilities";
+    check(setup::SetText(apps, L"OtherViewer", original) == ERROR_SUCCESS, "seed registration");
+    check(setup::SetText(jpg, L"OtherViewer.Image", L"existing") == ERROR_SUCCESS, "seed image association");
     std::wstring error;
     check(setup::Register(error) && setup::Register(error), "register and update");
     const std::wstring caps = L"Software\\ZenithView\\Capabilities";
     check(readText(apps, L"ZenithView") == caps, "app registration");
     check(readText(caps, L"ApplicationName") == L"ZenithView", "display name");
+    check(readText(caps, L"ApplicationDescription") == ZENITH_WIDE(ZENITH_DESCRIPTION) &&
+          readText(setup::kUninstallKey, L"Comments") == ZENITH_WIDE(ZENITH_DESCRIPTION),
+          "consistent application description");
     check(setup::SetText(setup::kUninstallKey,L"DisplayName",L"Zenith View")==ERROR_SUCCESS &&
           setup::SetText(caps,L"ApplicationName",L"Zenith View")==ERROR_SUCCESS &&
           setup::SetText(setup::kOpenWithKey,L"FriendlyAppName",L"Personalizado")==ERROR_SUCCESS &&
@@ -55,7 +58,7 @@ static void checkRegistration(const fs::path& dir) {
     check(readText(caps + L"\\FileAssociations", L".mp3").empty(), "audio unchanged");
     setup::Unregister();
     check(readText(apps, L"ZenithView").empty() && readText(caps, L"ApplicationName").empty(), "unregister");
-    check(readText(apps, L"Pachiri") == original && readText(jpg, L"Pachiri.Image") == L"existing",
+    check(readText(apps, L"OtherViewer") == original && readText(jpg, L"OtherViewer.Image") == L"existing",
           "keep previous handlers");
     check(RegOverridePredefKey(HKEY_CURRENT_USER, nullptr) == ERROR_SUCCESS, "restore HKCU");
     RegCloseKey(hive);
@@ -118,7 +121,10 @@ int wmain(int argc, wchar_t** argv) try {
     check(after.accentRgb==0x9cdafa,"previous sky blue setting is preserved");
     be.accentRgb=Appearance::ZenithOrange;
     be.Save();
-    check(after.videoVolume == 37 && !fs::exists(home / "Pachiri"), "isolated settings roundtrip");
+    check(after.videoVolume == 37 && fs::is_regular_file(home / "ZenithView" / "settings.ini"),
+          "isolated settings roundtrip");
+    for (const auto& entry : fs::directory_iterator(home))
+        check(entry.path().filename() == L"ZenithView", "no other profile modified");
     std::cout << "OK: independent settings\n";
     check(FindResourceW(nullptr,MAKEINTRESOURCEW(200),RT_RCDATA)!=nullptr,"embedded updater");
     check(Updates::Delay(100000,100000)==86400000 && Updates::Delay(100000,186399)==1000 &&

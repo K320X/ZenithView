@@ -1,8 +1,7 @@
 # Componentes de terceros
 
-ZenithView deriva de [Pachiri](https://github.com/dusthandler/Pachiri) de DustHandler.
-Ambos proyectos se distribuyen bajo GPL-3.0-or-later. La edición de [Windows](#windows)
-lleva el nombre ZenithView. La de [Linux](#linux) corresponde al proyecto de origen.
+ZenithView se distribuye bajo GPL-3.0-or-later. Los [créditos y el origen del código](https://github.com/K320X/ZenithView#origen-y-licencia)
+figuran en el repositorio. Estas son las licencias de los componentes de cada plataforma.
 
 ## Windows
 
@@ -51,9 +50,9 @@ ZenithView solo la carga si Windows no tiene ya un cargador de Vulkan instalado 
 
 ## Linux
 
-La carpeta portable (`Pachiri-…-linux-x86_64.tar.gz`) lleva en `lib/` las bibliotecas que Pachiri necesita, para
+El paquete experimental `ZenithView-…-linux-x86_64.tar.gz` incluye en `lib/` las bibliotecas necesarias para
 que funcione igual en cualquier distribución. La lista completa, con el paquete y la versión exacta de cada una,
-está en `lib/PAQUETES.txt` dentro de la descarga.
+está en `lib/PAQUETES.txt` dentro del paquete.
 
 | Biblioteca | Para qué | Origen | Licencia |
 |---|---|---|---|
@@ -64,13 +63,13 @@ está en `lib/PAQUETES.txt` dentro de la descarga.
 | libjpeg-turbo, libpng, libwebp, giflib, libtiff, libheif, libde265, libexif | Fotos | Paquetes de Ubuntu 24.04 | IJG/BSD-3, libpng, BSD-3, MIT, libtiff, LGPL-3.0+, LGPL-3.0+, LGPL-2.1+ |
 | Inter 4.1 (carpeta `fonts`) | Tipografía de la interfaz | https://github.com/rsms/inter | SIL Open Font License 1.1 (`fonts/OFL.txt`) |
 
-No se incluyen las del propio sistema (glibc, controladores de la gráfica, libdrm, X11/Wayland, ALSA, fuentes):
-Pachiri usa las de cada ordenador. También usa su libva si la tiene, porque va emparejada con el controlador de la
-gráfica; la incluida (`lib/va`) es solo para los que no.
+ZenithView utiliza las bibliotecas del sistema para glibc, los controladores de la gráfica, libdrm,
+X11/Wayland, ALSA y las fuentes. Da prioridad a la versión de libva que acompaña al controlador
+de la gráfica y recurre a la copia de `lib/va` solo cuando el sistema carece de ella.
 
 ## Código fuente
 
-- Este repositorio contiene el código de ZenithView y conserva el historial de [Pachiri](https://github.com/dusthandler/Pachiri).
+- El [repositorio de ZenithView](https://github.com/K320X/ZenithView) conserva el código y el historial de cambios.
 - Linux: SDL, FFmpeg y libmpv se compilan con `linux/packaging/build-deps.sh`, que descarga siempre las mismas
   versiones de sus repositorios oficiales. El resto sale de paquetes de Ubuntu 24.04: su código fuente exacto se
   obtiene con `apt-get source <paquete>=<versión>` usando los datos de `lib/PAQUETES.txt`.
@@ -80,6 +79,6 @@ gráfica; la incluida (`lib/va`) es solo para los que no.
 
 ## Patentes y DVD
 
-Algunos formatos (H.264, HEVC, AAC…) están cubiertos por patentes en ciertos países. Pachiri no incluye
-codificadores propios ni cobra por los códecs; es la misma situación que VLC o mpv.
+Algunos formatos (H.264, HEVC, AAC…) están cubiertos por patentes en ciertos países. ZenithView no incluye
+codificadores propios ni cobra por los códecs.
 `libdvdcss` (lectura de DVD cifrados) es legal en la mayoría de países, pero su estatus en EE. UU. es discutido.

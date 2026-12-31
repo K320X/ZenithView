@@ -1,13 +1,12 @@
 #pragma once
 
-// Pachiri video mode: plays videos with libmpv (the mpv engine) inside Pachiri's window, with Pachiri-styled
-// controls. libmpv-2.dll is loaded the first time a video is opened and the player is destroyed as soon
-// as you go back to a photo, so the photo viewer keeps exactly the same speed and memory use.
+// ZenithView shares controls between photos, audio and video. It loads libmpv on the first
+// video or audio file and destroys the player when returning to a photo.
 //
-// Window layout while a video is open (all children of Pachiri's main window, bottom to top):
+// Window layout while a video is open (all children of ZenithView's main window, bottom to top):
 //   host    - receives the video (mpv creates its own child window inside it, on mpv's thread)
 //   input   - solid canvas during loading, then alpha 1/255 to catch mouse input over the video, so mpv's
-//             window never takes the keyboard focus from Pachiri
+//             window never takes the keyboard focus from ZenithView
 //   strip   - a single, full-height thumbnail surface clipped by the parent
 //   preview - click-through thumbnail, created on hover
 //   bottom  - floating controls and the time badge over the thumbnail
@@ -49,7 +48,7 @@
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
 
-namespace pachiri_video {
+namespace zenith_video {
 
 using Microsoft::WRL::ComPtr;
 
@@ -80,7 +79,7 @@ inline std::wstring FormatTime(double sec) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// libmpv, loaded on demand from the folder of Pachiri.exe
+// libmpv, loaded on demand from the folder of ZenithView.exe
 // ---------------------------------------------------------------------------------------------
 struct MpvApi {
     HMODULE dll = nullptr;
@@ -113,8 +112,8 @@ struct MpvApi {
             return false;
         }
         // libmpv needs vulkan-1.dll (the Vulkan loader, installed with the graphics driver) just to load,
-        // even though Pachiri plays through Direct3D 11. If Windows has none (no graphics driver installed,
-        // some virtual machines), use the copy that ships with Pachiri. It lives in a subfolder so it never
+        // even though ZenithView plays through Direct3D 11. If Windows has none (no graphics driver installed,
+        // some virtual machines), use the copy that ships with ZenithView. It lives in a subfolder so it never
         // replaces a newer one from the driver; once loaded, libmpv uses it.
         HMODULE vulkan = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!vulkan) {
@@ -171,9 +170,9 @@ inline MpvApi& Api() {
     return api;
 }
 
-} // namespace pachiri_video
+} // namespace zenith_video
 #include "video_preview.h"
-namespace pachiri_video {
+namespace zenith_video {
 
 // ---------------------------------------------------------------------------------------------
 // A layered (per-pixel alpha) child window drawn with Direct2D into a DIB
@@ -327,7 +326,7 @@ class VideoMode {
     friend struct ::CaptionTests;
 #endif
 public:
-    // What the video mode needs from the rest of Pachiri
+    // What the video mode needs from the rest of ZenithView
     struct Host {
         const Appearance::Style* accent=nullptr;
         std::function<void(UINT)> chooseAccent;
@@ -584,7 +583,7 @@ public:
         if (width<=0 || rc.bottom<=0) return;
         if (!info_.hwnd) {
             info_.hwnd=CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY | WS_EX_NOACTIVATE,
-                PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
+                ZENITH_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                 0,0,width,rc.bottom,parent_,nullptr,GetModuleHandleW(nullptr),this);
             if (!info_.hwnd) return;
             SetWindowPos(info_.hwnd,HWND_TOP,0,0,0,0,SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
@@ -656,14 +655,14 @@ public:
         return result;
     }
 
-    // Messages from Pachiri (e.g. "Enviado a la Papelera") shown over the video
+    // Messages from ZenithView (e.g. "Enviado a la Papelera") shown over the video
     void Toast(const std::wstring& text) { if (IsActive()) ShowToast(text); }
 
     // Current position, to resume after something had to close the file (e.g. a cancelled delete)
     double Position() const { return loaded_ ? timePos_ : 0.0; }
     bool Paused() const { return paused_ || eof_; }
 
-    // Keyboard shortcuts while a video is open. Returns false for keys Pachiri itself should handle.
+    // Keyboard shortcuts while a video is open. Returns false for keys ZenithView itself should handle.
     bool HandleKey(WPARAM vk, bool ctrl, bool shift) {
         if (!mpv_) return false;
         if (buttonPress_.Pressed(ItemSeek) &&
@@ -785,7 +784,7 @@ private:
         opt("idle", "yes");
         opt("keep-open", "yes");             // stop on the last frame instead of closing
         opt("force-window", "yes");
-        opt("input-default-bindings", "no"); // Pachiri handles keyboard and mouse
+        opt("input-default-bindings", "no"); // ZenithView handles keyboard and mouse
         opt("input-vo-keyboard", "no");
         opt("input-cursor", "no");
         opt("cursor-autohide", "no");
@@ -945,7 +944,7 @@ private:
             case MPV_EVENT_VIDEO_RECONFIG:
             case MPV_EVENT_AUDIO_RECONFIG:
                 refreshInfo = true;
-                if (e->event_id==MPV_EVENT_VIDEO_RECONFIG) KeepFocusOnPachiri();
+                if (e->event_id==MPV_EVENT_VIDEO_RECONFIG) KeepFocusOnViewer();
                 break;
             case MPV_EVENT_END_FILE: {
                 auto* ef = static_cast<mpv_event_end_file*>(e->data);
@@ -1523,8 +1522,8 @@ private:
         draggingSeek_ = draggingVolume_ = false;
     }
 
-    void KeepFocusOnPachiri() {
-        // mpv's own window (inside the host) must never take the keyboard from Pachiri
+    void KeepFocusOnViewer() {
+        // mpv's own window (inside the host) must never take the keyboard from ZenithView
         if (!hostWnd_) return;
         HWND mpvWnd = FindWindowExW(hostWnd_, nullptr, L"mpv", nullptr);
         if (mpvWnd && IsWindowEnabled(mpvWnd)) EnableWindow(mpvWnd, FALSE);
@@ -1603,7 +1602,7 @@ private:
             wc.lpfnWndProc = HostProc;
             wc.hInstance = inst;
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-            wc.lpszClassName = PACHIRI_APP_ID L"VideoHost";
+            wc.lpszClassName = ZENITH_APP_ID L"VideoHost";
             RegisterClassExW(&wc);
             WNDCLASSEXW oc{ sizeof(oc) };
             oc.style = CS_DBLCLKS;
@@ -1611,21 +1610,21 @@ private:
             oc.hInstance = inst;
             oc.hCursor = nullptr; // set in WM_SETCURSOR (hidden while watching)
             oc.hbrBackground = CreateSolidBrush(Palette::CanvasRef);
-            oc.lpszClassName = PACHIRI_APP_ID L"VideoOverlay";
+            oc.lpszClassName = ZENITH_APP_ID L"VideoOverlay";
             RegisterClassExW(&oc);
             registered = true;
         }
         RECT rc{};
         GetClientRect(parent_, &rc);
-        hostWnd_ = CreateWindowExW(WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoHost", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        hostWnd_ = CreateWindowExW(WS_EX_NOPARENTNOTIFY, ZENITH_APP_ID L"VideoHost", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                    0, 0, rc.right, rc.bottom, parent_, nullptr, inst, nullptr);
-        inputWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
+        inputWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, ZENITH_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                     0, 0, rc.right, rc.bottom, parent_, nullptr, inst, this);
-        strip_.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
+        strip_.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, ZENITH_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                      0, rc.bottom, rc.right, 1, parent_, nullptr, inst, this);
-        bottomWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
+        bottomWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, ZENITH_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                      0, 0, rc.right, 10, parent_, nullptr, inst, this);
-        topWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, PACHIRI_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
+        topWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, ZENITH_APP_ID L"VideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
                                   0, 0, rc.right, 10, parent_, nullptr, inst, this);
         // A thin click-through layer lets the playhead advance without redrawing
         // the controls, the thumbnails or the video frame.
@@ -3071,7 +3070,7 @@ private:
             }
             return 0;
         case WM_MOUSEACTIVATE:
-            return MA_ACTIVATE; // activates Pachiri's main window; the keyboard focus stays there
+            return MA_ACTIVATE; // activates ZenithView's main window; the keyboard focus stays there
         case WM_SETCURSOR: {
             POINT sp; GetCursorPos(&sp);
             POINT pc = sp; ScreenToClient(parent_, &pc);
@@ -3399,4 +3398,4 @@ private:
     bool stripDirty_=false;
 };
 
-} // namespace pachiri_video
+} // namespace zenith_video

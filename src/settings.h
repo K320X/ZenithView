@@ -30,7 +30,7 @@ struct AppSettings {
     static std::wstring DataDir() {
         wchar_t buf[MAX_PATH]{};
         DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-        return (n > 0 && n < MAX_PATH) ? (std::wstring(buf, n) + L"\\" PACHIRI_APP_ID) : L".";
+        return (n > 0 && n < MAX_PATH) ? (std::wstring(buf, n) + L"\\" ZENITH_APP_ID) : L".";
     }
 
     static std::wstring GetIniPath(bool ensureDir = false) {

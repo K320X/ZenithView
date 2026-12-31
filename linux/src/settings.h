@@ -1,5 +1,5 @@
 #pragma once
-// Settings in $XDG_CONFIG_HOME/pachiri/settings.ini (usually ~/.config/pachiri), same keys as on Windows.
+// Settings in $XDG_CONFIG_HOME/zenithview/settings.ini (usually ~/.config/zenithview), same keys as on Windows.
 
 #include <algorithm>
 #include <cstdio>
@@ -24,7 +24,7 @@ struct AppSettings {
     static std::string ConfigDir() {
         const char* x = getenv("XDG_CONFIG_HOME");
         std::string base = (x && *x) ? x : std::string(getenv("HOME") ? getenv("HOME") : ".") + "/.config";
-        return base + "/pachiri";
+        return base + "/zenithview";
     }
 
     void Load() {
@@ -59,7 +59,7 @@ struct AppSettings {
         {
             std::ofstream f(tmp, std::ios::trunc);
             if (!f) return;
-            f << "[Pachiri]\n"
+            f << "[ZenithView]\n"
               << "ShowHud=" << (showHud ? 1 : 0) << "\n"
               << "ShowThumbnails=" << (showThumbnails ? 1 : 0) << "\n"
               << "ShowCheckerboard=" << (showCheckerboard ? 1 : 0) << "\n"

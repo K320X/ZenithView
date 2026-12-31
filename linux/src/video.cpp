@@ -112,8 +112,8 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
         opt("load-scripts", "no");
         opt("ytdl", "no");
         opt("osd-level", "0");
-        opt("audio-client-name", "Pachiri"); // name in the volume mixer: "video.mp4 - Pachiri"
-        opt("title", "${?media-title:${media-title} - }Pachiri");
+        opt("audio-client-name", "ZenithView"); // name in the volume mixer: "video.mp4 - ZenithView"
+        opt("title", "${?media-title:${media-title} - }ZenithView");
         // Hardware decoding: NVIDIA's own driver uses NVDEC; the others (Intel, AMD, nouveau) VA-API. Loading only
         // the right one is also faster.
         opt("hwdec", gpu == Gpu::Software ? "no" : "auto-safe");
@@ -125,8 +125,8 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
         // Without a graphics card (virtual machines: OpenGL done by the processor) mpv's default scalers are
         // far too slow; use its light settings there. With a real GPU the default quality stays.
         if (gpu == Gpu::Software) opt("profile", "fast");
-        if (const char* log = getenv("PACHIRI_MPV_LOG")) opt("log-file", log); // diagnostics
-        if (const char* extra = getenv("PACHIRI_MPV_OPTS")) {                 // diagnostics: "key=value,key=value"
+        if (const char* log = getenv("ZENITH_MPV_LOG")) opt("log-file", log); // diagnostics
+        if (const char* extra = getenv("ZENITH_MPV_OPTS")) {                 // diagnostics: "key=value,key=value"
             std::string all = extra;
             size_t a = 0;
             while (a < all.size()) {

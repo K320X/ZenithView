@@ -18,7 +18,7 @@ $define = @()
 if ($Prueba) {
     $buildDir = Join-Path $buildDir "prueba"
     $name = "ZenithViewPrueba"
-    $define = @("-DPACHIRI_TEST_BUILD")
+    $define = @("-DZENITH_TEST_BUILD")
 }
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
 $binary = Join-Path $buildDir "$name.exe"
@@ -83,7 +83,7 @@ $updateHeader = '#define ZENITH_UPDATER_FILE "' + $updater.Replace('\','\\') + '
 Push-Location -LiteralPath $root
 try {
     if ($LlvmMingw) {
-        & $rc /nologo /c65001 /i src /i res /i $buildDir @define /fo $res 'res\pachiri.rc'
+        & $rc /nologo /c65001 /i src /i res /i $buildDir @define /fo $res 'res\zenith.rc'
         if ($LASTEXITCODE) { throw "Error de recursos ($LASTEXITCODE)" }
         $libs = @('-ld2d1', '-ldwrite', '-lwindowscodecs', '-ldwmapi', '-lshlwapi', '-lshell32',
                   '-lcomdlg32', '-lole32', '-loleaut32', '-luser32', '-lgdi32', '-ladvapi32',
@@ -91,7 +91,7 @@ try {
         & $cxx -std=c++20 -O2 -DNDEBUG -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -fms-extensions -municode -mwindows -static -s @define -I $include 'src\main.cpp' $res @libs -o $binary
     } else {
         $obj = Join-Path $buildDir "$name.obj"
-        $cmd = "`"$vcvars`" && rc.exe /nologo /c65001 /i src /i res /i `"$buildDir`" $define /fo `"$res`" res\pachiri.rc && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"$include`" /Fo`"$obj`" /Fe`"$binary`" src\main.cpp `"$res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
+        $cmd = "`"$vcvars`" && rc.exe /nologo /c65001 /i src /i res /i `"$buildDir`" $define /fo `"$res`" res\zenith.rc && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"$include`" /Fo`"$obj`" /Fe`"$binary`" src\main.cpp `"$res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
         & cmd.exe /d /c $cmd
     }
     if ($LASTEXITCODE) { throw "Error de compilacion ($LASTEXITCODE)" }

@@ -8,7 +8,7 @@ Ejecuta los comandos de PowerShell desde la raíz del repositorio.
 
 El proyecto usa C++20, Win32, Direct2D, DirectWrite, WIC y libmpv. En el primer arranque de la compilación,
 `third_party/get_deps.ps1` descarga las dependencias de vídeo y comprueba sus huellas SHA-256.
-El icono está incluido en el repositorio. Para regenerarlo desde el SVG se usa Node.js con
+Los iconos de Windows y Linux están incluidos. Para regenerarlos desde `res/zenith.svg` se usa Node.js con
 `sharp` y `node res/make_zenith_icon.cjs`.
 
 ### LLVM-MinGW y SDK de Windows
@@ -138,36 +138,33 @@ anteriores para las descargas pendientes. Nunca reutilices un número de versió
 El manifiesto y los paquetes son los únicos archivos de actualización. Las claves privadas
 y los ajustes locales quedan fuera del repositorio.
 
-## Mantenimiento del código de origen
+## Identidad y compatibilidad en Windows
 
-La base de la edición de Windows es [Pachiri 1.0.1 de DustHandler](https://github.com/dusthandler/Pachiri/tree/v1.0.1)
-(`5671bf1`). La carpeta `linux/` y sus recursos corresponden al proyecto original.
-Las versiones de ZenithView siguen su propio ciclo de publicación.
+`src/app_id.h` define los nombres de cada edición. El visor usa **ZenithView** para el ejecutable,
+la ventana, las asociaciones y la carpeta de ajustes. La compilación con `-Prueba` define
+`ZENITH_TEST_BUILD` y utiliza **ZenithViewPrueba** para mantener ambos perfiles separados.
 
-Para revisar una versión del proyecto original, consulta primero `git remote -v`.
-En un clon nuevo, añade el remoto de lectura si todavía no existe.
+`src/version.h` fija la versión de Windows. `res/zenith.rc` incorpora el icono, el asistente de
+actualización y `res/zenith.manifest` en el ejecutable. Al cambiar de versión, revisa también
+la versión del manifiesto y la de `res/LEEME.txt`.
 
-```powershell
-git remote add upstream https://github.com/dusthandler/Pachiri.git
-git remote set-url --push upstream disabled://upstream
-git fetch upstream --tags
-```
+El campo `ProductName` conserva la cadena `Zenith View` que verifican los actualizadores.
+Al cambiar una etiqueta visible, comprueba los identificadores del registro, las asociaciones
+y la actualización desde una copia anterior.
 
-Si `upstream` ya apunta al proyecto original, basta con `git fetch upstream --tags`.
-Compara la versión que quieras evaluar con `v1.0.1` e integra los cambios que procedan en una rama de prueba.
-Revisa en especial `src/app_id.h`, `src/version.h`, los recursos de Windows, el instalador y las dependencias.
-Compila ambas ediciones y repite las pruebas de navegación multimedia y actualización.
+### Código experimental para Linux
 
-### Identidad y compatibilidad en Windows
+`linux/` contiene el visor de fotos y vídeos para Linux. Tiene su propia versión y se compila
+por separado con CMake. El ejecutable `zenithview`, el lanzador `zenithview.desktop` y los iconos
+de `res/icons/hicolor/` deben coincidir. Esta edición queda fuera del canal de actualizaciones de Windows.
 
-El ejecutable público, el nombre de la ventana y la carpeta de ajustes utilizan **ZenithView**.
-La edición de prueba usa **ZenithViewPrueba**. Los identificadores internos `PACHIRI_*`
-se resuelven a los valores de la edición correspondiente. Los nombres de los ficheros
-`res/pachiri.rc` y `res/pachiri.manifest` forman parte de la compilación.
+### Revisión de cambios externos
 
-El campo de versión `ProductName` conserva la cadena `Zenith View` que verifican los
-actualizadores antiguos. Al cambiar una etiqueta visible, comprueba los identificadores
-de registro, las asociaciones y la actualización desde una copia anterior.
+Consulta el [origen del proyecto](../README.md#origen-y-licencia) para comparar el código con
+la revisión inicial `5671bf1`. Si ya tienes configurado el remoto de lectura `upstream`,
+`git fetch upstream --tags` permite revisar otras versiones. Evalúa cada cambio en una rama de
+prueba y comprueba el instalador, las dependencias, la navegación y las actualizaciones antes
+de integrarlo.
 
 ### Mantener la portada
 

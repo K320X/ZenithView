@@ -25,7 +25,7 @@ static void LoadVa() {
 // ------------------------------------------------------------------------------------------------ libmpv
 namespace mpvf {
 #define X(fn) decltype(&::fn) fn = nullptr;
-PACHIRI_MPV_FUNCS(X)
+ZENITH_MPV_FUNCS(X)
 #undef X
 
 bool Load(std::string& error) {
@@ -42,7 +42,7 @@ bool Load(std::string& error) {
             return;
         }
 #define X(fn) fn = reinterpret_cast<decltype(fn)>(dlsym(h, #fn)); if (!fn) { err = "Esta versión de libmpv es demasiado antigua"; return; }
-        PACHIRI_MPV_FUNCS(X)
+        ZENITH_MPV_FUNCS(X)
 #undef X
         ok = true;
     });
@@ -54,7 +54,7 @@ bool Load(std::string& error) {
 // ------------------------------------------------------------------------------------------------ FFmpeg
 namespace ff {
 #define X(lib, fn) decltype(&::fn) fn = nullptr;
-PACHIRI_FF_FUNCS(X)
+ZENITH_FF_FUNCS(X)
 #undef X
 
 bool Load() {
@@ -72,7 +72,7 @@ bool Load() {
         void* avformat = open("libavformat", LIBAVFORMAT_VERSION_MAJOR);
         if (!avutil || !swscale || !avcodec || !avformat) return;
 #define X(lib, fn) fn = reinterpret_cast<decltype(fn)>(dlsym(lib, #fn)); if (!fn) return;
-        PACHIRI_FF_FUNCS(X)
+        ZENITH_FF_FUNCS(X)
 #undef X
         av_log_set_level(AV_LOG_ERROR); // keep the terminal quiet ("[h264] ..." messages)
         ok = true;

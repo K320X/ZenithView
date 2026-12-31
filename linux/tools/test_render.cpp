@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
     r.FillRect(RectF(x + 88, 0, x + 132, 34), Palette::CloseHover());
     Icons::WinClose(r, x + 110, 17, Palette::PrimaryHover());
 
-    r.Text(Font::Title, "Pachiri", RectF(0, 110, w, 160), Palette::TextPrimary());
+    r.Text(Font::Title, "ZenithView", RectF(0, 110, w, 160), Palette::TextPrimary());
     r.Text(Font::Ui, "Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir", RectF(0, 166, w, 196), Palette::TextMuted());
     RectF btn(w * 0.5f - 76, 204, w * 0.5f + 76, 242);
     r.FillRoundRect(btn, 8, Palette::PrimaryFill());

@@ -10,7 +10,12 @@ $app = Get-Item -LiteralPath (Join-Path $build 'ZenithView.exe')
 $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
 $cxx = (Get-Item -LiteralPath (Join-Path $LlvmMingw 'bin\clang++.exe')).FullName
 $version = $app.VersionInfo
-if ($version.ProductName -cne 'Zenith View' -or $version.OriginalFilename -cne $app.Name -or $version.FileDescription -cne 'ZenithView') {
+$identity = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\src\app_id.h') -Raw -Encoding UTF8
+if ($identity -cnotmatch '(?m)^#define ZENITH_DESCRIPTION "([^"]+)"\r?$') { throw 'Missing application description' }
+$comments = $Matches[1] + ' GPL-3.0-or-later.'
+if ($version.ProductName -cne 'Zenith View' -or $version.OriginalFilename -cne $app.Name -or
+    $version.FileDescription -cne 'ZenithView' -or $version.InternalName -cne 'ZenithView' -or
+    $version.Comments -cne $comments) {
     throw 'Unexpected release identity'
 }
 Write-Host "OK: $($version.FileDescription) $($version.ProductVersion)"

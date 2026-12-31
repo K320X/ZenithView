@@ -23,12 +23,12 @@ std::string FileUri(const std::string& absPath);
 // Portable folder: points libheif at the plugins that come in it
 void UseBundledPlugins();
 
-// Folder with the app's data (fonts, icons): next to the executable or in ../share/pachiri
+// Folder with the app's data (fonts, icons): next to the executable or in ../share/zenithview
 std::string DataDir();
 std::string ExecutablePath();
 
-// Installing for the current user. The downloaded folder is copied to ~/.local/share/Pachiri (so it can be deleted
-// afterwards) and added to the applications menu; a Pachiri installed by the distribution only gets the menu entry.
+// Installing for the current user. The downloaded folder is copied to ~/.local/share/ZenithView (so it can be deleted
+// afterwards) and added to the applications menu; a ZenithView installed by the distribution only gets the menu entry.
 struct SetupState {
     enum What { Nothing, CanInstall, CanUpdate } what = Nothing;
     std::string installedVersion;

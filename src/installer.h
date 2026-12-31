@@ -29,12 +29,12 @@
 
 #pragma comment(lib, "advapi32.lib")
 
-namespace pachiri_setup {
+namespace zenith_setup {
 
 using Microsoft::WRL::ComPtr;
 
 // The test build writes down how long each step takes, in %LOCALAPPDATA%\Temp\ZenithViewPrueba.log
-#ifdef PACHIRI_TEST_BUILD
+#ifdef ZENITH_TEST_BUILD
 inline void Trace(const char* step) {
     wchar_t dir[MAX_PATH]{};
     GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH);
@@ -42,7 +42,7 @@ inline void Trace(const char* step) {
     GetProcessTimes(GetCurrentProcess(), &born, &x, &x, &x);
     GetSystemTimeAsFileTime(&now);
     auto ms = [](const FILETIME& t) { return (((ULONGLONG)t.dwHighDateTime << 32) | t.dwLowDateTime) / 10000; };
-    if (FILE* f = _wfopen((std::wstring(dir) + L"\\Temp\\" PACHIRI_APP_ID L".log").c_str(), L"a")) {
+    if (FILE* f = _wfopen((std::wstring(dir) + L"\\Temp\\" ZENITH_APP_ID L".log").c_str(), L"a")) {
         fprintf(f, "%6llu ms  %s\n", ms(now) - ms(born), step);
         fclose(f);
     }
@@ -71,12 +71,12 @@ inline constexpr Companion kCompanions[] = {
     { L"THIRD_PARTY_NOTICES.md", false },
 };
 
-inline constexpr const wchar_t* kImageProgId = PACHIRI_APP_ID L".Image";
-inline constexpr const wchar_t* kVideoProgId = PACHIRI_APP_ID L".Video";
-inline constexpr const wchar_t* kAppKey = L"Software\\" PACHIRI_APP_ID;
-inline constexpr const wchar_t* kOpenWithKey = L"Software\\Classes\\Applications\\" PACHIRI_APP_ID L".exe";
+inline constexpr const wchar_t* kImageProgId = ZENITH_APP_ID L".Image";
+inline constexpr const wchar_t* kVideoProgId = ZENITH_APP_ID L".Video";
+inline constexpr const wchar_t* kAppKey = L"Software\\" ZENITH_APP_ID;
+inline constexpr const wchar_t* kOpenWithKey = L"Software\\Classes\\Applications\\" ZENITH_APP_ID L".exe";
 inline constexpr const wchar_t* kUninstallKey =
-    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" PACHIRI_APP_ID;
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" ZENITH_APP_ID;
 
 // ---------------------------------------------------------------------------------------------
 // Paths and versions
@@ -93,7 +93,7 @@ inline std::wstring FolderOf(const std::wstring& path) {
 }
 
 inline std::wstring InstallDir() { return AppSettings::DataDir(); }
-inline std::wstring InstalledExe() { return InstallDir() + L"\\" PACHIRI_APP_ID L".exe"; }
+inline std::wstring InstalledExe() { return InstallDir() + L"\\" ZENITH_APP_ID L".exe"; }
 
 inline std::wstring StartMenuLink() {
     PWSTR p = nullptr;
@@ -128,7 +128,7 @@ inline bool SameFile(const std::wstring& a, const std::wstring& b) {
 inline bool RunningInstalledCopy() { return SameFile(SelfExe(), InstalledExe()); }
 
 // Version of an exe as one comparable number; 0 if it has none. Reads the resource directly so that
-// version.dll does not become one more library to load every time Pachiri starts.
+// version.dll does not become one more library to load every time ZenithView starts.
 inline ULONGLONG FileVersion(const std::wstring& path) {
     HMODULE m = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!m) return 0;
@@ -167,7 +167,7 @@ inline std::wstring WindowsError(DWORD code) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// What this copy of Pachiri can offer
+// What this copy of ZenithView can offer
 // ---------------------------------------------------------------------------------------------
 enum class Status {
     Nothing,    // this is the installed copy, or the one installed is not older than this one
@@ -199,7 +199,7 @@ inline State Check() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Dialogs (native ones: installing from the command line and uninstalling have no Pachiri window)
+// Dialogs (native ones: installing from the command line and uninstalling have no ZenithView window)
 // ---------------------------------------------------------------------------------------------
 struct Button { int id; const wchar_t* text; };
 
@@ -252,7 +252,7 @@ inline std::vector<DWORD> OpenCopies(const std::wstring& exe=InstalledExe()) {
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof(pe);
     for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
-        if (pe.th32ProcessID == GetCurrentProcessId() || _wcsicmp(pe.szExeFile, PACHIRI_APP_ID L".exe") != 0) continue;
+        if (pe.th32ProcessID == GetCurrentProcessId() || _wcsicmp(pe.szExeFile, ZENITH_APP_ID L".exe") != 0) continue;
         HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
         if (!p) continue;
         std::vector<wchar_t> path(32768);
@@ -437,7 +437,7 @@ inline bool Register(std::wstring& error) {
     text(openWith, L"FriendlyAppName", ZENITH_TITLE);
     text(openWith + L"\\shell\\open\\command", nullptr, open);
     text(caps, L"ApplicationName", ZENITH_TITLE);
-    text(caps, L"ApplicationDescription", L"Visor de fotos y vídeos ligero y rápido.");
+    text(caps, L"ApplicationDescription", ZENITH_WIDE(ZENITH_DESCRIPTION));
     text(caps, L"ApplicationIcon", exe + L",0");
     auto associate = [&](const wchar_t* ext, const wchar_t* progId) {
         text(openWith + L"\\SupportedTypes", ext, L"");
@@ -446,7 +446,7 @@ inline bool Register(std::wstring& error) {
     };
     for (const wchar_t* ext : kImageTypes) associate(ext, kImageProgId);
     for (const wchar_t* ext : kVideoTypes) associate(ext, kVideoProgId);
-    text(L"Software\\RegisteredApplications", PACHIRI_APP_ID, caps);
+    text(L"Software\\RegisteredApplications", ZENITH_APP_ID, caps);
 
     // Configuracion > Aplicaciones > Aplicaciones instaladas
     ULONGLONG total = 0, size = 0, date = 0;
@@ -457,10 +457,10 @@ inline bool Register(std::wstring& error) {
     wchar_t today[16]{};
     swprintf_s(today, L"%04u%02u%02u", now.wYear, now.wMonth, now.wDay);
     text(kUninstallKey, L"DisplayName", ZENITH_TITLE);
-    text(kUninstallKey, L"DisplayVersion", PACHIRI_WIDE(PACHIRI_VERSION));
+    text(kUninstallKey, L"DisplayVersion", ZENITH_WIDE(ZENITH_VERSION));
     text(kUninstallKey, L"DisplayIcon", exe + L",0");
     text(kUninstallKey, L"Publisher", L"ZenithView");
-    text(kUninstallKey, L"Comments", L"Versión independiente basada en Pachiri de DustHandler.");
+    text(kUninstallKey, L"Comments", ZENITH_WIDE(ZENITH_DESCRIPTION));
     text(kUninstallKey, L"InstallLocation", InstallDir());
     text(kUninstallKey, L"InstallDate", today);
     text(kUninstallKey, L"UninstallString", L"\"" + exe + L"\" --desinstalar");
@@ -488,7 +488,7 @@ inline void Unregister() {
     RegDeleteTreeW(HKEY_CURRENT_USER, (classes + kVideoProgId).c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, kOpenWithKey);
     RegDeleteTreeW(HKEY_CURRENT_USER, kAppKey);
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", PACHIRI_APP_ID);
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", ZENITH_APP_ID);
     RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
 }
 
@@ -496,7 +496,7 @@ inline void Unregister() {
 // user's custom shortcut arguments and never replace an unrelated shortcut.
 inline void RenameLegacyLink(const std::wstring& link,const std::wstring& exe) {
     if (link.empty() || FileExists(link)) return;
-    const auto old=FolderOf(link)+L"\\" PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT) L".lnk";
+    const auto old=FolderOf(link)+L"\\" ZENITH_WIDE(ZENITH_UPDATE_PRODUCT) L".lnk";
     if (!FileExists(old)) return;
     ComPtr<IShellLinkW> sl;
     ComPtr<IPersistFile> file;
@@ -517,7 +517,7 @@ inline HRESULT CreateStartMenuLink() {
     sl->SetPath(exe.c_str());
     sl->SetWorkingDirectory(InstallDir().c_str());
     sl->SetIconLocation(exe.c_str(), 0);
-    sl->SetDescription(L"Visor de fotos y vídeos ligero y rápido");
+    sl->SetDescription(ZENITH_WIDE(ZENITH_DESCRIPTION));
     ComPtr<IPersistFile> file;
     hr = sl.As(&file);
     return SUCCEEDED(hr) ? file->Save(link.c_str(), TRUE) : hr;
@@ -533,13 +533,13 @@ inline bool UpgradeDisplayNames() {
             wcscmp(value,before)!=0) return true;
         return SetText(key,name,after)==ERROR_SUCCESS;
     };
-    const auto old=PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT);
+    const auto old=ZENITH_WIDE(ZENITH_UPDATE_PRODUCT);
     return replace(kOpenWithKey,L"FriendlyAppName",old,ZENITH_TITLE) &&
            replace(std::wstring(kAppKey)+L"\\Capabilities",L"ApplicationName",old,ZENITH_TITLE) &&
            replace(std::wstring(L"Software\\Classes\\")+kImageProgId,nullptr,
-                   L"Imagen (" PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT) L")",L"Imagen (" ZENITH_TITLE L")") &&
+                   L"Imagen (" ZENITH_WIDE(ZENITH_UPDATE_PRODUCT) L")",L"Imagen (" ZENITH_TITLE L")") &&
            replace(std::wstring(L"Software\\Classes\\")+kVideoProgId,nullptr,
-                   L"Vídeo (" PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT) L")",L"Vídeo (" ZENITH_TITLE L")") &&
+                   L"Vídeo (" ZENITH_WIDE(ZENITH_UPDATE_PRODUCT) L")",L"Vídeo (" ZENITH_TITLE L")") &&
            replace(kUninstallKey,L"Publisher",L"Zenith View",L"ZenithView") &&
            replace(kUninstallKey,L"DisplayName",old,ZENITH_TITLE);
 }
@@ -548,7 +548,7 @@ inline void MigrateLegacyName() {
     wchar_t name[64]{};
     DWORD size=sizeof(name);
     if (RegGetValueW(HKEY_CURRENT_USER,kUninstallKey,L"DisplayName",RRF_RT_REG_SZ,nullptr,name,&size)!=ERROR_SUCCESS ||
-        wcscmp(name,PACHIRI_WIDE(ZENITH_UPDATE_PRODUCT))!=0 || !RunningInstalledCopy()) return;
+        wcscmp(name,ZENITH_WIDE(ZENITH_UPDATE_PRODUCT))!=0 || !RunningInstalledCopy()) return;
     RenameLegacyLink(StartMenuLink(),InstalledExe());
     if (UpgradeDisplayNames()) TellExplorer();
 }
@@ -562,7 +562,7 @@ inline std::wstring TempFolder() { return FolderOf(InstallDir()) + L"\\Temp"; }
 
 inline void DeleteOldLeftovers() {
     WIN32_FIND_DATAW f{};
-    HANDLE h = FindFirstFileW((TempFolder() + L"\\" PACHIRI_APP_ID L"-*.tmp").c_str(), &f);
+    HANDLE h = FindFirstFileW((TempFolder() + L"\\" ZENITH_APP_ID L"-*.tmp").c_str(), &f);
     if (h == INVALID_HANDLE_VALUE) return;
     do DeleteFileW((TempFolder() + L"\\" + f.cFileName).c_str()); while (FindNextFileW(h, &f));
     FindClose(h);
@@ -600,7 +600,7 @@ inline bool Uninstall(std::wstring& error) {
             // It is this very program. Windows does not delete an exe that is running, but it lets it be moved: it
             // ends up in the temporary folder, which Windows cleans on its own.
             CreateDirectoryW(TempFolder().c_str(), nullptr);
-            const std::wstring to = TempFolder() + L"\\" PACHIRI_APP_ID L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
+            const std::wstring to = TempFolder() + L"\\" ZENITH_APP_ID L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
             DWORD e = Patiently([&] { return MoveFileExW(exe.c_str(), to.c_str(), 0) != FALSE; });
             if (e != ERROR_SUCCESS) { error = L"No se pudo quitar " ZENITH_FILENAME L": " + WindowsError(e) + L"."; return false; }
         } else {
@@ -609,7 +609,7 @@ inline bool Uninstall(std::wstring& error) {
         }
     }
 
-    // Only the files Pachiri put there, one by one. The folder goes only if nothing else is left in it.
+    // Only the files ZenithView put there, one by one. The folder goes only if nothing else is left in it.
     std::wstring wd(32768, L'\0');
     UINT n = GetSystemDirectoryW(wd.data(), (UINT)wd.size());
     if (n > 0 && n < wd.size()) SetCurrentDirectoryW(wd.c_str()); // a folder in use cannot be removed
@@ -653,7 +653,7 @@ inline bool IsDefaultApp() {
     auto opens = [&](const wchar_t* ext, const wchar_t* progId) {
         PWSTR now = nullptr;
         bool mine = SUCCEEDED(reg->QueryCurrentDefault(ext, AT_FILEEXTENSION, AL_EFFECTIVE, &now)) && now &&
-                    (_wcsicmp(now, progId) == 0 || _wcsicmp(now, L"Applications\\" PACHIRI_APP_ID L".exe") == 0);
+                    (_wcsicmp(now, progId) == 0 || _wcsicmp(now, L"Applications\\" ZENITH_APP_ID L".exe") == 0);
         CoTaskMemFree(now);
         return mine;
     };
@@ -661,13 +661,13 @@ inline bool IsDefaultApp() {
 }
 
 inline void OpenDefaultAppsSettings(HWND parent) {
-    // Windows 11 goes straight to Pachiri's page; Windows 10 ignores the name and opens the general one
-    ShellExecuteW(parent, L"open", L"ms-settings:defaultapps?registeredAppUser=" PACHIRI_APP_ID, nullptr, nullptr, SW_SHOWNORMAL);
+    // Windows 11 goes straight to ZenithView's page; Windows 10 ignores the name and opens the general one
+    ShellExecuteW(parent, L"open", L"ms-settings:defaultapps?registeredAppUser=" ZENITH_APP_ID, nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Command line: --instalar / --install and --desinstalar / --uninstall, optionally with --silencioso / --silent.
-// Returns true if it was one of these; exitCode: 0 done, 1 failed, 2 cancelled or Pachiri was open.
+// Returns true if it was one of these; exitCode: 0 done, 1 failed, 2 cancelled or ZenithView was open.
 // ---------------------------------------------------------------------------------------------
 inline bool RunCommand(int argc, wchar_t** argv, int& exitCode) {
     auto is = [&](int i, const wchar_t* es, const wchar_t* en) {
@@ -686,7 +686,7 @@ inline bool RunCommand(int argc, wchar_t** argv, int& exitCode) {
         if (CloseOpenCopies(nullptr, silent, L"Para instalar esta versión hay que cerrar las ventanas que tenga abiertas.")) {
             exitCode = Install(error) ? 0 : 1;
             if (!silent) {
-                if (exitCode == 0) Tell(nullptr, ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado", L"Lo tienes en el menú Inicio.");
+                if (exitCode == 0) Tell(nullptr, ZENITH_TITLE L" " ZENITH_WIDE(ZENITH_VERSION) L" está instalado", L"Lo tienes en el menú Inicio.");
                 else Tell(nullptr, L"No se ha podido instalar " ZENITH_TITLE, error);
             }
         }
@@ -708,4 +708,4 @@ inline bool RunCommand(int argc, wchar_t** argv, int& exitCode) {
     return true;
 }
 
-} // namespace pachiri_setup
+} // namespace zenith_setup

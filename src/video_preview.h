@@ -7,7 +7,7 @@
 #include <system_error>
 #include <utility>
 
-namespace pachiri_video {
+namespace zenith_video {
 
 // A paused, video-only decoder. It never uses the player's handle, audio
 // device, output window, settings or current position. Only one request can
@@ -176,4 +176,4 @@ public:
     }
 };
 
-} // namespace pachiri_video
+} // namespace zenith_video

@@ -1,5 +1,5 @@
 #pragma once
-// Video mode: libmpv draws the video into Pachiri's OpenGL window (render API) and the controls are drawn
+// Video mode: libmpv draws the video into ZenithView's OpenGL window (render API) and the controls are drawn
 // on top with the same renderer. Same controls, shortcuts and behavior as the Windows version.
 
 #include "menu.h"

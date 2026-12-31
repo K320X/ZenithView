@@ -4,18 +4,18 @@
 # needs (decoders, demuxers, hardware decoding; no encoders, network or extras). The distributions' builds pull
 # in ~200 libraries (encoders, speech synthesis, Blu-ray, Samba…); these need a few dozen.
 #
-# Installs into $PREFIX (default /opt/pachiri-deps). Then build Pachiri against it:
+# Installs into $PREFIX (default /opt/zenithview-deps). Then build ZenithView against it:
 #   PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig packaging/build-portable.sh
 #
-# Ubuntu 24.04 packages needed (besides Pachiri's own build dependencies):
+# Ubuntu 24.04 packages needed (besides ZenithView's own build dependencies):
 #   nasm meson libplacebo-dev libass-dev libva-dev libdav1d-dev libffmpeg-nvenc-dev
 #   libpulse-dev libasound2-dev libuchardet-dev liblcms2-dev libx11-dev libxss-dev libxrandr-dev
 #   libxinerama-dev wayland-protocols libwayland-dev libxkbcommon-dev libegl-dev libdrm-dev libgbm-dev
 #   libdisplay-info-dev zlib1g-dev libbz2-dev
 set -euo pipefail
 
-PREFIX="${PREFIX:-/opt/pachiri-deps}"
-SRC="${SRC:-$HOME/pachiri-deps-src}"
+PREFIX="${PREFIX:-/opt/zenithview-deps}"
+SRC="${SRC:-$HOME/zenithview-deps-src}"
 SDL_TAG=release-3.4.22
 FFMPEG_TAG=n7.1.1
 MPV_TAG=v0.40.0
@@ -49,7 +49,7 @@ make -j"$JOBS"
 make install
 
 # ---------------------------------------------------------------------------------------------------- libmpv
-# No windows of its own (X11, Wayland): Pachiri draws the video, and each would ask for libraries that not every
+# No windows of its own (X11, Wayland): ZenithView draws the video, and each would ask for libraries that not every
 # desktop has installed (libXpresent, libXss...)
 cd "$SRC/mpv"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"

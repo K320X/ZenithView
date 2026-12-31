@@ -1,26 +1,26 @@
 #!/bin/bash
-# Builds the portable Linux download: a Pachiri/ folder with the program and every library it needs, packed as
-# Pachiri-<version>-linux-x86_64.tar.gz. Unpack and open "pachiri": it works from there, and it can install itself.
+# Builds the portable Linux download: a ZenithView/ folder with the program and every library it needs, packed as
+# ZenithView-<version>-linux-x86_64.tar.gz. Unpack and open "zenithview": it works from there, and it can install itself.
 #
-# The video libraries (libmpv, FFmpeg) go in the folder too, but Pachiri loads them only when a video is opened.
+# The video libraries (libmpv, FFmpeg) go in the folder too, but ZenithView loads them only when a video is opened.
 # Built on Ubuntu 24.04: runs on distributions from 2024 on (glibc 2.39 or newer).
 #
-# Needs: the build dependencies from the README, patchelf, SDL3 (PKG_CONFIG_PATH pointing at it if it is not in
+# Needs: the dependencies listed in CMakeLists.txt, patchelf, SDL3 (PKG_CONFIG_PATH pointing at it if it is not in
 # the system) and the libheif decoder plugins (libheif-plugin-libde265, libheif-plugin-dav1d).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$HERE/build-portable"
-OUT="$BUILD/Pachiri"
-VERSION="$(grep -oP '#define PACHIRI_VERSION "\K[^"]+' "$HERE/src/app.cpp")"
+OUT="$BUILD/ZenithView"
+VERSION="$(grep -oP '#define ZENITH_VERSION "\K[^"]+' "$HERE/src/app.cpp")"
 
 rm -rf "$BUILD"
 cmake -S "$HERE" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD"
 
 mkdir -p "$OUT/lib/heif-plugins"
-cp "$BUILD/pachiri" "$OUT/"
-strip "$OUT/pachiri"
+cp "$BUILD/zenithview" "$OUT/"
+strip "$OUT/zenithview"
 cp -r "$HERE/fonts" "$OUT/fonts"
 mkdir -p "$OUT/icons"
 cp -r "$HERE/../res/icons/hicolor" "$OUT/icons/"
@@ -33,8 +33,8 @@ libpath() {
     ldconfig -p | awk -v n="$1" '$1 == n && /x86-64/ { print $NF; exit }'
 }
 # Value of a numeric macro from a library's headers: inc <header> <pkg-config name> <MACRO>
-inc() { echo $(( $(printf '#include <%s>\nPACHIRI_VAL=%s\n' "$1" "$3" | cc -E -P $(pkg-config --cflags "$2") - |
-                  grep '^PACHIRI_VAL=' | cut -d= -f2- | sed -E 's/\(unsigned long\)//g; s/([0-9]+)U?L+/\1/g') )); }
+inc() { echo $(( $(printf '#include <%s>\nZENITH_VAL=%s\n' "$1" "$3" | cc -E -P $(pkg-config --cflags "$2") - |
+                  grep '^ZENITH_VAL=' | cut -d= -f2- | sed -E 's/\(unsigned long\)//g; s/([0-9]+)U?L+/\1/g') )); }
 ON_DEMAND=()
 MPV_MAJOR=$(( $(inc mpv/client.h mpv MPV_CLIENT_API_VERSION) >> 16 ))
 for entry in "libmpv.so.$MPV_MAJOR:mpv" \
@@ -66,7 +66,7 @@ declare -A SEEN=()
 for p in "${ON_DEMAND[@]}"; do SEEN["$(basename "$p")"]="$p"; done
 # Walk the NEEDED entries, not ldd's whole list: what an excluded system library needs is the system's business
 # (bundling it would put an older copy in front of the system's newer one)
-QUEUE=("$OUT/pachiri" "${ON_DEMAND[@]}" "${PLUGINS[@]}")
+QUEUE=("$OUT/zenithview" "${ON_DEMAND[@]}" "${PLUGINS[@]}")
 while [ ${#QUEUE[@]} -gt 0 ]; do
     f="${QUEUE[0]}"; QUEUE=("${QUEUE[@]:1}")
     declare -A WHERE=()
@@ -87,7 +87,7 @@ for name in "${!SEEN[@]}"; do
     cp -L "${SEEN[$name]}" "$OUT/lib/$name"
 done
 
-# libva apart: Pachiri uses the system's (it goes with the graphics driver) and this one only if there is none
+# libva apart: ZenithView uses the system's (it goes with the graphics driver) and this one only if there is none
 mkdir -p "$OUT/lib/va"
 mv "$OUT"/lib/libva*.so* "$OUT/lib/va/"
 
@@ -95,11 +95,11 @@ mv "$OUT"/lib/libva*.so* "$OUT/lib/va/"
 chmod u+w "$OUT"/lib/*.so* "$OUT"/lib/heif-plugins/*.so
 for f in "$OUT"/lib/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
 for f in "$OUT"/lib/heif-plugins/*.so "$OUT"/lib/va/*.so*; do chmod u+w "$f"; patchelf --set-rpath '$ORIGIN:$ORIGIN/..' "$f"; done
-patchelf --set-rpath '$ORIGIN/lib' "$OUT/pachiri"
+patchelf --set-rpath '$ORIGIN/lib' "$OUT/zenithview"
 
 # Anything the bundled copies still cannot find?
 missing=0
-for f in "$OUT/pachiri" "$OUT"/lib/*.so* "$OUT"/lib/va/*.so* "$OUT"/lib/heif-plugins/*.so; do
+for f in "$OUT/zenithview" "$OUT"/lib/*.so* "$OUT"/lib/va/*.so* "$OUT"/lib/heif-plugins/*.so; do
     if env -u LD_LIBRARY_PATH ldd "$f" 2>/dev/null | grep -q "not found"; then echo "Falta algo para $f:" >&2; env -u LD_LIBRARY_PATH ldd "$f" | grep "not found" >&2; missing=1; fi
 done
 [ $missing = 0 ] || exit 1
@@ -137,8 +137,8 @@ cp "$HERE/packaging/LEEME.txt" "$OUT/"
 cp "$HERE/../LICENSE" "$OUT/LICENSE.txt"
 cp "$HERE/../THIRD_PARTY_NOTICES.md" "$OUT/"
 cp "$HERE/fonts/OFL.txt" "$OUT/fonts/"
-chmod +x "$OUT/pachiri"
+chmod +x "$OUT/zenithview"
 
-TAR="$BUILD/Pachiri-$VERSION-linux-x86_64.tar.gz"
-tar -C "$BUILD" -czf "$TAR" Pachiri
+TAR="$BUILD/ZenithView-$VERSION-linux-x86_64.tar.gz"
+tar -C "$BUILD" -czf "$TAR" ZenithView
 echo "Listo: $TAR ($(du -h "$TAR" | cut -f1); $(du -sh "$OUT" | cut -f1) descomprimido, $(ls "$OUT/lib" | wc -l) bibliotecas)"

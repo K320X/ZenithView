@@ -12,16 +12,16 @@
 #include <memory>
 
 namespace gl {
-#define PACHIRI_GL_DEFINE(type, name) type name = nullptr;
-PACHIRI_GL_FUNCS(PACHIRI_GL_DEFINE)
-#undef PACHIRI_GL_DEFINE
+#define ZENITH_GL_DEFINE(type, name) type name = nullptr;
+ZENITH_GL_FUNCS(ZENITH_GL_DEFINE)
+#undef ZENITH_GL_DEFINE
 
 bool Load(const char** missing) {
-#define PACHIRI_GL_LOAD(type, name) \
+#define ZENITH_GL_LOAD(type, name) \
     name = reinterpret_cast<type>(SDL_GL_GetProcAddress(#name)); \
     if (!name) { if (missing) *missing = #name; return false; }
-    PACHIRI_GL_FUNCS(PACHIRI_GL_LOAD)
-#undef PACHIRI_GL_LOAD
+    ZENITH_GL_FUNCS(ZENITH_GL_LOAD)
+#undef ZENITH_GL_LOAD
     return true;
 }
 }

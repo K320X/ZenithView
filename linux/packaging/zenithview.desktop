@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=Pachiri
+Name=ZenithView
 GenericName=Visor de fotos y vídeos
 GenericName[en]=Photo and video viewer
 Comment=Visor de fotos y vídeos ligero y rápido
 Comment[en]=Light and fast photo and video viewer
-Exec=pachiri %F
-Icon=pachiri
+Exec=zenithview %F
+Icon=zenithview
 Terminal=false
 Categories=Graphics;Viewer;AudioVideo;Video;Player;
 Keywords=foto;imagen;vídeo;visor;photo;image;video;viewer;

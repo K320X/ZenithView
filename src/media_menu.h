@@ -29,7 +29,7 @@ inline void AddWindowOptions(HMENU menu,HWND owner) {
     AppendMenuW(menu,MF_STRING|(Pinned(owner) ? MF_CHECKED : 0),PinWindow,L"Fijar siempre encima");
     HMENU sub=CreatePopupMenu();
     if (!sub) return;
-    AppendMenuW(sub,MF_GRAYED,0,ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION));
+    AppendMenuW(sub,MF_GRAYED,0,ZENITH_TITLE L" " ZENITH_WIDE(ZENITH_VERSION));
     AppendMenuW(sub,MF_STRING,CheckUpdates,L"Buscar actualizaciones…");
     AppendMenuW(sub,MF_STRING|(Updates::Enabled() ? MF_CHECKED : 0),AutoUpdates,L"Buscar al abrir e instalar al cerrar");
     if (!AppendMenuW(menu,MF_POPUP,(UINT_PTR)sub,L"Actualizaciones")) DestroyMenu(sub);

@@ -1,6 +1,6 @@
 #pragma once
 
-// Shared look of Pachiri: font, color palette and the small vector icons used by both the photo view
+// Shared look of ZenithView: font, color palette and the small vector icons used by both the photo view
 // (main.cpp) and the video controls (video_mode.h).
 
 #include <windows.h>

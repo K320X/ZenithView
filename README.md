@@ -84,7 +84,7 @@ y las huellas SHA-256 de los archivos. [Cómo funcionan las actualizaciones](doc
 
 ## Origen y licencia
 
-ZenithView es un proyecto independiente basado en [Pachiri 1.0.1 de DustHandler](https://github.com/dusthandler/Pachiri/tree/v1.0.1).
+La edición de Windows de ZenithView parte de [Pachiri 1.0.1 de DustHandler](https://github.com/K320X/ZenithView/tree/5671bf15f90895de58129b5b2b30c749142dc2b5).
 K320X mantiene y modifica la edición de Windows desde el 29 de diciembre de 2026.
 Se distribuye bajo la **[GNU GPL versión 3 o posterior](LICENSE)**.
 

@@ -1,4 +1,4 @@
-// Pachiri for Linux: photo and video viewer. Same interface, shortcuts and behavior as the Windows version.
+// Experimental Linux photo and video viewer. Its release cycle is separate from Windows.
 
 #include "details.h"
 #include "edit.h"
@@ -33,7 +33,7 @@
 
 namespace fs = std::filesystem;
 
-#define PACHIRI_VERSION "1.0.1"
+#define ZENITH_VERSION "1.0.1"
 
 namespace {
 
@@ -402,7 +402,7 @@ bool App::Init(const std::string& initialFile, bool justInstalled, std::string& 
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
 
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "Pachiri");
+    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "ZenithView");
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, settings_.windowW);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, settings_.windowH);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true);
@@ -426,7 +426,7 @@ bool App::Init(const std::string& initialFile, bool justInstalled, std::string& 
     {
         std::string iconPath;
         std::error_code iec;
-        for (const char* rel : { "/../icons/hicolor/64x64/apps/pachiri.png", "/icons/hicolor/64x64/apps/pachiri.png", "/pachiri.png" })
+        for (const char* rel : { "/../icons/hicolor/64x64/apps/zenithview.png", "/icons/hicolor/64x64/apps/zenithview.png", "/zenithview.png" })
             if (iconPath.empty() && fs::exists(Platform::DataDir() + rel, iec)) iconPath = Platform::DataDir() + rel;
         png_image img{};
         img.version = PNG_IMAGE_VERSION;
@@ -493,7 +493,7 @@ void App::UpdateWindowMetrics() {
     SDL_GetWindowSize(win_, &ww, &wh);
     SDL_GetWindowSizeInPixels(win_, &pxW_, &pxH_);
     float s = SDL_GetWindowDisplayScale(win_);
-    if (const char* forced = getenv("PACHIRI_SCALE")) s = (float)atof(forced);
+    if (const char* forced = getenv("ZENITH_SCALE")) s = (float)atof(forced);
     scale_ = (s > 0.25f) ? s : 1.0f;
     winWdip_ = pxW_ / scale_;
     winHdip_ = pxH_ / scale_;
@@ -700,7 +700,7 @@ void App::LoadCurrentIndex() {
     pendingPath_ = path;
     ++token_;
     decoder_.Submit({ path, token_, pxW_, pxH_, false });
-    SDL_SetWindowTitle(win_, (fs::path(path).filename().string() + " — Pachiri").c_str());
+    SDL_SetWindowTitle(win_, (fs::path(path).filename().string() + " — ZenithView").c_str());
     dirty_ = true;
 }
 
@@ -722,7 +722,7 @@ void App::ShowDecoded(const std::string& path, std::shared_ptr<DecodedImage> img
     else ClampPan();
     fullResRequested_ = !(img_ && img_->scaled);
     infoBuilt_ = false;
-    SDL_SetWindowTitle(win_, (fs::path(path).filename().string() + " — Pachiri").c_str());
+    SDL_SetWindowTitle(win_, (fs::path(path).filename().string() + " — ZenithView").c_str());
     PrefetchNeighbors();
     dirty_ = true;
 }
@@ -835,7 +835,7 @@ void App::LoadVideoCurrent(const std::string& path, double startAt) {
         imgPath_ = path;
     }
     if (video_) video_->Layout(winWdip_, winHdip_);
-    SDL_SetWindowTitle(win_, (fs::path(path).filename().string() + " — Pachiri").c_str());
+    SDL_SetWindowTitle(win_, (fs::path(path).filename().string() + " — ZenithView").c_str());
     RequestVisibleThumbnails();
     dirty_ = true;
 }
@@ -1072,7 +1072,7 @@ void App::DeleteCurrent() {
         ReleaseImage();
         imgPath_.clear();
         loadFailed_ = false;
-        SDL_SetWindowTitle(win_, "Pachiri");
+        SDL_SetWindowTitle(win_, "ZenithView");
     } else {
         stripContext_ = wasVideo ? StripContext::Video : StripContext::Photo;
         LoadCurrentIndex();
@@ -1119,7 +1119,7 @@ void App::ExecuteAction(ToolAction a) {
     case ToolAction::OpenFile: OpenFileDialog(); break;
     case ToolAction::SetupInstall: StartSetup(); break;
     case ToolAction::SetupDefaults:
-        if (Platform::MakeDefault()) { offerDefaults_ = false; ShowToast("Tus fotos y vídeos se abrirán con Pachiri"); }
+        if (Platform::MakeDefault()) { offerDefaults_ = false; ShowToast("Tus fotos y vídeos se abrirán con ZenithView"); }
         else ShowToast("No se ha podido: falta xdg-utils en tu sistema");
         break;
     case ToolAction::CropAspectFree: SetCropAspect(0.0f); break;
@@ -1214,7 +1214,7 @@ bool App::HitTestThumbStrip(float x, float y, size_t& idx) const {
 // Drawing
 // ================================================================================================
 std::string App::TopHeaderText() const {
-    if (imgPath_.empty()) return "Pachiri";
+    if (imgPath_.empty()) return "ZenithView";
     std::string t = fs::path(imgPath_).filename().string();
     if (!HasImage()) {
         if (files_.size() > 1) t += "   ·   " + std::to_string(index_ + 1) + " / " + std::to_string(files_.size());
@@ -1285,8 +1285,8 @@ void App::BuildButtons() {
         struct Def { ToolAction act; const char* label; float w; bool enabled; };
         std::vector<Def> defs;
         switch (setup_) {
-            case Setup::Offer:   defs.push_back({ ToolAction::SetupInstall, "Instalar Pachiri", 164.0f, true }); break;
-            case Setup::Update:  defs.push_back({ ToolAction::SetupInstall, "Actualizar a la " PACHIRI_VERSION, 176.0f, true }); break;
+            case Setup::Offer:   defs.push_back({ ToolAction::SetupInstall, "Instalar ZenithView", 184.0f, true }); break;
+            case Setup::Update:  defs.push_back({ ToolAction::SetupInstall, "Actualizar a la " ZENITH_VERSION, 176.0f, true }); break;
             case Setup::Working: defs.push_back({ ToolAction::SetupInstall, "Instalando…", 164.0f, false }); break;
             case Setup::Failed:  defs.push_back({ ToolAction::SetupInstall, "Reintentar", 164.0f, true }); break;
             case Setup::Done:    if (offerDefaults_) defs.push_back({ ToolAction::SetupDefaults, "Usarlo por defecto", 164.0f, true }); break;
@@ -1498,7 +1498,7 @@ void App::DrawTopOverlay(float hudA, float winA) {
 
 void App::DrawEmptyState() {
     const bool done = setup_ == Setup::Done;
-    r_.Text(Font::Title, done ? "Pachiri " PACHIRI_VERSION " está instalado" : "Pachiri",
+    r_.Text(Font::Title, done ? "ZenithView " ZENITH_VERSION " está instalado" : "ZenithView",
             RectF(0, H() * 0.5f - 64.0f, W(), H() * 0.5f - 14.0f), Palette::TextPrimary());
     r_.Text(Font::Ui, done ? "Lo tienes en el menú de aplicaciones. Ya puedes borrar la carpeta que descargaste."
                            : "Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir",
@@ -1526,7 +1526,7 @@ void App::PrepareWelcome(bool justInstalled) {
         offerDefaults_ = !Platform::IsDefault();
         return;
     }
-    const Platform::SetupState s = Platform::CheckSetup(PACHIRI_VERSION);
+    const Platform::SetupState s = Platform::CheckSetup(ZENITH_VERSION);
     if (s.what == Platform::SetupState::CanInstall) setup_ = Setup::Offer;
     if (s.what == Platform::SetupState::CanUpdate) {
         setup_ = Setup::Update;
@@ -1558,7 +1558,7 @@ void App::CheckSetupDone() {
         setupNote_ = setupError_;
     } else if (HasImage() || VideoActive()) { // something was opened meanwhile: do not take it away
         setup_ = Setup::None;
-        ShowToast("Pachiri está instalado");
+        ShowToast("ZenithView está instalado");
     } else {
         openInstalled_ = true;
         running_ = false;
@@ -2293,21 +2293,21 @@ void App::HandleEvent(const SDL_Event& e) {
 
 // ================================================================================================
 static void PrintHelp() {
-    printf("Pachiri " PACHIRI_VERSION " — visor de fotos y vídeos ligero\n\n"
-           "Uso: pachiri [archivo o carpeta]\n\n"
-           "  --instalar             Instala Pachiri para tu usuario y lo añade al menú de aplicaciones\n"
+    printf("ZenithView " ZENITH_VERSION " — visor de fotos y vídeos ligero\n\n"
+           "Uso: zenithview [archivo o carpeta]\n\n"
+           "  --instalar             Instala ZenithView para tu usuario y lo añade al menú de aplicaciones\n"
            "  --predeterminado       Lo mismo, y tus fotos y vídeos se abrirán con él\n"
-           "  --desinstalar          Quita Pachiri y sus ajustes\n"
+           "  --desinstalar          Quita ZenithView y sus ajustes\n"
            "  --version              Muestra la versión\n");
 }
 
 static int InstallFromTerminal(bool makeDefault) {
     std::string error;
     if (!Platform::Install(error)) { fprintf(stderr, "%s\n", error.c_str()); return 1; }
-    printf("Pachiri " PACHIRI_VERSION " está instalado. Lo tienes en el menú de aplicaciones.\n");
+    printf("ZenithView " ZENITH_VERSION " está instalado. Lo tienes en el menú de aplicaciones.\n");
     if (!makeDefault) return 0;
     if (!Platform::MakeDefault()) { fprintf(stderr, "No se ha podido poner por defecto: falta xdg-utils en tu sistema.\n"); return 1; }
-    printf("Tus fotos y vídeos se abrirán con Pachiri.\n");
+    printf("Tus fotos y vídeos se abrirán con ZenithView.\n");
     return 0;
 }
 
@@ -2317,10 +2317,10 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--help" || a == "-h" || a == "--ayuda") { PrintHelp(); return 0; }
-        if (a == "--version" || a == "-v") { printf("Pachiri " PACHIRI_VERSION "\n"); return 0; }
+        if (a == "--version" || a == "-v") { printf("ZenithView " ZENITH_VERSION "\n"); return 0; }
         if (a == "--install" || a == "--instalar") return InstallFromTerminal(false);
         if (a == "--set-default" || a == "--predeterminado") return InstallFromTerminal(true);
-        if (a == "--uninstall" || a == "--desinstalar") { Platform::Uninstall(); printf("Pachiri se ha quitado.\n"); return 0; }
+        if (a == "--uninstall" || a == "--desinstalar") { Platform::Uninstall(); printf("ZenithView se ha quitado.\n"); return 0; }
         // Only right after installing: a shortcut made from that window must not show the message forever
         if (a == "--recien-instalado" && i + 1 < argc) { justInstalled = std::llabs(time(nullptr) - atoll(argv[++i])) < 120; continue; }
         if (a.rfind("file://", 0) == 0) {
@@ -2337,16 +2337,16 @@ int main(int argc, char** argv) {
     }
 
     Platform::UseBundledPlugins();
-    setenv("PULSE_PROP_application.icon_name", "pachiri", 0); // its icon in the volume mixer
-    SDL_SetAppMetadata("Pachiri", PACHIRI_VERSION, "pachiri");
-    SDL_SetHint(SDL_HINT_APP_ID, "pachiri");
+    setenv("PULSE_PROP_application.icon_name", "zenithview", 0); // its icon in the volume mixer
+    SDL_SetAppMetadata("ZenithView", ZENITH_VERSION, "zenithview");
+    SDL_SetHint(SDL_HINT_APP_ID, "zenithview");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     // EGL also on X11 (Wayland always uses it): mpv's hardware video decoding (VA-API) hands frames to OpenGL
     // through EGL, so with GLX videos would be decoded by the processor
     SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "1");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
-        fprintf(stderr, "Pachiri: no se pudo iniciar la pantalla: %s\n", SDL_GetError());
+        fprintf(stderr, "ZenithView: no se pudo iniciar la pantalla: %s\n", SDL_GetError());
         return 1;
     }
     g_wakeEvent = SDL_RegisterEvents(1);
@@ -2356,8 +2356,8 @@ int main(int argc, char** argv) {
         App app;
         std::string err;
         if (!app.Init(file, justInstalled, err)) {
-            fprintf(stderr, "Pachiri: %s\n", err.c_str());
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Pachiri", err.c_str(), nullptr);
+            fprintf(stderr, "ZenithView: %s\n", err.c_str());
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ZenithView", err.c_str(), nullptr);
             rc = 1;
         } else {
             rc = app.Run();

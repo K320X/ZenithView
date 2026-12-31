@@ -1,10 +1,10 @@
-Pachiri — visor de fotos y vídeos ligero y rápido
-https://github.com/dusthandler/Pachiri
+ZenithView para Linux — edición experimental de fotos y vídeos
+https://github.com/K320X/ZenithView
 
 INSTALARLO
-  1. Abre «pachiri»: doble clic y «Ejecutar». En GNOME (Ubuntu, Fedora) el doble clic no abre programas:
+  1. Abre «zenithview»: doble clic y «Ejecutar». En GNOME (Ubuntu, Fedora) el doble clic no abre programas:
      clic derecho > «Ejecutar como un programa».
-  2. Pulsa «Instalar Pachiri». Lo copia a tu carpeta personal y lo añade al menú de aplicaciones y a
+  2. Pulsa «Instalar ZenithView». Lo copia a tu carpeta personal y lo añade al menú de aplicaciones y a
      «Abrir con». Es solo para tu usuario y no pide contraseña. Después puedes borrar esta carpeta.
   3. Pulsa «Usarlo por defecto» si quieres que tus fotos y vídeos se abran siempre con él.
 
@@ -14,11 +14,11 @@ ACTUALIZARLO
   Descarga la versión nueva, ábrela y pulsa «Actualizar». Conserva tus ajustes.
 
 DESDE LA TERMINAL
-  ./pachiri foto.jpg          Abre una foto o un vídeo
-  ./pachiri --instalar        Lo instala (o lo actualiza)
-  ./pachiri --predeterminado  Lo mismo, y tus fotos y vídeos se abrirán con él
-  ./pachiri --desinstalar     Lo quita, con sus ajustes. Si ya has borrado esta carpeta:
-                              ~/.local/share/Pachiri/pachiri --desinstalar
+  ./zenithview foto.jpg          Abre una foto o un vídeo
+  ./zenithview --instalar        Lo instala (o lo actualiza)
+  ./zenithview --predeterminado  Lo mismo, y tus fotos y vídeos se abrirán con él
+  ./zenithview --desinstalar     Lo quita, con sus ajustes. Si ya has borrado esta carpeta:
+                              ~/.local/share/ZenithView/zenithview --desinstalar
 
 REQUISITOS
   Linux de 64 bits de 2024 o posterior (por ejemplo Ubuntu 24.04, Fedora 40, Debian 13, Linux Mint 22,
@@ -32,5 +32,5 @@ ATAJOS
   Vídeo: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
 
 LICENCIA
-  Pachiri es software libre (GPL-3.0-or-later, ver LICENSE.txt). Las bibliotecas de la carpeta «lib» y sus
+  ZenithView es software libre (GPL-3.0-or-later, ver LICENSE.txt). Las bibliotecas de la carpeta «lib» y sus
   licencias se detallan en THIRD_PARTY_NOTICES.md y lib/PAQUETES.txt.

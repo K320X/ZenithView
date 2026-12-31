@@ -1,7 +1,7 @@
 ZenithView 1.0.7 para Windows x64
 https://github.com/K320X/ZenithView
-Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 31 de diciembre de 2026.
-https://github.com/dusthandler/Pachiri/tree/v1.0.1
+Edición de Windows modificada por K320X el 31 de diciembre de 2026.
+https://github.com/K320X/ZenithView#origen-y-licencia
 
 PROBAR
   Conserva la carpeta completa. Abre ZenithView.exe y pulsa «Abrir archivo» o arrastra una foto, un vídeo o un audio.
@@ -61,7 +61,7 @@ INSTALACIÓN OPCIONAL
   Verás el destino en %LOCALAPPDATA%\ZenithView antes de confirmar. «Seguir probando» deja el visor portátil.
   El panel permanece visible durante la instalación. Si falla, muestra el motivo y permite reintentar.
   Windows gestiona las asociaciones en Configuración → Aplicaciones → Aplicaciones predeterminadas.
-  Puedes mantener Pachiri instalado en paralelo. El ejecutable carece de certificado Authenticode.
+  El ejecutable carece de certificado Authenticode.
   «Más» → «Actualizaciones» permite buscar versiones y activar o desactivar las actualizaciones automáticas.
   «Buscar al abrir e instalar al cerrar» comprueba la versión a los 5 segundos de abrir ZenithView
   y cada 24 horas si lo dejas abierto. Las ventanas que se abren a la vez comparten la consulta.
@@ -87,5 +87,5 @@ ATAJOS
   Vídeo: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
 
 LICENCIA
-  ZenithView y Pachiri son software libre (GPL-3.0-or-later, ver LICENSE.txt). libmpv-2.dll y vulkan-1.dll tienen sus
+  ZenithView es software libre (GPL-3.0-or-later, ver LICENSE.txt). libmpv-2.dll y vulkan-1.dll tienen sus
   propias licencias, detalladas en THIRD_PARTY_NOTICES.md.

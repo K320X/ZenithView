@@ -1,9 +1,9 @@
 #pragma once
-// Minimal OpenGL 3.3 core loader: only the functions Pachiri uses, loaded through SDL.
+// Minimal OpenGL 3.3 core loader: only the functions ZenithView uses, loaded through SDL.
 
 #include <GL/glcorearb.h>
 
-#define PACHIRI_GL_FUNCS(X) \
+#define ZENITH_GL_FUNCS(X) \
     X(PFNGLGENBUFFERSPROC, glGenBuffers) \
     X(PFNGLBINDBUFFERPROC, glBindBuffer) \
     X(PFNGLBUFFERDATAPROC, glBufferData) \
@@ -55,9 +55,9 @@
     X(PFNGLGETERRORPROC, glGetError)
 
 namespace gl {
-#define PACHIRI_GL_DECLARE(type, name) extern type name;
-PACHIRI_GL_FUNCS(PACHIRI_GL_DECLARE)
-#undef PACHIRI_GL_DECLARE
+#define ZENITH_GL_DECLARE(type, name) extern type name;
+ZENITH_GL_FUNCS(ZENITH_GL_DECLARE)
+#undef ZENITH_GL_DECLARE
 
 // Loads every function; returns false and the name of the first one missing on failure.
 bool Load(const char** missing);

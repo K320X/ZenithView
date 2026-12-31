@@ -224,7 +224,7 @@ std::string DataDir() {
     std::error_code ec;
     fs::path exe = fs::read_symlink("/proc/self/exe", ec);
     fs::path dir = exe.parent_path();
-    for (const fs::path& cand : { dir / "fonts", dir / "../share/pachiri/fonts", dir.parent_path().parent_path() / "fonts" }) {
+    for (const fs::path& cand : { dir / "fonts", dir / "../share/zenithview/fonts", dir.parent_path().parent_path() / "fonts" }) {
         if (fs::exists(cand / "Inter-Regular.ttf", ec)) return cand.parent_path().lexically_normal().string();
     }
     return dir.string();
@@ -240,7 +240,7 @@ const char* kMimeTypes =
 // ------------------------------------------------------------------------------------------------ install
 namespace {
 // What the downloaded folder has. Only these are copied and only these are deleted: nothing else that may be there.
-const char* kProgramFiles[] = { "pachiri", "lib", "fonts", "icons", "LEEME.txt", "LICENSE.txt", "THIRD_PARTY_NOTICES.md",
+const char* kProgramFiles[] = { "zenithview", "lib", "fonts", "icons", "LEEME.txt", "LICENSE.txt", "THIRD_PARTY_NOTICES.md",
                                 "instalar.sh", "desinstalar.sh" }; // the two scripts: only 1.0.0 had them
 bool IsProgramFile(const fs::path& name) {
     return std::any_of(std::begin(kProgramFiles), std::end(kProgramFiles), [&](const char* n) { return name == n; });
@@ -250,7 +250,7 @@ fs::path OwnDir() {
     std::error_code ec;
     return fs::read_symlink("/proc/self/exe", ec).parent_path();
 }
-fs::path InstallDir() { return fs::path(DataHome()) / "Pachiri"; }
+fs::path InstallDir() { return fs::path(DataHome()) / "ZenithView"; }
 
 bool Portable() { // the downloaded folder: its libraries are next to the program
     std::error_code ec;
@@ -314,27 +314,27 @@ bool WriteMenuEntry(const std::string& exe, std::string& error) {
     std::error_code ec;
     const std::string apps = DataHome() + "/applications";
     fs::create_directories(apps, ec);
-    std::ofstream f(apps + "/pachiri.desktop", std::ios::trunc);
+    std::ofstream f(apps + "/zenithview.desktop", std::ios::trunc);
     f << "[Desktop Entry]\n"
          "Type=Application\n"
-         "Name=Pachiri\n"
+         "Name=ZenithView\n"
          "GenericName=Visor de fotos y vídeos\n"
          "Comment=Visor de fotos y vídeos ligero y rápido\n"
          "Exec=" << ExecQuote(exe) << " %F\n"
-         "Icon=pachiri\n"
+         "Icon=zenithview\n"
          "Terminal=false\n"
          "Categories=Graphics;Viewer;AudioVideo;Video;Player;\n"
          "Keywords=foto;imagen;vídeo;visor;photo;image;video;viewer;\n"
          "MimeType=" << kMimeTypes << "\n";
     f.close();
     if (!f) { error = "No se pudo crear la entrada del menú en " + apps; return false; }
-    // Icons: installed by a package (share/pachiri + share/icons) or next to the program
+    // Icons: installed by a package (share/zenithview + share/icons) or next to the program
     std::string iconSrc;
     for (fs::path cand : { fs::path(DataDir()) / "../icons/hicolor", fs::path(DataDir()) / "icons/hicolor" })
         if (fs::exists(cand, ec)) { iconSrc = fs::weakly_canonical(cand, ec).string(); break; }
     if (!iconSrc.empty()) {
         for (auto& e : fs::recursive_directory_iterator(iconSrc, ec)) {
-            if (e.path().filename().string().rfind("pachiri.", 0) != 0) continue;
+            if (e.path().filename().string().rfind("zenithview.", 0) != 0) continue;
             fs::path rel = fs::relative(e.path(), iconSrc, ec);
             fs::path dst = fs::path(DataHome()) / "icons/hicolor" / rel;
             fs::create_directories(dst.parent_path(), ec);
@@ -347,14 +347,14 @@ bool WriteMenuEntry(const std::string& exe, std::string& error) {
 }
 } // namespace
 
-static std::string InstalledProgram() { return (InstallDir() / "pachiri").string(); }
+static std::string InstalledProgram() { return (InstallDir() / "zenithview").string(); }
 
 SetupState CheckSetup(const std::string& ownVersion) {
     SetupState s;
     if (!Portable() || RunningInstalledCopy()) return s;
     std::error_code ec;
     if (!fs::exists(InstalledProgram(), ec)) { s.what = SetupState::CanInstall; return s; }
-    const std::string out = Output(ShellQuote(InstalledProgram()) + " --version"); // "Pachiri 1.0.1"
+    const std::string out = Output(ShellQuote(InstalledProgram()) + " --version"); // "ZenithView 1.0.1"
     s.installedVersion = out.substr(out.find_last_of(' ') + 1);
     if (VersionNumbers(s.installedVersion) < VersionNumbers(ownVersion)) s.what = SetupState::CanUpdate;
     return s;
@@ -396,13 +396,13 @@ void OpenInstalled() {
 }
 
 bool MakeDefault() {
-    std::vector<std::string> args = { "xdg-mime", "default", "pachiri.desktop" };
+    std::vector<std::string> args = { "xdg-mime", "default", "zenithview.desktop" };
     for (auto& t : MimeTypes()) args.push_back(t);
     return Run(args) == 0;
 }
 
 bool IsDefault() {
-    return Output("xdg-mime query default image/jpeg") == "pachiri.desktop" && Output("xdg-mime query default video/mp4") == "pachiri.desktop";
+    return Output("xdg-mime query default image/jpeg") == "zenithview.desktop" && Output("xdg-mime query default video/mp4") == "zenithview.desktop";
 }
 
 void Uninstall() {
@@ -411,13 +411,13 @@ void Uninstall() {
     fs::remove(InstallDir(), ec); // only if nothing else is left in it
     fs::remove(AppSettings::ConfigDir() + "/settings.ini", ec);
     fs::remove(AppSettings::ConfigDir(), ec);
-    fs::remove(DataHome() + "/applications/pachiri.desktop", ec);
+    fs::remove(DataHome() + "/applications/zenithview.desktop", ec);
     std::vector<fs::path> icons; // collect first: removing while iterating is not safe
     for (auto& e : fs::recursive_directory_iterator(DataHome() + "/icons/hicolor", ec))
-        if (e.path().filename().string().rfind("pachiri.", 0) == 0) icons.push_back(e.path());
+        if (e.path().filename().string().rfind("zenithview.", 0) == 0) icons.push_back(e.path());
     for (auto& p : icons) fs::remove(p, ec);
     if (!icons.empty()) IconsChanged();
-    // Forget Pachiri as the default application (~/.config/mimeapps.list): the other entries stay as they are
+    // Forget ZenithView as the default application (~/.config/mimeapps.list): the other entries stay as they are
     const char* cfg = getenv("XDG_CONFIG_HOME");
     std::string mimeapps = ((cfg && *cfg) ? std::string(cfg) : Home() + "/.config") + "/mimeapps.list";
     std::ifstream in(mimeapps);
@@ -433,11 +433,11 @@ void Uninstall() {
                     size_t b = list.find(';', a);
                     if (b == std::string::npos) b = list.size();
                     std::string item = list.substr(a, b - a);
-                    if (item == "pachiri.desktop") changed = true;
+                    if (item == "zenithview.desktop") changed = true;
                     else if (!item.empty()) kept += item + ";";
                     a = b + 1;
                 }
-                if (kept.empty()) continue;           // the only app for that type was Pachiri
+                if (kept.empty()) continue;           // the only app for that type was ZenithView
                 if (list.find(';') == std::string::npos) kept.pop_back(); // "a=b" lines had no trailing ';'
                 line = key + "=" + kept;
             }

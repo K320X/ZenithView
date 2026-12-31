@@ -8,10 +8,10 @@ namespace Updates {
 // Both layers are children of the viewer, above either Direct2D or mpv.
 // Keep the dimmer static and redraw just the small panel while visible.
 class Panel {
-    using Surface=pachiri_video::LayeredSurface;
+    using Surface=zenith_video::LayeredSurface;
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     static constexpr float Width=360,Height=254,Pad=16;
-    static constexpr auto Class=PACHIRI_APP_ID L"UpdatePanel";
+    static constexpr auto Class=ZENITH_APP_ID L"UpdatePanel";
     HWND owner_=nullptr,shade_=nullptr;
     Surface card_;
     ID2D1Factory* factory_=nullptr;
@@ -89,11 +89,11 @@ class Panel {
         switch (state_) {
         case State::Checking:
             title_=L"Buscando actualizaciones";
-            detail_=L"Versión instalada " PACHIRI_WIDE(PACHIRI_VERSION);
+            detail_=L"Versión instalada " ZENITH_WIDE(ZENITH_VERSION);
             action_=L"Cancelar"; break;
         case State::Current:
             title_=ZENITH_TITLE L" está al día";
-            detail_=L"Versión " PACHIRI_WIDE(PACHIRI_VERSION); break;
+            detail_=L"Versión " ZENITH_WIDE(ZENITH_VERSION); break;
         case State::Offer:
             title_=L"Nueva versión disponible";
             detail_=L"Versión "+version_+L". Podrás reiniciar ZenithView\nahora o instalarla al cerrar.";
@@ -146,11 +146,11 @@ class Panel {
             detail_=L"Copia anterior junto al visor, en\n"+version_+L"\\previous"; break;
         case State::Failed:
             title_=L"No se pudo actualizar";
-            detail_=L"Conservas la versión " PACHIRI_WIDE(PACHIRI_VERSION) L".\nInténtalo de nuevo más tarde."; break;
+            detail_=L"Conservas la versión " ZENITH_WIDE(ZENITH_VERSION) L".\nInténtalo de nuevo más tarde."; break;
         }
         if (!Busy() && !Offer()) channel_.Close();
         std::wstring accessible=title_+L". "+(state_==State::Installing ? step_ : detail_);
-        if (state_==State::Install || state_==State::Upgrade) accessible+=L" "+pachiri_setup::InstallDir();
+        if (state_==State::Install || state_==State::Upgrade) accessible+=L" "+zenith_setup::InstallDir();
         if (Choice()) accessible+=std::wstring(L". ")+Secondary();
         SetWindowTextW(card_.hwnd,(accessible+L". "+action_).c_str());
         NotifyWinEvent(EVENT_SYSTEM_ALERT,card_.hwnd,OBJID_CLIENT,CHILDID_SELF);
@@ -392,7 +392,7 @@ class Panel {
             text(detail_,reasonFont_.Get(),RectF(10,138,350,186),0xd2d2d2);
         } else if (destination) {
             text(detail_,body_.Get(),RectF(5,143,355,163),0xbcbcbc);
-            text(pachiri_setup::InstallDir(),pathFont_.Get(),RectF(8,163,352,184),0xf0f0f0);
+            text(zenith_setup::InstallDir(),pathFont_.Get(),RectF(8,163,352,184),0xf0f0f0);
         } else text(detail_,body_.Get(),RectF(5,single ? 137 : 145,Width-5,183),0xbcbcbc);
         for (int id=1;!installing && id<=(Choice() ? 2 : 1);++id) {
             auto r=Button(id);
@@ -416,7 +416,7 @@ class Panel {
 public:
     void OnStartup(HWND owner) {
         ShowRecoveryIfNeeded(owner);
-#if !defined(PACHIRI_TEST_BUILD) && !defined(ZENITH_SMOKE_TESTS)
+#if !defined(ZENITH_TEST_BUILD) && !defined(ZENITH_SMOKE_TESTS)
         // A quick look closes without starting a helper or a network request.
         openedAt_=std::time(nullptr);
         checkAfter_=GetTickCount64()+StartupDelayMs;
@@ -427,7 +427,7 @@ public:
     // Only the brief network transfer polls. A dormant viewer sets one
     // deadline for all the remaining time. Other windows share LastCheck.
     void Automatic(HWND owner) {
-#if !defined(PACHIRI_TEST_BUILD) && !defined(ZENITH_SMOKE_TESTS)
+#if !defined(ZENITH_TEST_BUILD) && !defined(ZENITH_SMOKE_TESTS)
         KillTimer(owner,DailyTimer);
         const auto ticks=GetTickCount64();
         if (ticks<checkAfter_) { // clock change or resume during startup
@@ -474,7 +474,7 @@ public:
     }
     void Restart(const Resume& resume) {
         if (!std::exchange(restartRequested_,false) || !Active() || state_!=State::Ready || !pending_.answer) return;
-        if (!pachiri_setup::OpenCopies(pachiri_setup::SelfExe()).empty()) {
+        if (!zenith_setup::OpenCopies(zenith_setup::SelfExe()).empty()) {
             detail_=L"Cierra las otras ventanas de ZenithView\ny vuelve a pulsar «Reiniciar ahora».";
             Draw();
             return;
@@ -486,10 +486,10 @@ public:
         PostMessageW(owner_,WM_CLOSE,0,0);
     }
     bool TakeSetupRequest() { return std::exchange(setupRequested_,false); }
-    void Progress(pachiri_setup::InstallStep step) {
+    void Progress(zenith_setup::InstallStep step) {
         if (!Active() || state_!=State::Installing) return;
-        step_=step==pachiri_setup::InstallStep::Files ? L"Copiando los archivos…" :
-              step==pachiri_setup::InstallStep::Registry ? L"Añadiendo «Abrir con»…" : L"Creando el acceso de Inicio…";
+        step_=step==zenith_setup::InstallStep::Files ? L"Copiando los archivos…" :
+              step==zenith_setup::InstallStep::Registry ? L"Añadiendo «Abrir con»…" : L"Creando el acceso de Inicio…";
         Draw();
     }
     void EndInstall(const std::wstring& reason={}) {

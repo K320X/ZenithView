@@ -237,7 +237,7 @@ constexpr float THUMB_GAP     = 8.0f;
 constexpr float THUMB_STEP    = THUMB_W + THUMB_GAP;
 constexpr size_t MAX_THUMB_CACHE = 72;
 
-class PachiriApp {
+class ZenithViewApp {
 #ifdef ZENITH_SMOKE_TESTS
     friend struct ::CaptionTests;
 #endif
@@ -284,7 +284,7 @@ public:
             return false;
         }
         comInitialized_ = true;
-        pachiri_setup::MigrateLegacyName();
+        zenith_setup::MigrateLegacyName();
         if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory_.GetAddressOf()))) {
             if (parallelDecodeThread.joinable()) parallelDecodeThread.join();
             return false;
@@ -429,7 +429,7 @@ public:
         return (int)msg.wParam;
     }
 
-    ~PachiriApp() {
+    ~ZenithViewApp() {
         ClearPhotoFolders();
         updatePanel_.Close();
         StopFrameClock();
@@ -453,24 +453,24 @@ private:
     void PrepareWelcome(bool justInstalled) {
         if (justInstalled) {
             setup_ = Setup::Done;
-            offerDefaults_ = !pachiri_setup::IsDefaultApp();
+            offerDefaults_ = !zenith_setup::IsDefaultApp();
             return;
         }
-        const pachiri_setup::State s = pachiri_setup::Check();
+        const zenith_setup::State s = zenith_setup::Check();
         switch (s.status) {
-            case pachiri_setup::Status::CanInstall: setup_ = Setup::Offer; break;
-            case pachiri_setup::Status::CanUpdate:
+            case zenith_setup::Status::CanInstall: setup_ = Setup::Offer; break;
+            case zenith_setup::Status::CanUpdate:
                 setup_ = Setup::Update;
                 setupNote_ = L"Ahora tienes la " + s.installedVersion + L". Se conservan tus ajustes.";
                 break;
-            case pachiri_setup::Status::Incomplete: setup_ = Setup::Incomplete; break;
-            case pachiri_setup::Status::Nothing: setup_ = Setup::None; break;
+            case zenith_setup::Status::Incomplete: setup_ = Setup::Incomplete; break;
+            case zenith_setup::Status::Nothing: setup_ = Setup::None; break;
         }
     }
 
     void StartSetup() {
         if (setup_ != Setup::Offer && setup_ != Setup::Update && setup_ != Setup::Failed) return;
-        if (!pachiri_setup::CloseOpenCopies(hwnd_, false, L"Para instalar esta versión hay que cerrar las ventanas que tenga abiertas.")) return;
+        if (!zenith_setup::CloseOpenCopies(hwnd_, false, L"Para instalar esta versión hay que cerrar las ventanas que tenga abiertas.")) return;
         if (setupThread_.joinable()) setupThread_.join();
         setup_ = Setup::Working;
         setupNote_.clear();
@@ -478,7 +478,7 @@ private:
         InvalidateRect(hwnd_, nullptr, FALSE);
         setupThread_ = std::thread([this, hwnd = hwnd_]() {
             HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-            const bool ok = pachiri_setup::Install(setupError_,[](HWND owner,pachiri_setup::InstallStep step) {
+            const bool ok = zenith_setup::Install(setupError_,[](HWND owner,zenith_setup::InstallStep step) {
                 PostMessageW(owner,Updates::SetupProgress,(WPARAM)step,0);
             },hwnd);
             if (SUCCEEDED(co)) CoUninitialize();
@@ -506,7 +506,7 @@ private:
         // another thread so that this window does not freeze if Windows takes its time to start it.
         RememberWindow();
         setupThread_ = std::thread([hwnd = hwnd_]() {
-            const bool opened = pachiri_setup::LaunchInstalled(L"--recien-instalado " + std::to_wstring(GetTickCount64()));
+            const bool opened = zenith_setup::LaunchInstalled(L"--recien-instalado " + std::to_wstring(GetTickCount64()));
             PostMessageW(hwnd, WM_APP_SETUP_LAUNCHED, opened ? 1 : 0, 0);
         });
     }
@@ -519,7 +519,7 @@ private:
             return;
         }
         setup_ = Setup::Done;
-        offerDefaults_ = !pachiri_setup::IsDefaultApp();
+        offerDefaults_ = !zenith_setup::IsDefaultApp();
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
@@ -1337,8 +1337,8 @@ private:
         }
     }
 
-    pachiri_video::VideoMode::Host MakeVideoHost() {
-        pachiri_video::VideoMode::Host h;
+    zenith_video::VideoMode::Host MakeVideoHost() {
+        zenith_video::VideoMode::Host h;
         h.accent=&accent_;
         h.chooseAccent=[this](UINT cmd) { ChangeAccent(cmd); };
         h.findingPhotos=[this] { return !!photoSearch_; };
@@ -1467,7 +1467,7 @@ private:
         infoSections_.clear();
         infoPanelRect_ = {};
         infoScrollY_ = 0;
-        if (!video_) video_ = std::make_unique<pachiri_video::VideoMode>(MakeVideoHost());
+        if (!video_) video_ = std::make_unique<zenith_video::VideoMode>(MakeVideoHost());
         // Carry over only the animation position. Both renderers read the same preference.
         if (fromPhoto) video_->ContinueStrip(GetViewportBottomMargin() / STRIP_HEIGHT);
         std::wstring err;
@@ -2627,7 +2627,7 @@ private:
             std::vector<Def> defs;
             switch (setup_) {
                 case Setup::Offer:   defs.push_back({ ToolAction::SetupInstall, L"Instalar " ZENITH_TITLE, 184.0f, true }); break;
-                case Setup::Update:  defs.push_back({ ToolAction::SetupInstall, L"Actualizar a la " PACHIRI_WIDE(PACHIRI_VERSION), 176.0f, true }); break;
+                case Setup::Update:  defs.push_back({ ToolAction::SetupInstall, L"Actualizar a la " ZENITH_WIDE(ZENITH_VERSION), 176.0f, true }); break;
                 case Setup::Working: defs.push_back({ ToolAction::SetupInstall, L"Instalando…", 164.0f, false }); break;
                 case Setup::Failed:  defs.push_back({ ToolAction::SetupInstall, L"Reintentar", 164.0f, true }); break;
                 case Setup::Done:    if (offerDefaults_) defs.push_back({ ToolAction::SetupDefaults, L"Usarlo por defecto", 164.0f, true }); break;
@@ -3006,7 +3006,7 @@ private:
         Welcome::Panorama(canvas,d2dFactory_.Get(),brush_.Get(),sz,accent_,welcomeMotion_ ? now : 0);
         const float y=WelcomeCenter(sz);
         const bool done = setup_ == Setup::Done;
-        const std::wstring title = done ? ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado" : ZENITH_TITLE;
+        const std::wstring title = done ? ZENITH_TITLE L" " ZENITH_WIDE(ZENITH_VERSION) L" está instalado" : ZENITH_TITLE;
         const std::wstring sub = done ? L"Ya puedes abrirlo desde el menú Inicio."
                                       : L"Arrastra una foto, un vídeo o un audio aquí, o pulsa Ctrl+O para abrir";
         std::wstring note = setupNote_;
@@ -3652,7 +3652,7 @@ private:
             case ToolAction::SetupInstall:
                 Updates::Show(hwnd_,setup_==Setup::Update ? Updates::State::Upgrade : Updates::State::Install);
                 break;
-            case ToolAction::SetupDefaults: pachiri_setup::OpenDefaultAppsSettings(hwnd_); break;
+            case ToolAction::SetupDefaults: zenith_setup::OpenDefaultAppsSettings(hwnd_); break;
             case ToolAction::CropAspectFree: SetCropAspect(0.0f); break;
             case ToolAction::CropAspect1_1:  SetCropAspect(1.0f); break;
             case ToolAction::CropAspect16_9: SetCropAspect(16.0f / 9.0f); break;
@@ -3685,14 +3685,14 @@ private:
 
     // ---- Window Procedure ----
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-        PachiriApp* app = nullptr;
+        ZenithViewApp* app = nullptr;
         if (msg == WM_NCCREATE) {
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
-            app = reinterpret_cast<PachiriApp*>(cs->lpCreateParams);
+            app = reinterpret_cast<ZenithViewApp*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
             app->hwnd_ = hwnd;
         } else {
-            app = reinterpret_cast<PachiriApp*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            app = reinterpret_cast<ZenithViewApp*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         }
         if (app) return app->WndProc(msg, wp, lp);
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -3710,7 +3710,7 @@ private:
             if (updatePanel_.TakeSetupRequest()) StartSetup();
             return 0;
         case Updates::SetupProgress:
-            updatePanel_.Progress((pachiri_setup::InstallStep)wp);
+            updatePanel_.Progress((zenith_setup::InstallStep)wp);
             return 0;
         case Updates::AutoCheck:
             updatePanel_.Automatic(hwnd_);
@@ -4420,7 +4420,7 @@ private:
     std::wstring pendingPhotoRoot_,photoRoot_;
     ImagePrefetcher prefetcher_;
     FullResLoader fullRes_;
-    std::unique_ptr<pachiri_video::VideoMode> video_; // created the first time a video is opened
+    std::unique_ptr<zenith_video::VideoMode> video_; // created the first time a video is opened
     AudioMini::Window mini_;
     bool playerFade_=false;
     ULONGLONG fadeStart_=0;
@@ -4549,7 +4549,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         // Explorer always passes a full path, so opening a photo never goes past the first comparison
         if (argv[1][0] == L'-' && argv[1][1] == L'-') {
             int exitCode = 0;
-            if (pachiri_setup::RunCommand(argc, argv, exitCode)) {
+            if (zenith_setup::RunCommand(argc, argv, exitCode)) {
                 LocalFree(argv);
                 return exitCode;
             }
@@ -4563,7 +4563,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
     if (argv) LocalFree(argv);
 
-    PachiriApp app;
+    ZenithViewApp app;
     if (!app.Init(hInst, initialFile, justInstalled,resume.seconds,resume.paused)) return 1;
     return app.Run();
 }

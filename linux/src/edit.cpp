@@ -81,7 +81,7 @@ JpegInfo ParseJpeg(const std::vector<uint8_t>& d) {
 }
 
 bool WriteFileAtomic(const std::string& path, const std::vector<uint8_t>& data, std::string& err) {
-    std::string tmp = path + ".pachiri_tmp";
+    std::string tmp = path + ".zenithview_tmp";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) { err = "No se pudo escribir en esta carpeta"; return false; }
@@ -205,7 +205,7 @@ bool EncodeBmp(const std::vector<uint8_t>& px, int w, int h, bool alpha, std::ve
 }
 
 bool WriteTiff(const std::string& path, const std::vector<uint8_t>& px, int w, int h, bool alpha, std::string& err) {
-    std::string tmp = path + ".pachiri_tmp";
+    std::string tmp = path + ".zenithview_tmp";
     TIFF* t = TIFFOpen(tmp.c_str(), "w");
     if (!t) { err = "No se pudo escribir en esta carpeta"; return false; }
     int spp = alpha ? 4 : 3;

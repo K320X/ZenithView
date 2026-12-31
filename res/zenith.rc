@@ -7,7 +7,7 @@
 200 RCDATA ZENITH_UPDATER_FILE
 
 // Manifest: Per-Monitor V2 DPI, modern dialogs (Common Controls 6), long paths
-1 24 "pachiri.manifest"
+1 24 "zenith.manifest"
 
 // Popup with caption, system menu, centered, modal frame, Segoe UI.
 IDD_ACCENT DIALOGEX 0, 0, 217, 122
@@ -24,8 +24,8 @@ BEGIN
 END
 
 1 VERSIONINFO
-FILEVERSION     PACHIRI_VERSION_NUM
-PRODUCTVERSION  PACHIRI_VERSION_NUM
+FILEVERSION     ZENITH_VERSION_NUM
+PRODUCTVERSION  ZENITH_VERSION_NUM
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
@@ -33,12 +33,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "ZenithView"
             VALUE "FileDescription",  ZENITH_NAME
-            VALUE "FileVersion",      PACHIRI_VERSION
+            VALUE "FileVersion",      ZENITH_VERSION
             VALUE "InternalName",     ZENITH_ID
             VALUE "OriginalFilename", ZENITH_EXE
             VALUE "ProductName",      ZENITH_UPDATE_PRODUCT
-            VALUE "Comments",         "Visor de fotos y vídeos basado en Pachiri de DustHandler. GPL-3.0-or-later."
-            VALUE "ProductVersion",   PACHIRI_VERSION
+            VALUE "Comments",         ZENITH_DESCRIPTION " GPL-3.0-or-later."
+            VALUE "ProductVersion",   ZENITH_VERSION
         END
     END
     BLOCK "VarFileInfo"

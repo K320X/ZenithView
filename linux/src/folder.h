@@ -1,5 +1,5 @@
 #pragma once
-// Files of a folder that Pachiri can open, in "natural" order (2 before 10), like the Windows Explorer.
+// Files of a folder that ZenithView can open, in "natural" order (2 before 10), like the Windows Explorer.
 
 #include "image_decode.h"
 

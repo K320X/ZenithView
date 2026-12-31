@@ -34,7 +34,7 @@ inline UINT Delay(long long last,long long now,long long openedAt=0) {
     return UINT((86400-(now-last))*1000);
 }
 inline bool ClaimCheck(long long now,bool manual,long long openedAt=0) {
-    HANDLE lock=CreateMutexW(nullptr,FALSE,L"Local\\" PACHIRI_APP_ID L"-UpdateCheck");
+    HANDLE lock=CreateMutexW(nullptr,FALSE,L"Local\\" ZENITH_APP_ID L"-UpdateCheck");
     if (!lock) return false;
     const auto acquired=WaitForSingleObject(lock,0);
     bool due=false;
@@ -222,7 +222,7 @@ inline bool Launch(Channel& channel,bool manual) {
 }
 
 inline void Check(HWND owner,bool manual) {
-#if defined(PACHIRI_TEST_BUILD) || defined(ZENITH_SMOKE_TESTS)
+#if defined(ZENITH_TEST_BUILD) || defined(ZENITH_SMOKE_TESTS)
     if (manual) Show(owner,State::Trial);
 #else
     if (manual) Show(owner,State::Checking);

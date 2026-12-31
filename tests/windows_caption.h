@@ -12,7 +12,7 @@ struct CaptionTests {
             check(state.path==file.wstring() && state.paused && std::abs(state.seconds-.417)<.001 &&
                   Updates::TakeResume().path.empty(),"one-shot media restore after update");
         }
-        PachiriApp app;
+        ZenithViewApp app;
         const auto inst = GetModuleHandleW(nullptr);
         HWND root = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
                                     123, 87, 1000, 660, nullptr, nullptr, inst, nullptr);
@@ -20,7 +20,7 @@ struct CaptionTests {
         PinWindowChecks(root);
         WNDCLASSW cls{};
         cls.hInstance = inst;
-        cls.lpfnWndProc = PachiriApp::StaticWndProc;
+        cls.lpfnWndProc = ZenithViewApp::StaticWndProc;
         cls.lpszClassName = L"ZenithPhotoCheck";
         check(RegisterClassW(&cls), "photo class");
         HWND photo = CreateWindowExW(0, cls.lpszClassName, L"", WS_CHILD, 10, 10, 800, 500,
@@ -222,7 +222,7 @@ struct CaptionTests {
 
     static void PinWindowChecks(HWND root) {
         // Use a real hidden top-level window. A child cannot become topmost.
-        PachiriApp sample;
+        ZenithViewApp sample;
         sample.hwnd_=root;
         video::VideoMode video(sample.MakeVideoHost());
         video.parent_=root;
@@ -272,9 +272,9 @@ struct CaptionTests {
         GetWindowRect(root,&after);
         check(EqualRect(&before,&after) && !MediaMenu::Pinned(root) && !IsWindowVisible(root),
               "compact exit restores placement and pin state");
-        check(std::wstring(PachiriApp::DeleteQuestion(L"one.jpg"))==L"¿Deseas eliminar esta foto?" &&
-              std::wstring(PachiriApp::DeleteQuestion(L"two.mp4"))==L"¿Deseas eliminar este vídeo?" &&
-              std::wstring(PachiriApp::DeleteQuestion(L"three.wav"))==L"¿Deseas eliminar esta canción?",
+        check(std::wstring(ZenithViewApp::DeleteQuestion(L"one.jpg"))==L"¿Deseas eliminar esta foto?" &&
+              std::wstring(ZenithViewApp::DeleteQuestion(L"two.mp4"))==L"¿Deseas eliminar este vídeo?" &&
+              std::wstring(ZenithViewApp::DeleteQuestion(L"three.wav"))==L"¿Deseas eliminar esta canción?",
               "media-specific delete confirmation");
         video.parent_=sample.hwnd_=nullptr;
         std::cout << "OK: pin and unpin the same window from photo and video menus\n";
@@ -310,7 +310,7 @@ struct CaptionTests {
         return MAKELPARAM(std::lround((r.left + r.right) * dpi / 192), std::lround((r.top + r.bottom) * dpi / 192));
     }
 
-    static void Photo(PachiriApp& app) {
+    static void Photo(ZenithViewApp& app) {
         // Record commands at dispatch so tests never open dialogs or delete, install or overwrite files.
         std::vector<ButtonTarget> actions;
         app.testCommands_ = &actions;
@@ -351,19 +351,19 @@ struct CaptionTests {
         toolbar();
         app.cropMode_ = false;
         app.image_.frames.clear();
-        app.setup_ = PachiriApp::Setup::Offer;
+        app.setup_ = ZenithViewApp::Setup::Offer;
         check(!app.AnimateWelcome(),"hidden welcome does not run an animation timer");
         check(Welcome::Twinkle(0,0,.5f)<.01f && Welcome::Twinkle(725,0,.5f)>.99f &&
               Welcome::Twinkle(0,0,4.5f)>.31f && Welcome::Twinkle(725,0,4.5f)<.69f,
               "welcome twinkle retains the small star pulse and softens large stars");
         toolbar();
-        app.setup_ = PachiriApp::Setup::Working;
+        app.setup_ = ZenithViewApp::Setup::Working;
         app.BuildButtons();
         const auto disabled = xy(app.buttons_.front().rect);
         SendMessageW(app.hwnd_, WM_LBUTTONDOWN, MK_LBUTTON, disabled);
         SendMessageW(app.hwnd_, WM_LBUTTONUP, 0, disabled);
         check(!GetCapture() && actions.empty(), "disabled button");
-        app.setup_ = PachiriApp::Setup::None;
+        app.setup_ = ZenithViewApp::Setup::None;
         app.image_.frames.emplace_back();
         app.testCommands_ = nullptr;
         app.BuildButtons();
@@ -391,7 +391,7 @@ struct CaptionTests {
         p.testCommands_ = nullptr;
     }
 
-    static void PercentZoomChecks(PachiriApp& app, Player& p) {
+    static void PercentZoomChecks(ZenithViewApp& app, Player& p) {
         const auto w=app.image_.width, h=app.image_.height;
         app.image_.width=UINT(std::lround(p.Px(900)/.23));
         app.image_.height=app.image_.width/2;
@@ -451,7 +451,7 @@ struct CaptionTests {
         app.BuildButtons();
     }
 
-    static void Alignment(PachiriApp& app, Player& p) {
+    static void Alignment(ZenithViewApp& app, Player& p) {
         for (auto [act,id] : {std::pair{ToolAction::Prev, Player::ItemPrev}, {ToolAction::Next, Player::ItemNext},
                 {ToolAction::InfoToggle, Player::ItemSpeed}, {ToolAction::ThumbsToggle, Player::ItemThumbs},
                 {ToolAction::Fullscreen, Player::ItemFullscreen}, {ToolAction::MoreOptions, Player::ItemOptions}}) {
@@ -476,7 +476,7 @@ struct CaptionTests {
         }
     }
 
-    static void ColorChecks(PachiriApp& app, Player& p) {
+    static void ColorChecks(ZenithViewApp& app, Player& p) {
         using namespace Appearance;
         auto parse=[](const wchar_t* s) { return Parse(std::wstring_view(s)); };
         check(parse(L"  #abc ")==0xaabbcc && parse(L"Ff4017")==0xff4017 && parse(L"#000000")==0,
@@ -551,7 +551,7 @@ struct CaptionTests {
         return alpha;
     }
 
-    static void CanvasChecks(PachiriApp& app,Player& p) {
+    static void CanvasChecks(ZenithViewApp& app,Player& p) {
         constexpr auto gray=RGB(20,20,20);
         auto color=Palette::CanvasBg();
         check(color.r==20.f/255 && color.g==color.r && color.b==color.r && color.a==1.f,"exact photo canvas");
@@ -624,7 +624,7 @@ struct CaptionTests {
         p.dpi_=dpi;
     }
 
-    static void Overlay(PachiriApp& app, Player& p) {
+    static void Overlay(ZenithViewApp& app, Player& p) {
         p.DestroyWindows();
         check(p.CreateDeviceIndependent(),"create Direct2D resources");
         check(p.CreateWindows(),"create native overlays");
@@ -827,7 +827,7 @@ struct CaptionTests {
         MediaMenu::testSelection=nullptr;
     }
 
-    static void UpdatePanelChecks(PachiriApp& app) {
+    static void UpdatePanelChecks(ZenithViewApp& app) {
         using S=Updates::State;
         auto& panel=app.updatePanel_;
         auto h=app.hwnd_;
@@ -937,7 +937,7 @@ struct CaptionTests {
         SendMessageW(h,WM_KEYDOWN,VK_RETURN,0);
         check(!panel.Active() && IsWindow(h),"continue without installing");
         SendMessageW(h,Updates::ShowPanel,(WPARAM)S::Installing,0);
-        panel.Progress(pachiri_setup::InstallStep::Shortcut);
+        panel.Progress(zenith_setup::InstallStep::Shortcut);
         SendMessageW(h,WM_KEYDOWN,VK_ESCAPE,0);
         SendMessageW(h,WM_KEYDOWN,VK_RETURN,0);
         check(panel.Active() && !panel.Hit(buttonPoint(1)) && panel.action_.empty() &&
@@ -1001,7 +1001,7 @@ struct CaptionTests {
                   << " update panel, DPI, motion, consent, progress and keyboard\n";
     }
 
-    static void PhotoTree(PachiriApp& app,const fs::path& jpg,const fs::path& mp4) {
+    static void PhotoTree(ZenithViewApp& app,const fs::path& jpg,const fs::path& mp4) {
         const auto root=jpg.parent_path()/L"Móvil con fechas";
         const auto blank=root/L"Vacía";
         fs::create_directories(blank);
@@ -1153,7 +1153,7 @@ struct CaptionTests {
         std::cout << "OK: system root, cache fallback, current photo and Shell parent, 100 folders x 10 photos, order and cancel\n";
     }
 
-    static void CompactAudio(PachiriApp& app,Player& p) {
+    static void CompactAudio(ZenithViewApp& app,Player& p) {
         // Use the real audio layers on the hidden child without changing its parent.
         // PinWindowChecks exercises the native frame on a top-level test window.
         RECT normal{};
@@ -1347,7 +1347,7 @@ struct CaptionTests {
         std::cout << "OK: reversible 400 ms list, repeat off/all/one, single song, 100 shuffle rounds and history\n";
     }
 
-    static void PlaylistScroll(PachiriApp& app,Player& p) {
+    static void PlaylistScroll(ZenithViewApp& app,Player& p) {
         using AudioView::Scene;
         auto& s=p.scene_;
         const auto tracks=app.folderFiles_;
@@ -1397,7 +1397,7 @@ struct CaptionTests {
         std::cout << "OK: playlist thumb, resize, drag, wheel and page cancellation at four DPI scales\n";
     }
 
-    static void AudioPlayback(PachiriApp& app,Player& p,const fs::path& photo,const fs::path& clip) {
+    static void AudioPlayback(ZenithViewApp& app,Player& p,const fs::path& photo,const fs::path& clip) {
         QueueChecks();
         const auto dir=clip.parent_path()/L"audio";
         const auto cover=dir/L"cover.jpg";
@@ -1693,7 +1693,7 @@ struct CaptionTests {
         std::cout << "OK: timeline hover, Windows stacking, persistent timestamp, rapid movement, leave and scrub\n";
     }
 
-    static void SharedStrip(PachiriApp& app, Player& p,const fs::path& photo,const fs::path& clip) {
+    static void SharedStrip(ZenithViewApp& app, Player& p,const fs::path& photo,const fs::path& clip) {
         check(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,app.d2dFactory_.GetAddressOf())),
               "photo resources after leaving video");
         app.CreateIconGeometries();
@@ -1734,7 +1734,7 @@ struct CaptionTests {
         std::cout << "OK: shared thumbnails across direct video, photo, restart and stale windows\n";
     }
 
-    static void PhotoMenu(PachiriApp& app, const fs::path& path) {
+    static void PhotoMenu(ZenithViewApp& app, const fs::path& path) {
         app.EnsureWicFactory();
         const auto copy=path.parent_path()/L"edición automática.jpg";
         fs::copy_file(path,copy);
@@ -1848,7 +1848,7 @@ struct CaptionTests {
         std::cout << "OK: JPEG, PNG, BMP and TIFF autosave, reload, undo and protected originals\n";
     }
 
-    static void VideoMenu(PachiriApp& app, Player& p, const fs::path& clip, bool portrait) {
+    static void VideoMenu(ZenithViewApp& app, Player& p, const fs::path& clip, bool portrait) {
         p.path_=app.image_.path=clip.wstring();
         auto waitSize=[&](int w,int h) {
             const auto deadline=GetTickCount64()+3000;
@@ -1948,7 +1948,7 @@ struct CaptionTests {
         }
     }
 
-    static void Playback(PachiriApp& app, Player& p, const fs::path& clip, const fs::path& mobile) {
+    static void Playback(ZenithViewApp& app, Player& p, const fs::path& clip, const fs::path& mobile) {
         auto& api = video::Api();
         p.mpv_ = api.create();
         check(p.mpv_ != nullptr, "create player for control checks");

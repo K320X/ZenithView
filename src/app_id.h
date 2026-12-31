@@ -1,8 +1,8 @@
 #pragma once
 
-// Windows identity of the fork. Human-readable names are distinct from file and registry IDs.
+// ZenithView Windows identity. Human-readable names are distinct from file and registry IDs.
 // These literals are shared with the resource compiler and the UTF-8 mpv API.
-#ifdef PACHIRI_TEST_BUILD
+#ifdef ZENITH_TEST_BUILD
 #define ZENITH_ID "ZenithViewPrueba"
 #define ZENITH_NAME "ZenithView Prueba"
 #define ZENITH_UPDATE_PRODUCT "Zenith View Prueba"
@@ -10,16 +10,18 @@
 #else
 #define ZENITH_ID "ZenithView"
 #define ZENITH_NAME "ZenithView"
-// Version 1.0.3 and older verify this VERSIONINFO field before updating.
+// Keep this VERSIONINFO value. The updater verifies it before replacing an installation.
 #define ZENITH_UPDATE_PRODUCT "Zenith View"
 #define ZENITH_EXE "ZenithView.exe"
 #endif
 
+#define ZENITH_DESCRIPTION "Visor de fotos y reproductor de vídeo y música para Windows."
+
 #ifndef RC_INVOKED
-#define PACHIRI_WIDE_(s) L##s
-#define PACHIRI_WIDE(s) PACHIRI_WIDE_(s)
-#define PACHIRI_APP_ID PACHIRI_WIDE(ZENITH_ID)
-#define ZENITH_TITLE PACHIRI_WIDE(ZENITH_NAME)
-#define ZENITH_FILENAME PACHIRI_WIDE(ZENITH_EXE)
-#define ZENITH_WINDOW PACHIRI_APP_ID L"Window"
+#define ZENITH_WIDE_(s) L##s
+#define ZENITH_WIDE(s) ZENITH_WIDE_(s)
+#define ZENITH_APP_ID ZENITH_WIDE(ZENITH_ID)
+#define ZENITH_TITLE ZENITH_WIDE(ZENITH_NAME)
+#define ZENITH_FILENAME ZENITH_WIDE(ZENITH_EXE)
+#define ZENITH_WINDOW ZENITH_APP_ID L"Window"
 #endif
