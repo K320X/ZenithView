@@ -1,4 +1,4 @@
-ZenithView 1.0.7 para Windows x64
+ZenithView 1.0.8 para Windows x64
 https://github.com/K320X/ZenithView
 Edición de Windows modificada por K320X el 31 de diciembre de 2026.
 https://github.com/K320X/ZenithView#origen-y-licencia
