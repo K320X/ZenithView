@@ -2833,7 +2833,7 @@ private:
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 6, L"Mostrar en el Explorador\tCtrl+E");
-        MediaMenu::AddPhotoFolders(m,host_.findingPhotos && host_.findingPhotos(),false);
+        if (!audioOnly_) MediaMenu::AddPhotoFolders(m,host_.findingPhotos && host_.findingPhotos(),false);
         MediaMenu::AddWindowOptions(m,parent_);
         if(Compact()){
             AppendMenuW(m,MF_SEPARATOR,0,nullptr);

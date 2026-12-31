@@ -3,6 +3,7 @@
 #include "device_photos.h"
 #include <propkey.h>
 #include <atomic>
+#include <filesystem>
 #include <iterator>
 #include <system_error>
 #include <thread>
@@ -54,20 +55,62 @@ inline HRESULT CreatePicker(ComPtr<IFileOpenDialog>& picker) {
     return S_OK;
 }
 
+inline std::filesystem::path KnownPath(REFKNOWNFOLDERID id) {
+    PWSTR raw=nullptr;
+    SHGetKnownFolderPath(id,KF_FLAG_DONT_VERIFY,nullptr,&raw);
+    std::filesystem::path path=raw ? raw : L"";
+    CoTaskMemFree(raw);
+    return path;
+}
+
+inline bool InInternetCache(const std::filesystem::path& dir) {
+    const auto cache=KnownPath(FOLDERID_InternetCache);
+    const auto n=cache.native().size();
+    const auto& path=dir.native();
+    return n && path.size()>=n && (path.size()==n || path[n]==L'\\') &&
+           !_wcsnicmp(path.c_str(),cache.c_str(),n);
+}
+
+// SetFolder overrides the dialog's remembered location. A photo in a
+// recursive gallery belongs to its own folder, even on a portable device.
+inline HRESULT SetStartFolder(IFileDialog* picker,const std::wstring& current) {
+    auto usePath=[&](const std::filesystem::path& path) {
+        ComPtr<IShellItem> dir;
+        return !path.empty() && SUCCEEDED(SHCreateItemFromParsingName(path.c_str(),nullptr,IID_PPV_ARGS(&dir))) &&
+               SUCCEEDED(picker->SetFolder(dir.Get()));
+    };
+    if (DevicePhotos::IsDevice(current)) {
+        auto item=DevicePhotos::Item(DevicePhotos::Lookup(current));
+        ComPtr<IShellItem> parent;
+        if (item && SUCCEEDED(item->GetParent(&parent)) && parent &&
+            SUCCEEDED(picker->SetFolder(parent.Get()))) return S_OK;
+    } else if (!current.empty()) {
+        std::error_code ec;
+        const auto dir=std::filesystem::absolute(current,ec).lexically_normal().parent_path();
+        if (!ec && !InInternetCache(dir) && usePath(dir)) return S_OK;
+    }
+    if (usePath(KnownPath(FOLDERID_Windows).root_path())) return S_OK;
+    ComPtr<IShellItem> desktop;
+    const auto hr=SHGetKnownFolderItem(FOLDERID_Desktop,KF_FLAG_DEFAULT,nullptr,IID_PPV_ARGS(&desktop));
+    return FAILED(hr) ? hr : picker->SetFolder(desktop.Get());
+}
+
 #ifdef ZENITH_SMOKE_TESTS
 inline IShellItem* testSelection=nullptr;
+inline std::wstring testStartFolder;
 #endif
 
-inline HRESULT Pick(HWND owner,const std::wstring& start,Entry& root) {
+inline HRESULT Pick(HWND owner,const std::wstring& current,Entry& root) {
     ComPtr<IFileOpenDialog> picker;
     HRESULT hr=CreatePicker(picker);
     if (FAILED(hr)) return hr;
-    ComPtr<IShellItem> folder;
-    if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(start.c_str(),nullptr,IID_PPV_ARGS(&folder))))
-        picker->SetFolder(folder.Get());
+    hr=SetStartFolder(picker.Get(),current);
+    if (FAILED(hr)) return hr;
 #ifdef ZENITH_SMOKE_TESTS
     // Exercise the real picker configuration and selection without opening a
     // modal window during unattended tests.
+    ComPtr<IShellItem> folder;
+    testStartFolder=SUCCEEDED(picker->GetFolder(&folder)) ? Name(folder.Get(),SIGDN_FILESYSPATH) : L"";
     if (!testSelection) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     return FromSelection(testSelection,root) ? S_OK : E_INVALIDARG;
 #else

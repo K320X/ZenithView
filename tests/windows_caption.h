@@ -1045,12 +1045,30 @@ struct CaptionTests {
         FILEOPENDIALOGOPTIONS flags{};
         check(SUCCEEDED(PhotoFolders::CreatePicker(picker)) && SUCCEEDED(picker->GetOptions(&flags)) &&
               (flags&FOS_PICKFOLDERS) && !(flags&FOS_FORCEFILESYSTEM),"folder picker accepts storage without drive letters");
+        wchar_t windows[MAX_PATH]{};
+        check(GetSystemWindowsDirectoryW(windows,MAX_PATH)>0,"resolve Windows volume");
+        const auto drive=fs::path(windows).root_path();
+        const auto cache=PhotoFolders::KnownPath(FOLDERID_InternetCache);
+        check(!cache.empty() && PhotoFolders::InInternetCache(cache/L"IE"/L"test") &&
+              !PhotoFolders::InInternetCache(cache.wstring()+L"-gallery"),"exclude only the Internet cache tree");
+        auto fallback=[&](const std::wstring& current) {
+            ComPtr<IShellItem> dir;
+            check(SUCCEEDED(picker->SetFolder(shell(root).Get())) &&
+                  SUCCEEDED(PhotoFolders::SetStartFolder(picker.Get(),current)) &&
+                  SUCCEEDED(picker->GetFolder(&dir)) && dir &&
+                  fs::path(PhotoFolders::Name(dir.Get(),SIGDN_FILESYSPATH))==drive,
+                  "system drive overrides a previous location for unavailable media or cache");
+        };
+        fallback((cache/L"IE"/L"test"/L"test.jpg").wstring());
+        fallback((root/L"not present"/L"unused.png").wstring());
+        fallback(std::wstring(DevicePhotos::Prefix)+L"missing");
         app.folderFiles_.clear();
         app.LoadCurrentIndex();
         auto menu=app.BuildPhotoMenu();
         check(GetMenuState(menu,MediaMenu::PhotoFolders,MF_BYCOMMAND)==MF_ENABLED,"subfolders on welcome screen");
         DestroyMenu(menu);
         select(root);
+        check(fs::path(PhotoFolders::testStartFolder)==drive,"welcome starts at the Windows drive root");
         pump();
         auto& list=app.folderFiles_;
         const auto one=root/L"Mes 1"/L"Foto 1.JPG";
@@ -1062,6 +1080,9 @@ struct CaptionTests {
         for (int i=0;i<10;++i) SendMessageW(app.hwnd_,WM_KEYDOWN,VK_NEXT,0);
         check(app.image_.path==two.wstring() && app.BuildTopHeaderText().find(L"Día 31")!=std::wstring::npos,
               "Page Down crosses folders with source label");
+        app.PhotoCommand(MediaMenu::PhotoFolders);
+        check(PhotoFolders::testStartFolder==two.parent_path().wstring() && app.image_.path==two.wstring(),
+              "picker follows the nested photo instead of the gallery root");
         SendMessageW(app.hwnd_,WM_KEYDOWN,VK_PRIOR,0);
         check(app.currentIndex_==9 && app.image_.path==list[9],"Page Up returns across boundary");
         auto stayed=app.image_.path;
@@ -1079,6 +1100,8 @@ struct CaptionTests {
         app.folderScanThread_.join();
         app.OnFolderScanReady();
         check(list.size()==11 && list[app.currentIndex_]==stayed,"ordinary folder includes video again");
+        app.PhotoCommand(MediaMenu::PhotoFolders);
+        check(PhotoFolders::testStartFolder==one.parent_path().wstring(),"ordinary photo opens its own folder");
         select(root);
         app.OpenPathFast(two.parent_path().wstring());
         SendMessageW(app.hwnd_,WM_TIMER,TIMER_PHOTO_SEARCH,0);
@@ -1119,12 +1142,15 @@ struct CaptionTests {
         while (app.devicePending_ && GetTickCount64()<until) { app.OnFullResReady(); Sleep(5); }
         check(!app.devicePending_ && !app.image_.frames.empty() &&
               app.BuildTopHeaderText().find(L"202601")!=std::wstring::npos,"read an ID-backed photo without importing it");
+        app.PhotoCommand(MediaMenu::PhotoFolders);
+        check(PhotoFolders::testStartFolder==one.parent_path().wstring() && app.image_.path==key,
+              "device picker uses the parent Shell item instead of a display label");
         menu=app.BuildPhotoMenu();
         check(GetMenuState(menu,MediaMenu::Mirror,MF_BYCOMMAND)&MF_GRAYED,"device originals are read-only");
         DestroyMenu(menu);
         app.PhotoCommand(MediaMenu::ExitFolders);
         check(list.empty() && app.image_.path.empty() && !DevicePhotos::Lookup(key),"forget device IDs on exit");
-        std::cout << "OK: opt-in 100 folders x 10 photos, picker, order, navigation, cancel, ordinary open and Shell stream\n";
+        std::cout << "OK: system root, cache fallback, current photo and Shell parent, 100 folders x 10 photos, order and cancel\n";
     }
 
     static void CompactAudio(PachiriApp& app,Player& p) {
@@ -1145,6 +1171,7 @@ struct CaptionTests {
         auto menu=p.BuildContextMenu();
         for (auto id : {9,10,11,12,13,14,15,16,20,24})
             check(GetMenuState(menu,id,MF_BYCOMMAND)!=UINT(-1),"compact restore, centre, list, close, rates");
+        check(GetMenuState(menu,MediaMenu::PhotoFolders,MF_BYCOMMAND)==UINT(-1),"compact audio hides photo folders");
         DestroyMenu(menu);
         for (int scale : {96,120,144,192}) {
             app.dpi_=p.dpi_=(float)scale;
@@ -1406,8 +1433,9 @@ struct CaptionTests {
                   "audio uses an opaque backdrop and persistent controls");
             auto m=p.BuildContextMenu();
             check(GetMenuState(m,MediaMenu::Mirror,MF_BYCOMMAND)==UINT(-1) &&
+                  GetMenuState(m,MediaMenu::PhotoFolders,MF_BYCOMMAND)==UINT(-1) &&
                   GetMenuState(m,MediaMenu::PinWindow,MF_BYCOMMAND)!=UINT(-1) &&
-                  GetMenuState(m,MediaMenu::Info,MF_BYCOMMAND)!=UINT(-1),"audio menu excludes video edits");
+                  GetMenuState(m,MediaMenu::Info,MF_BYCOMMAND)!=UINT(-1),"audio menu excludes photo folders and video edits");
             DestroyMenu(m);
             check(!p.Details().empty() && !p.audioTitle_.empty(),"audio details");
             HDC dc=GetDC(p.inputWnd_);
@@ -1500,6 +1528,10 @@ struct CaptionTests {
         check(!app.VideoActive() && !app.image_.frames.empty() && app.image_.path==cover.wstring(),"video wraps to photo past audio");
         app.Navigate(1);
         waitFor([&]{return p.loaded_ && !p.IsAudio() && p.Path()==movie.wstring();},"photo advances only to video");
+        PhotoFolders::testStartFolder.clear();
+        p.MediaCommand(MediaMenu::PhotoFolders);
+        check(PhotoFolders::testStartFolder==movie.parent_path().wstring() && !app.photoSearch_ && p.Path()==movie.wstring(),
+              "video picker starts in the movie folder and cancel keeps the video");
         app.Navigate(-1);
         check(!app.VideoActive() && app.image_.path==cover.wstring(),"previous also skips all music");
         std::cout << "OK: MP3 WAV AIFF FLAC, details, playback, seek, audio gallery isolation, back to video and photo\n";

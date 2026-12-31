@@ -1,6 +1,6 @@
-ZenithView 1.0.6 para Windows x64
+ZenithView 1.0.7 para Windows x64
 https://github.com/K320X/ZenithView
-Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
+Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 31 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
 
 PROBAR
@@ -10,6 +10,9 @@ PROBAR
   En una carpeta con un solo archivo compatible la tira queda oculta.
   Haz clic derecho en una foto o un vídeo para copiar, consultar Información, girar o voltear.
   El botón «Más» (···), a la izquierda de minimizar, abre el mismo menú.
+  «Más» → «Ver fotos de subcarpetas…» empieza en la carpeta de la foto o del vídeo actual.
+  Desde la bienvenida empieza en la raíz de la unidad de Windows. Elige una carpeta y pulsa «Ver fotos».
+  Esta opción se oculta en el reproductor de música.
   En «Más» → «Color de acento» puedes elegir un color o pulsar «Personalizado…» para pegar
   un hexadecimal como #FF4017 o abrir la paleta. «Naranja ZenithView» es el predeterminado.
   «Azul cielo» sigue disponible. Las actualizaciones mantienen el color que hayas guardado.

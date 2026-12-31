@@ -12,7 +12,7 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 
 ## Descargar para Windows
 
-**[Descargar ZenithView 1.0.6 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.6/ZenithView-1.0.6-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
+**[Descargar ZenithView 1.0.7 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.7/ZenithView-1.0.7-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
 
 1. Extrae el ZIP completo en una carpeta donde puedas escribir.
 2. Abre **ZenithView.exe**. El visor funciona con todas sus herramientas desde esa carpeta.
@@ -73,8 +73,13 @@ En vídeo se muestran dimensiones, duración, códecs, frecuencia y datos de gra
 
 En **Más (···) → Ver fotos de subcarpetas…**, elige una carpeta y pulsa **Ver fotos**.
 También puedes pulsar **Ctrl+L** en el selector, pegar una ruta local o de red y pulsar
-**Intro** para entrar en ella. Puedes empezar desde la bienvenida, una foto o un vídeo.
-La carpeta principal puede estar vacía.
+**Intro** para entrar en ella. La carpeta principal puede estar vacía.
+
+El selector empieza en la carpeta de la foto o del vídeo que estás viendo, incluso al
+navegar por varias subcarpetas. Si la foto está en un móvil, usa su carpeta en el dispositivo
+cuando Windows la ofrece. Desde la bienvenida, sin una carpeta disponible o al abrir una
+copia de la caché de Internet, empieza en la raíz de la unidad de Windows (normalmente `C:\`).
+El reproductor de música mantiene su propia lista y omite esta opción.
 
 La búsqueda reúne las fotos de la carpeta y de todos sus niveles en una sola tira.
 Empieza por las fotos de cada carpeta y recorre las subcarpetas en orden natural.
@@ -360,7 +365,9 @@ el centrado común de la barra, la desaceleración de las miniaturas, la inversi
 la ocultación con el puntero quieto y la posición de la línea en las capas de Direct2D.
 Se comprueba que la línea y la barra recuperen la misma opacidad en cada fotograma de prueba
 con y sin miniaturas, incluso al interrumpir la bajada.
-La prueba de subcarpetas usa 100 carpetas con diez fotos cada una. Comprueba el orden,
+La prueba del selector comprueba la ubicación inicial en la bienvenida, fotos, vídeos y
+una carpeta de dispositivo simulada. También verifica que la opción se omite en ambos
+modos de audio. La prueba de subcarpetas usa 100 carpetas con diez fotos cada una. Comprueba el orden,
 los nombres repetidos, el cruce entre carpetas y la cancelación. Para el acceso sin letra de unidad
 usa un objeto local de Windows como ejemplo. El acceso USB requiere una prueba con el teléfono real.
 Se compara el menú de **Más** con el del clic derecho y se comprueba que al pasar el ratón solo
@@ -427,11 +434,11 @@ con UpdateChecks como clase de entrada y las mismas referencias .NET de build.ps
 Pasa al verificador la carpeta de paquetes y un ZenithView.exe anterior. Verifica
 la firma, el rechazo de cambios y de versiones repetidas, y la recuperación ante un archivo
 bloqueado en una carpeta temporal. Publica el código correspondiente en main con una etiqueta
-propia como `zenith-v1.0.6` para evitar colisiones con las etiquetas de Pachiri.
+propia como `zenith-v1.0.7` para evitar colisiones con las etiquetas de Pachiri.
 
 Prepara un único commit en windows-updates con stable.txt, app.zip, runtime.zip
 y .gitattributes. Publica primero la etiqueta de ese commit con el nombre
-`windows-x64-1.0.6` para la versión 1.0.6, sustituyendo el número en cada entrega.
+`windows-x64-1.0.7` para la versión 1.0.7, sustituyendo el número en cada entrega.
 Comprueba que ambos ZIP de esa etiqueta se pueden descargar y coinciden con las huellas
 firmadas. Después avanza la rama windows-updates hasta el mismo commit. Conserva las etiquetas
 anteriores para las descargas pendientes. Nunca reutilices un número de versión.

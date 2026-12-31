@@ -996,11 +996,9 @@ private:
             return;
         }
         if (id==MediaMenu::ExitFolders) { ExitPhotoFolders(); return; }
-        if (id!=MediaMenu::PhotoFolders) return;
+        if (id!=MediaMenu::PhotoFolders || (VideoActive() && video_->IsAudio())) return;
         PhotoFolders::Entry root;
-        auto initial=photoRoot_.empty() ? std::filesystem::path(image_.path).parent_path().wstring() : photoRoot_;
-        if (DevicePhotos::IsDevice(image_.path)) initial.clear();
-        const auto hr=PhotoFolders::Pick(hwnd_,initial,root);
+        const auto hr=PhotoFolders::Pick(hwnd_,VideoActive() ? video_->Path() : image_.path,root);
         if (hr==HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
         if (FAILED(hr)) { ShowToast(L"No se pudo abrir la carpeta seleccionada"); return; }
         StartPhotoSearch(std::move(root));
