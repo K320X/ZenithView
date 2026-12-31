@@ -3974,9 +3974,8 @@ private:
             }
             if (wp==Updates::DailyTimer) { updatePanel_.Automatic(hwnd_); return 0; }
             if (wp==Updates::BackgroundTimer) {
-                if (updatePanel_.PollBackground(hwnd_,!cropMode_ && setup_!=Setup::Working && !GetCapture() &&
-                                                IsWindowEnabled(hwnd_) && !IsIconic(hwnd_)))
-                    ShowToast(L"Actualización lista · Se instalará al cerrar");
+                updatePanel_.PollBackground(hwnd_,!cropMode_ && setup_!=Setup::Working && !GetCapture() &&
+                                            IsWindowEnabled(hwnd_) && !IsIconic(hwnd_));
                 return 0;
             }
             if (wp == TIMER_ANIM_GIF && image_.isAnimated && !image_.frames.empty()) {

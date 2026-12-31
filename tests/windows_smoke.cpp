@@ -125,10 +125,16 @@ int wmain(int argc, wchar_t** argv) try {
           Updates::Delay(100000,186400)==0 && Updates::Delay(100000,90000)==0 &&
           Updates::Delay(0,200000)==0,"daily deadline, remaining time and clock change");
     check(Updates::Enabled() && Updates::ClaimCheck(100000,false) && !Updates::ClaimCheck(186399,false) &&
-          Updates::ClaimCheck(186400,false),"one automatic check per 24 hours");
+          Updates::ClaimCheck(186400,false),"one daily check while the viewer stays open");
+    check(Updates::StartupDelayMs==5000 && Updates::ClaimCheck(186406,false,186401) &&
+          !Updates::ClaimCheck(186408,false,186403) && !Updates::ClaimCheck(186410,false,186406) &&
+          Updates::ClaimCheck(186413,false,186408),"new launches check after five seconds, overlapping launches share a check");
+    check(Updates::ClaimCheck(186420,true) && !Updates::ClaimCheck(186422,false,186417) &&
+          Updates::Delay(186420,186422,186417)==86398000,"manual check covers startup and preserves daily deadline");
     check(Updates::Write(L"Automatic",L"0") && !Updates::Enabled() && !Updates::ClaimCheck(300000,false) &&
-          Updates::ClaimCheck(300000,true) && Updates::Write(L"Automatic",L"1"),"manual check and opt out");
-    std::cout << "OK: updater resource, daily interval and preference isolated from other windows\n";
+          !Updates::ClaimCheck(300000,false,299995) && Updates::ClaimCheck(300000,true) &&
+          Updates::Write(L"Automatic",L"1"),"manual check and opt out");
+    std::cout << "OK: updater resource, 5 s launch, sharing, daily interval and opt out\n";
     checkRegistration(home);
     check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize COM");
     {

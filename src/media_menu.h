@@ -31,7 +31,7 @@ inline void AddWindowOptions(HMENU menu,HWND owner) {
     if (!sub) return;
     AppendMenuW(sub,MF_GRAYED,0,ZENITH_TITLE L" " PACHIRI_WIDE(PACHIRI_VERSION));
     AppendMenuW(sub,MF_STRING,CheckUpdates,L"Buscar actualizaciones…");
-    AppendMenuW(sub,MF_STRING|(Updates::Enabled() ? MF_CHECKED : 0),AutoUpdates,L"Actualizar automáticamente al cerrar");
+    AppendMenuW(sub,MF_STRING|(Updates::Enabled() ? MF_CHECKED : 0),AutoUpdates,L"Buscar al abrir e instalar al cerrar");
     if (!AppendMenuW(menu,MF_POPUP,(UINT_PTR)sub,L"Actualizaciones")) DestroyMenu(sub);
 }
 

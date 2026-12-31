@@ -384,6 +384,7 @@ public:
     }
     void ToggleList(){
         if(!audioOnly_)return;
+        if(scene_.Scrolling())EndAudioGesture(false,-1);
         scene_.motion.Aim(!ListVisible(),ViewerBar::Milliseconds());
         if(ListVisible())RevealTrack();
         StartAnim();DrawBottom();
@@ -701,7 +702,7 @@ public:
 
     // Wheel over the picture zooms at the cursor (like photos); over the controls bar it changes the volume
     void OnWheel(int delta, POINT screenPt) {
-        if (!mpv_) return;
+        if (!mpv_ || scene_.Scrolling()) return;
         bool overBar = false;
         if (bottomWnd_ && IsWindowVisible(bottomWnd_) && hudAlpha_ > 0.01f) {
             RECT br{};
@@ -2017,14 +2018,23 @@ private:
                 col(D2D1::ColorF(quiet ? 0x474a50 : 0x56595f));
                 t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,mid-half,end,mid+half),half,half),b);
                 const float radius = SliderRadius(hov || draggingVolume_);
-                auto level=[&](unsigned rgb, float pad) {
-                    col(D2D1::ColorF(rgb));
-                    const float h=half+pad;
-                    if (x>start) t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start-pad,mid-h,x,mid+h),h,h),b);
-                    t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,mid),radius+pad,radius+pad),b);
-                };
-                if (!quiet && style.railEdge) level(style.accentText,1.f);
-                level(quiet ? 0x696d74 : style.accent,0.f);
+                const auto center=D2D1::Point2F(x,mid);
+                if (!quiet && style.railEdge) {
+                    // The timeline sits on the light edge of the player frame.
+                    // Match that edge only under the rail, behind the round knob.
+                    if (x>start) {
+                        col(D2D1::ColorF(style.accentText,.8f));
+                        t->FillRoundedRectangle(D2D1::RoundedRect(
+                            D2D1::RectF(start-1,mid-half-1,x,mid+half),half+.5f,half+.5f),b);
+                        col(D2D1::ColorF(style.edge?style.accentText:ViewerBar::FrameEdge));
+                        t->DrawLine({start,mid+half},{x,mid+half},b,1.f);
+                    }
+                    col(D2D1::ColorF(style.accentText));
+                    t->FillEllipse(D2D1::Ellipse(center,radius+1,radius+1),b);
+                }
+                col(D2D1::ColorF(quiet ? 0x696d74 : style.accent));
+                if (x>start) t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start,mid-half,x,mid+half),half,half),b);
+                t->FillEllipse(D2D1::Ellipse(center,radius,radius),b);
                 continue;
             }
             const bool rate = it.id >= ItemRate0 && it.id <= ItemRate4;
@@ -2902,14 +2912,24 @@ private:
         if(!audioOnly_||Compact()||!host_.audioQueue||OnResizeBorder(pc))return -1;
         return scene_.Hit(Dip(pc.x),Dip(pc.y),host_.audioQueue->count);
     }
+    LPCWSTR AudioCursor(POINT pc)const{
+        if(scene_.grabbing||scene_.Scrolling())return IDC_ARROW;
+        const auto hit=AudioHit(pc);
+        return hit>=0||hit==AudioView::Scene::Close?IDC_HAND:IDC_ARROW;
+    }
     void EndAudioGesture(bool commit,int hit){
         const auto press=scene_.press;
         if(press==-1)return;
+        const bool scrolling=scene_.Scrolling();
         const bool drag=scene_.grabbing;
         scene_.press=-1;scene_.grabbing=false;
         const auto drop=scene_.drop;scene_.drop=-1;
         if(GetCapture()==inputWnd_)ReleaseCapture();
-        if(press==AudioView::Scene::Disc){
+        if(scrolling){
+            if(!commit)scene_.scroll=scene_.scrollStart;
+            if(host_.audioQueue)scene_.Clamp(host_.audioQueue->count);
+            scene_.hover=hit;
+        }else if(press==AudioView::Scene::Disc){
             if(drag&&loaded_){
                 seekSent_=-1;SeekAbsolute(commit?timePos_:seekStart_);
                 if(resumeAfterSeek_){Api().set_property_string(mpv_,"pause","no");paused_=false;}
@@ -2935,6 +2955,16 @@ private:
         if(m==WM_MOUSELEAVE){scene_.hover=-1;return false;}
         if(m!=WM_LBUTTONDOWN&&m!=WM_LBUTTONDBLCLK&&m!=WM_LBUTTONUP&&m!=WM_MOUSEMOVE)return false;
         POINT pc{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        // A captured thumb follows the vertical pointer even over the resize
+        // border or another row. Never turn its release into a song click.
+        if(scene_.Scrolling()){
+            if(scene_.press==AudioView::Scene::ScrollThumb){
+                scene_.DragScroll(Dip(pc.y),host_.audioQueue->count);
+                InvalidateRect(inputWnd_,nullptr,FALSE);
+            }
+            if(m==WM_LBUTTONUP)EndAudioGesture(true,AudioHit(pc));
+            return true;
+        }
         const auto hit=AudioHit(pc);
         const auto angle=std::atan2(Dip(pc.y)-scene_.cy,Dip(pc.x)-scene_.cx);
         if(m==WM_MOUSEMOVE){
@@ -2956,7 +2986,10 @@ private:
         }
         if(hit==-1||speedMenu_||ClickClosedMenu())return false;
         scene_.press=hit;scene_.drop=-1;SetCapture(inputWnd_);
-        if(hit==AudioView::Scene::Disc&&loaded_&&duration_>0){
+        if(scene_.Scrolling()){
+            scene_.BeginScroll(Dip(pc.y),host_.audioQueue->count);
+            InvalidateRect(inputWnd_,nullptr,FALSE);
+        }else if(hit==AudioView::Scene::Disc&&loaded_&&duration_>0){
             scene_.grabbing=true;scene_.needle=angle;seekStart_=timePos_=DisplayTime(GetTickCount64());
             resumeAfterSeek_=!Paused();paused_=true;
             Api().set_property_string(mpv_,"pause","yes");DrawBottom();
@@ -3045,9 +3078,8 @@ private:
             int ht = host_.frameHitTest ? host_.frameHitTest(pc) : HTCLIENT;
             LPCWSTR cur = IDC_ARROW;
             if(h==inputWnd_&&audioOnly_){
-                const auto hit=AudioHit(pc);
-                if(hit>=0||hit==AudioView::Scene::Close)cur=IDC_HAND;
-                if(hit==AudioView::Scene::Disc||scene_.grabbing)cur=IDC_SIZEALL;
+                cur=AudioCursor(pc);
+                if(scene_.grabbing||scene_.Scrolling())ht=HTCLIENT;
             }
             switch (ht) {
                 case HTLEFT: case HTRIGHT: cur = IDC_SIZEWE; break;

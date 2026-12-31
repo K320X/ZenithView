@@ -607,6 +607,17 @@ struct CaptionTests {
             const int volRows=rows(p.bottom_,slider.left+14,p.Px((slider.top+slider.bottom)/2));
             std::cout << "Slider rows at " << scale << " dpi: seek=" << seekRows << ", volume=" << volRows << std::endl;
             check(volRows==seekRows && seekRows==p.Px(3),"same full accent thickness on volume and timeline");
+            const auto pixels=static_cast<const unsigned*>(p.bottom_.bits);
+            const int top=p.Px((slider.top+slider.bottom-p.SliderThickness())*.5f);
+            const int x=p.Px(slider.left+14);
+            const auto above=pixels[(top-1)*p.bottom_.w+x]&0xffffff;
+            const auto below=pixels[(top+volRows)*p.bottom_.w+x]&0xffffff;
+            check(above<Appearance::Style::Card && below>Appearance::Style::Card && below<=ViewerBar::FrameEdge,
+                  "dark upper and light lower edge on the active volume rail");
+            if(scale==96||scale==192){
+                const auto edge=pixels[p.Px(bar.box.top)*p.bottom_.w+p.Px(bar.Seek().left+24)]&0xffffff;
+                check(below==edge,"volume lower edge matches the frame directly below the timeline");
+            }
         }
         p.volume_=volume;
         p.muted_=muted;
@@ -959,18 +970,31 @@ struct CaptionTests {
         panel.backgroundState_=S::Checking;
         char ready[20]="R1.4.0";
         check(WriteFile(autoOut.h,ready,20,&bytes,nullptr) && bytes==20,"background ready");
-        check(!panel.PollBackground(h,false) && !panel.Active() && panel.pending_.answer,
-              "defer automatic notice during an edit");
+        panel.PollBackground(h,false);
+        check(!panel.Active() && panel.pending_.answer && !panel.noticePending_,
+              "automatic download stays pending silently during an edit");
         SendMessageW(h,WM_TIMER,Updates::BackgroundTimer,0);
-        check(!panel.Active() && notice.find(L"al cerrar")!=notice.npos &&
+        check(!panel.Active() && notice.empty() &&
               !PeekMessageW(&msg,h,Updates::ShowPanel,Updates::ShowPanel,PM_REMOVE),
-              "one non-blocking notice for a verified automatic download");
-        notice.clear();
-        SendMessageW(h,WM_TIMER,Updates::BackgroundTimer,0);
-        check(notice.empty(),"late timer cannot repeat the notice");
+              "no automatic popup or toast even after the edit ends");
         SendMessageW(h,Updates::ShowPanel,(WPARAM)S::Checking,0);
         check(panel.Active() && panel.state_==S::Ready && panel.pendingVersion_==L"1.4.0",
-              "manual check can still restart after an automatic notice");
+              "manual check can still restart after a silent download");
+        click(2,true);
+        panel.pending_.Close();
+        Edit::Handle hiddenOut(INVALID_HANDLE_VALUE),hiddenIn(INVALID_HANDLE_VALUE);
+        check(CreatePipe(&panel.background_.status,&hiddenOut.h,nullptr,0) &&
+              CreatePipe(&hiddenIn.h,&panel.background_.answer,nullptr,0),"hidden manual pipes");
+        panel.backgroundAuto_=false;
+        panel.backgroundState_=S::Verifying;
+        check(WriteFile(hiddenOut.h,ready,20,&bytes,nullptr) && bytes==20,"hidden download ready");
+        panel.PollBackground(h,false);
+        check(panel.noticePending_&&!panel.Active(),"hidden manual download waits for the edit");
+        SendMessageW(h,WM_TIMER,Updates::BackgroundTimer,0);
+        check(PeekMessageW(&msg,h,Updates::ShowPanel,Updates::ShowPanel,PM_REMOVE)&&msg.wParam==(WPARAM)S::Ready,
+              "manual download still offers restart or install on close");
+        DispatchMessageW(&msg);
+        check(panel.Active()&&panel.state_==S::Ready,"manual result opens in the viewer");
         click(2,true);
         panel.pending_.Close();
         std::cout << "OK: integrated " << (app.VideoActive() ? "video" : "photo")
@@ -1243,6 +1267,18 @@ struct CaptionTests {
                   "only complete rows at rest, controls unobscured");
             check(scene.closeY-15>=Scene::Head && scene.closeY+15<scene.top &&
                   scene.Hit(dims.cx-32,scene.closeY,10)==Scene::Close,"list close clear of window controls");
+            const auto fits=size_t(scene.capacity/Scene::Row);
+            check(scene.Bar(fits).travel==0 && scene.Hit(dims.cx-9,scene.first+9,fits)==0,
+                  "no scrollbar or dead zone when all songs fit");
+            const auto longList=scene.Bar(10000);
+            check(longList.height==16 && longList.travel>0,"minimum grip height on a long playlist");
+            scene.press=Scene::ScrollThumb;
+            scene.BeginScroll(longList.y+3,10000);
+            scene.DragScroll(longList.y+3+longList.travel*.5f,10000);
+            check(std::abs(scene.scroll-longList.range*.5f)<.1f,"off-centre grab keeps the same point under the pointer");
+            scene.DragScroll(scene.first,10000);
+            scene.press=-1;
+            check(!scene.scroll,"clamp at the top of a long playlist");
             scene.motion.Aim(false,500);
             auto prev=scene.top;
             for(int ms=1;ms<=400;++ms){
@@ -1282,6 +1318,56 @@ struct CaptionTests {
         }
         check(q.history.size()<=20,"bounded shuffle history");
         std::cout << "OK: reversible 400 ms list, repeat off/all/one, single song, 100 shuffle rounds and history\n";
+    }
+
+    static void PlaylistScroll(PachiriApp& app,Player& p) {
+        using AudioView::Scene;
+        auto& s=p.scene_;
+        const auto tracks=app.folderFiles_;
+        const auto dpi=p.dpi_;
+        RECT normal{};
+        GetClientRect(app.hwnd_,&normal);
+        auto layout=[&](int w,int h){
+            SetWindowPos(app.hwnd_,nullptr,0,0,w,h,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);
+            p.Layout();
+            HDC dc=GetDC(p.inputWnd_);
+            check(dc&&p.PaintAudio(dc),"paint audio list after resize");
+            ReleaseDC(p.inputWnd_,dc);
+        };
+        for(int scale:{96,120,144,192}){
+            app.dpi_=p.dpi_=(float)scale;
+            layout(p.Px(528),p.Px(297));
+            const auto bar=s.Bar(tracks.size());
+            std::cout << "Playlist at " << scale << " dpi: " << s.width << "x" << s.height
+                      << " DIP; capacity " << s.capacity << ", offset " << s.scroll << "/" << bar.range << std::endl;
+            check(s.capacity==3*Scene::Row && bar.range==Scene::Row && !s.scroll,"four tracks in three rows");
+            const int w=p.Px(s.width),y=p.Px(bar.y+6);
+            const POINT grip{w-p.Px(9),y},border{w-p.Px(2),y};
+            check(p.AudioHit(grip)==Scene::ScrollThumb && p.AudioHit({w-p.Px(16),y})==Scene::ScrollThumb &&
+                  p.AudioHit({w-p.Px(22),y})==0,"thumb, larger catch area and separate reorder handle");
+            check(!p.OnResizeBorder(grip) && p.OnResizeBorder(border) && p.AudioHit(border)==-1,
+                  "right-edge resize stays available beside scrollbar");
+            const auto down=MAKELPARAM(grip.x,grip.y),end=MAKELPARAM(border.x,p.Px(s.bottom+10));
+            SendMessageW(p.inputWnd_,WM_LBUTTONDOWN,MK_LBUTTON,down);
+            check(s.Scrolling()&&!s.scroll&&GetCapture()==p.inputWnd_,"grab thumb without jumping");
+            SendMessageW(p.inputWnd_,WM_MOUSEMOVE,MK_LBUTTON,end);
+            check(s.scroll==bar.range&&s.drop==-1,"captured drag over resize border reaches last row");
+            SendMessageW(p.inputWnd_,WM_LBUTTONUP,0,end);
+            check(!s.Scrolling()&&GetCapture()!=p.inputWnd_&&s.scroll==bar.range,"release thumb keeps position");
+            POINT wheel=grip;
+            ClientToScreen(p.inputWnd_,&wheel);
+            p.OnWheel(WHEEL_DELTA,wheel);
+            check(!s.scroll,"wheel still scrolls after drag");
+            const auto page=MAKELPARAM(grip.x,p.Px(s.bottom-3));
+            SendMessageW(p.inputWnd_,WM_LBUTTONDOWN,MK_LBUTTON,page);
+            check(s.press==Scene::ScrollTrack&&s.scroll==bar.range,"page by clicking below thumb");
+            SendMessageW(p.inputWnd_,WM_CANCELMODE,0,0);
+            check(!s.scroll&&!s.Scrolling()&&app.currentIndex_==0&&app.folderFiles_==tracks&&!p.Paused(),
+                  "cancel restores the list without pausing, selecting or reordering");
+        }
+        app.dpi_=p.dpi_=dpi;
+        layout(normal.right,normal.bottom);
+        std::cout << "OK: playlist thumb, resize, drag, wheel and page cancellation at four DPI scales\n";
     }
 
     static void AudioPlayback(PachiriApp& app,Player& p,const fs::path& photo,const fs::path& clip) {
@@ -1354,9 +1440,7 @@ struct CaptionTests {
                 click(Player::ItemThumbs);
                 check(p.ListVisible() && app.settings_.showThumbnails,"playlist independent from the photo strip");
                 p.scene_.motion.Tick(ViewerBar::Milliseconds()+401);
-                auto canvas=GetDC(p.inputWnd_);
-                check(canvas&&p.PaintAudio(canvas),"paint open playlist with real audio metadata");
-                ReleaseDC(p.inputWnd_,canvas);
+                PlaylistScroll(app,p);
                 auto coord=[&](float x,float y){return MAKELPARAM(p.Px(x),p.Px(y));};
                 auto row=[&](int i){return coord(110,p.scene_.first+18+36*i);};
                 auto drag=[&](LPARAM a,LPARAM b){
@@ -1370,9 +1454,11 @@ struct CaptionTests {
                 check(app.currentIndex_==0&&app.folderFiles_==tracks,"restore row order");
                 auto& s=p.scene_;
                 const auto edge=coord(s.cx+s.radius*.7f,s.cy);
+                check(p.AudioCursor({p.Px(s.cx),p.Px(s.cy)})==IDC_ARROW,"normal arrow over the vinyl");
                 SendMessageW(p.inputWnd_,WM_LBUTTONDOWN,MK_LBUTTON,edge);
                 const auto initial=p.Position();
                 check(s.grabbing&&p.Paused(),"grab disc pauses playback");
+                check(p.AudioCursor({p.Px(110),p.Px(s.first+18)})==IDC_ARROW,"normal arrow while turning the vinyl over a row");
                 const auto quarter=coord(s.cx,s.cy-s.radius*.7f);
                 SendMessageW(p.inputWnd_,WM_MOUSEMOVE,MK_LBUTTON,quarter);
                 check(std::abs(p.Position()-(initial-AudioView::Scene::Period*.25))<.08,"quarter turn backwards follows pointer");

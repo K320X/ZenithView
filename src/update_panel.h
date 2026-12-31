@@ -23,6 +23,7 @@ class Panel {
     bool backgroundAuto_=false,pendingAuto_=false;
     bool noticePending_=false;
     ULONGLONG checkAfter_=0;
+    long long openedAt_=0;
     bool setupRequested_=false,restartRequested_=false;
     State state_=State::Checking;
     std::wstring title_,detail_,action_,version_;
@@ -416,8 +417,8 @@ public:
     void OnStartup(HWND owner) {
         ShowRecoveryIfNeeded(owner);
 #if !defined(PACHIRI_TEST_BUILD) && !defined(ZENITH_SMOKE_TESTS)
-        // No helper or network request for a quick look. Closing the window
-        // before this timer fires leaves the daily check due for next time.
+        // A quick look closes without starting a helper or a network request.
+        openedAt_=std::time(nullptr);
         checkAfter_=GetTickCount64()+StartupDelayMs;
         SetTimer(owner,DailyTimer,StartupDelayMs,nullptr);
 #endif
@@ -439,38 +440,37 @@ public:
             return;
         }
         auto now=std::time(nullptr);
-        if (!pending_.answer && !background_.status && !Active() && ClaimCheck(now,false)) {
+        if (!pending_.answer && !background_.status && !Active() && ClaimCheck(now,false,openedAt_)) {
             backgroundState_=State::Checking;
             backgroundAuto_=true;
             pendingVersion_.clear();
             if (!Launch(background_,false) || !SetTimer(owner,BackgroundTimer,200,nullptr)) background_.Close();
         }
-        auto delay=Delay(LastCheck(),now);
+        const auto last=LastCheck();
+        if (last>=openedAt_ || now<openedAt_) openedAt_=0;
+        auto delay=Delay(last,now,openedAt_);
         SetTimer(owner,DailyTimer,delay ? delay : (pending_.answer ? 86400000 : 60000),nullptr);
 #endif
     }
-    // Return true for a single non-modal toast. Keep the verified package
-    // connected so the user can still choose Restart from the manual menu.
-    bool PollBackground(HWND owner,bool canShow) {
+    // Automatic transfers never interrupt viewing. Only a download explicitly
+    // started and then hidden by the user brings the manual panel back.
+    void PollBackground(HWND owner,bool canShow) {
         if (background_.status) {
             backgroundState_=background_.Poll(backgroundState_,pendingVersion_);
             if (backgroundState_==State::Checking || backgroundState_==State::Downloading ||
-                backgroundState_==State::Verifying) return false;
+                backgroundState_==State::Verifying) return;
             if (backgroundState_==State::Ready && (!backgroundAuto_ || Enabled())) {
                 pendingAuto_=backgroundAuto_;
                 pending_.Take(background_);
-                noticePending_=true;
+                noticePending_=!backgroundAuto_;
             } else background_.Close();
         }
         if (noticePending_ && pending_.answer && (Active() || !canShow)) {
             SetTimer(owner,BackgroundTimer,1000,nullptr);
-            return false;
+            return;
         }
         KillTimer(owner,BackgroundTimer);
-        if (!std::exchange(noticePending_,false) || !pending_.answer) return false;
-        if (pendingAuto_) return Enabled();
-        Show(owner,State::Ready);
-        return false;
+        if (std::exchange(noticePending_,false) && pending_.answer) Show(owner,State::Ready);
     }
     void Restart(const Resume& resume) {
         if (!std::exchange(restartRequested_,false) || !Active() || state_!=State::Ready || !pending_.answer) return;

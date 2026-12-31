@@ -1,4 +1,4 @@
-ZenithView 1.0.5 para Windows x64
+ZenithView 1.0.6 para Windows x64
 https://github.com/K320X/ZenithView
 Versión independiente de Pachiri 1.0.1 de DustHandler, modificada el 30 de diciembre de 2026.
 https://github.com/dusthandler/Pachiri/tree/v1.0.1
@@ -60,8 +60,12 @@ INSTALACIÓN OPCIONAL
   Windows gestiona las asociaciones en Configuración → Aplicaciones → Aplicaciones predeterminadas.
   Puedes mantener Pachiri instalado en paralelo. El ejecutable carece de certificado Authenticode.
   «Más» → «Actualizaciones» permite buscar versiones y activar o desactivar las actualizaciones automáticas.
-  ZenithView comprueba si hay una versión nueva cada 24 horas mientras está abierto. Si está cerrado,
-  hace la consulta pendiente al abrirlo. La copia portátil también recibe actualizaciones.
+  «Buscar al abrir e instalar al cerrar» comprueba la versión a los 5 segundos de abrir ZenithView
+  y cada 24 horas si lo dejas abierto. Las ventanas que se abren a la vez comparten la consulta.
+  La descarga automática es silenciosa y sigue aunque cierres el visor. El asistente verifica
+  los archivos y los instala cuando se ha cerrado la última ventana, sin volver a abrir el visor.
+  La copia portátil también recibe actualizaciones.
+  Con «Buscar actualizaciones» puedes iniciar una consulta manual en cualquier momento.
   Tras verificar la descarga, «Reiniciar ahora» vuelve a abrir el archivo y recupera la posición y la pausa
   del vídeo. Cierra las demás ventanas de esa copia antes de reiniciar. «Al cerrar» actualiza al salir
   sin volver a abrir el visor. Se conservan tus ajustes.

@@ -21,23 +21,25 @@ inline bool Write(const wchar_t* name,const wchar_t* value) {
 }
 
 constexpr UINT_PTR DailyTimer=31, BackgroundTimer=32;
-constexpr UINT StartupDelayMs=10000;
+constexpr UINT StartupDelayMs=5000;
 inline long long LastCheck() {
     wchar_t value[32]{};
     GetPrivateProfileStringW(L"Updates",L"LastCheck",L"0",value,32,StateFile().c_str());
     return std::wcstoll(value,nullptr,10);
 }
-inline UINT Delay(long long last,long long now) {
-    if (last<=0 || now<last || now-last>=86400) return 0;
+inline UINT Delay(long long last,long long now,long long openedAt=0) {
+    // Each new session checks once. A check already made while this window
+    // was opening (by hand or by another window) covers this launch too.
+    if (last<=0 || last<openedAt || now<last || now-last>=86400) return 0;
     return UINT((86400-(now-last))*1000);
 }
-inline bool ClaimCheck(long long now,bool manual) {
+inline bool ClaimCheck(long long now,bool manual,long long openedAt=0) {
     HANDLE lock=CreateMutexW(nullptr,FALSE,L"Local\\" PACHIRI_APP_ID L"-UpdateCheck");
     if (!lock) return false;
     const auto acquired=WaitForSingleObject(lock,0);
     bool due=false;
     if (acquired==WAIT_OBJECT_0 || acquired==WAIT_ABANDONED) {
-        due=manual || (Enabled() && !Delay(LastCheck(),now));
+        due=manual || (Enabled() && !Delay(LastCheck(),now,openedAt));
         if (due && !Write(L"LastCheck",std::to_wstring(now).c_str())) due=manual;
         ReleaseMutex(lock);
     }

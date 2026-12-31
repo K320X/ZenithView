@@ -152,12 +152,13 @@ struct Layout {
     }
 };
 
+inline constexpr unsigned FrameEdge=0x494b4e;
 inline void Frame(ID2D1RenderTarget* t, ID2D1SolidColorBrush* b, D2D1_RECT_F r, float alpha) {
     b->SetColor(D2D1::ColorF(0x000000, .26f*alpha));
     t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left,r.top+3,r.right,r.bottom+4),10,10),b);
     b->SetColor(D2D1::ColorF(0x202124,alpha));
     t->FillRoundedRectangle(D2D1::RoundedRect(r,10,10),b);
-    b->SetColor(D2D1::ColorF(0x494b4e,alpha));
+    b->SetColor(D2D1::ColorF(FrameEdge,alpha));
     t->DrawRoundedRectangle(D2D1::RoundedRect(r,10,10),b,1);
 }
 

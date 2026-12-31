@@ -12,7 +12,7 @@ pantalla de bienvenida y la preparación de la compilación. La carpeta `linux/`
 
 ## Descargar para Windows
 
-**[Descargar ZenithView 1.0.5 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.5/ZenithView-1.0.5-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
+**[Descargar ZenithView 1.0.6 para Windows x64](https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.6/ZenithView-1.0.6-Windows-x64.zip)** · [Todas las versiones](https://github.com/K320X/ZenithView/releases)
 
 1. Extrae el ZIP completo en una carpeta donde puedas escribir.
 2. Abre **ZenithView.exe**. El visor funciona con todas sus herramientas desde esa carpeta.
@@ -152,6 +152,8 @@ fundido de 100 ms, sin desplazarse hacia arriba.
 La imagen del vídeo conserva su tamaño durante el movimiento de los controles.
 En vídeo y audio, las barras de volumen y de reproducción comparten el mismo acento
 y grosor, ajustado a píxeles enteros según la escala de Windows.
+El tramo de volumen tiene un borde claro por debajo, como la línea de reproducción.
+La bolita conserva su contorno completo.
 Al silenciar, el altavoz se pone rojo. La barra y el indicador conservan el nivel en gris oscuro.
 El selector y el teclado ofrecen
 0,5×, 1×, 1,25×, 1,5× y 2×.
@@ -181,10 +183,13 @@ En una misma carpeta, **Re Pág** y **Av Pág** recorren las fotos y los vídeos
 o solo la música, según el archivo que abras. **B** muestra u oculta la lista de canciones
 sin cambiar las miniaturas de la galería. Pulsa una fila para escucharla o arrástrala para
 cambiar el orden de la sesión. Los nombres de los archivos se conservan.
+En listas largas, usa la rueda o arrastra el indicador de la derecha para desplazarte.
+Pulsa por encima o por debajo del indicador para avanzar una página en esa dirección.
+**Esc** cancela el arrastre y recupera la posición anterior de la lista.
 
 El vinilo gira con la pista y muestra su carátula si Windows puede leerla. Si no hay
-carátula se ve el paisaje de ZenithView. Al arrastrar el disco,
-la reproducción se pausa. Suéltalo para continuar desde esa posición. En **⋮** puedes
+carátula se ve el paisaje de ZenithView. El puntero conserva la flecha normal sobre el disco.
+Al arrastrarlo, la reproducción se pausa. Suéltalo para continuar desde esa posición. En **⋮** puedes
 desactivar las ondas y el tintineo de las estrellas.
 
 Al terminar una pista se reproduce la siguiente. **Aleatorio** recorre la lista sin
@@ -204,15 +209,16 @@ Con **Esc** o **⋮ → Volver al reproductor completo** recuperas la ventana an
 
 ### Actualizaciones de Windows
 
-En **Más → Actualizaciones** puedes consultar la versión, buscar una nueva o desactivar
-la actualización automática. ZenithView consulta GitHub una vez cada 24 horas. Si la comprobación
-está pendiente al abrir el visor, espera 10 segundos después de mostrar la ventana. Si la cierras
-antes, la comprobación queda pendiente para la próxima vez que lo dejes abierto ese tiempo.
-Las ventanas comparten la fecha de la última consulta.
+En **Más → Actualizaciones**, la opción **Buscar al abrir e instalar al cerrar** está activada
+de forma predeterminada. A partir de la 1.0.6, ZenithView consulta GitHub a los 5 segundos de
+abrirse. Si cierras antes, esa ventana no inicia la consulta. Si durante esos 5 segundos ya
+has buscado una versión o la ha buscado otra ventana, se evita la consulta duplicada.
+Si el visor sigue abierto, vuelve a comprobarlo cada 24 horas.
 
-Si ya estás al día, la consulta automática termina en silencio. Si hay una versión nueva,
-se descarga en segundo plano. Cuando está verificada, un aviso breve sobre la foto o el vídeo
-te indica que se instalará al cerrar. Puedes seguir utilizando el visor sin pulsar ningún botón.
+La búsqueda, la descarga y la verificación automáticas se hacen en silencio. Puedes cerrar
+la ventana mientras se descarga la actualización. El asistente termina en segundo plano,
+espera a que cierres la última ventana de esa copia, instala la versión verificada y sale.
+ZenithView mostrará el nuevo número de versión la próxima vez que lo abras.
 
 **Buscar actualizaciones** funciona de inmediato. Si hay una descarga lista, abre el panel
 para elegir cuándo instalarla. Si buscas una versión nueva manualmente, el visor pide permiso
@@ -346,6 +352,9 @@ Comprueba el orden de las ventanas de vídeo, miniatura y tiempo en Windows, la 
 de los segundos durante la carga y el fundido, los cambios rápidos de dirección sobre la línea
 y el aviso al abrir una copia truncada. Verifica las cuatro esquinas, el tamaño mínimo
 y la opción de fijar y soltar una misma ventana desde foto y vídeo.
+En audio se comprueban la flecha del vinilo, el arrastre de la lista, la rueda y el espacio
+reservado para redimensionar. Las pruebas comparan también los píxeles del volumen
+con la línea de reproducción.
 También se comprueban
 el centrado común de la barra, la desaceleración de las miniaturas, la inversión de la animación,
 la ocultación con el puntero quieto y la posición de la línea en las capas de Direct2D.
@@ -362,8 +371,9 @@ que el ratón solo confirma al soltar dentro del botón y que la descarga necesi
 una aceptación explícita en modo manual. Simulan la comunicación local de progreso
 y verifican el dibujo de los símbolos y el brillo de las estrellas en todos los estados.
 En foto y vídeo simulan también una comprobación sin novedades y otra con una descarga
-verificada. Comprueban que el aviso automático aparece una sola vez, espera si estás editando
-y deja disponible la opción de reiniciar desde el menú.
+verificada. Comprueban que las descargas automáticas permanecen en silencio y que puedes
+reiniciar desde el menú. Una descarga manual que hayas ocultado espera a que acabes de
+editar antes de mostrar las opciones de instalación.
 Se prueban los laterales sin botones, la información de cámara, los giros,
 el espejo y el reinicio de la orientación al navegar. La prueba inspecciona el mapa de bits,
 el texto y la lista de archivos en memoria sin escribir en el portapapeles de Windows.
@@ -393,8 +403,10 @@ versiones y separa una ronda de calentamiento. Mide con `QueryPerformanceCounter
 antes de `CreateProcessW` hasta el primer `EndDraw` correcto con la imagen o hasta
 `MPV_EVENT_PLAYBACK_RESTART` en vídeo. La mera creación de la ventana puede preceder a la
 imagen. Informa de la mediana y del percentil 90 por formato. Mide por separado el caso
-de una consulta automática pendiente y comprueba que al cerrar antes de 10 segundos sigue
-pendiente. Usa copias desechables para las pruebas de actualización.
+de una consulta automática y comprueba que al cerrar antes de 5 segundos no arranca el
+asistente. Usa copias desechables para las pruebas de actualización. Con una versión anterior
+y un perfil aislado, comprueba también el cierre durante la descarga. Espera a que termine
+el asistente y compara los siete archivos instalados con el manifiesto firmado.
 
 ### Visual C++ de Microsoft
 
@@ -415,11 +427,11 @@ con UpdateChecks como clase de entrada y las mismas referencias .NET de build.ps
 Pasa al verificador la carpeta de paquetes y un ZenithView.exe anterior. Verifica
 la firma, el rechazo de cambios y de versiones repetidas, y la recuperación ante un archivo
 bloqueado en una carpeta temporal. Publica el código correspondiente en main con una etiqueta
-propia como `zenith-v1.0.5` para evitar colisiones con las etiquetas de Pachiri.
+propia como `zenith-v1.0.6` para evitar colisiones con las etiquetas de Pachiri.
 
 Prepara un único commit en windows-updates con stable.txt, app.zip, runtime.zip
 y .gitattributes. Publica primero la etiqueta de ese commit con el nombre
-`windows-x64-1.0.5` para la versión 1.0.5, sustituyendo el número en cada entrega.
+`windows-x64-1.0.6` para la versión 1.0.6, sustituyendo el número en cada entrega.
 Comprueba que ambos ZIP de esa etiqueta se pueden descargar y coinciden con las huellas
 firmadas. Después avanza la rama windows-updates hasta el mismo commit. Conserva las etiquetas
 anteriores para las descargas pendientes. Nunca reutilices un número de versión.

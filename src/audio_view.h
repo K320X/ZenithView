@@ -46,7 +46,12 @@ struct Scene {
     bool grabbing=false,showStars=true,showWaves=true;
     bool wasRunning=false;
     double needle=0;
-    static constexpr int Close=-2,Disc=-3,Surface=-4;
+    static constexpr int Close=-2,Disc=-3,Surface=-4,ScrollThumb=-5,ScrollTrack=-6;
+    // Leave the outer six DIPs to the window resize grip. The invisible
+    // part of the target extends inward, away from that grip.
+    static constexpr float ScrollInset=6,ThumbWidth=6,ScrollTarget=12;
+    float scrollStart=0,grabY=0;
+    struct Scrollbar {float y=0,height=0,travel=0,range=0;};
     struct Wave {ULONGLONG born,fade;float alpha=0;};
     std::vector<Wave> waves;
     std::unordered_map<int,Microsoft::WRL::ComPtr<IDWriteTextFormat>> fonts;
@@ -61,7 +66,10 @@ struct Scene {
         const float travel=(std::max)(0.f,Limit()-Head);
         hero=std::clamp(travel-142.f,52.f,100.f);
         const float columns=std::clamp(travel-213,29.f,37.f);
-        capacity=Row*std::floor((std::max)(0.f,travel-hero-columns-5)/Row);
+        // The 297-DIP minimum is 371 px at 125% (296.8 DIPs). Absorb
+        // subpixel rounding in the 5-DIP bottom gap, not in the row count.
+        const float spaceForRows=std::round(travel-hero-columns)-5;
+        capacity=Row*std::floor((std::max)(0.f,spaceForRows)/Row);
         top=Head+hero+v*travel;
         closeY=top-hero*.5f;
         first=top+columns;
@@ -84,6 +92,28 @@ struct Scene {
     void Clamp(size_t count){
         scroll=std::clamp(scroll,0.f,(std::max)(0.f,Row*count-capacity));
     }
+    Scrollbar Bar(size_t count)const{
+        const float total=Row*count;
+        if(capacity<=0||total<=capacity)return {};
+        const float size=(std::max)(16.f,capacity*capacity/total);
+        const float travel=capacity-size,range=total-capacity;
+        return {first+scroll/range*travel,size,travel,range};
+    }
+    bool Scrolling()const{return press==ScrollThumb||press==ScrollTrack;}
+    void BeginScroll(float y,size_t count){
+        const auto bar=Bar(count);
+        scrollStart=scroll;
+        grabY=y-bar.y;
+        if(press==ScrollTrack){
+            scroll+=y<bar.y?-capacity:capacity;
+            Clamp(count);
+        }
+    }
+    void DragScroll(float y,size_t count){
+        const auto bar=Bar(count);
+        if(bar.travel>0)scroll=std::clamp((y-first-grabY)/bar.travel,0.f,1.f)*bar.range;
+        else Clamp(count);
+    }
     void Reveal(size_t count,size_t i){
         const float span=capacity;
         if(i*Row<scroll)scroll=i*Row;
@@ -95,6 +125,10 @@ struct Scene {
         if(std::hypot(x-cx,y-cy)<=radius)return Disc;
         if(!motion.to||y>=Limit())return -1;
         if(y>=first&&y<bottom){
+            if(x>=width-ScrollInset-ScrollTarget&&x<width-ScrollInset){
+                const auto bar=Bar(n);
+                if(bar.travel>0)return y>=bar.y&&y<bar.y+bar.height?ScrollThumb:ScrollTrack;
+            }
             const int row=int((y-first+scroll)/Row);
             if(row>=0&&row<(int)n)return row;
         }
@@ -205,6 +239,8 @@ struct Scene {
         c->PopAxisAlignedClip();
         if(bottom<=first)return;
         c->PushAxisAlignedClip(RectF(0,first,w,bottom),D2D1_ANTIALIAS_MODE_ALIASED);
+        const auto bar=Bar(files.size());
+        const float rowRight=w-(bar.travel>0?ScrollInset+ThumbWidth+4:9);
         const auto start=size_t(scroll/Row);
         for(size_t i=start;i<files.size();++i){
             const float y=first+Row*i-scroll;
@@ -214,7 +250,7 @@ struct Scene {
             auto meta=library.Get(file,c);
             const std::filesystem::path path(file);
             const float mid=y+Row*.5f;
-            if(selected||over)fill(RectF(9,y+1,w-9,y+Row-1),selected?accent:0xffffff,selected?(over?.21f:.125f):.065f,6);
+            if(selected||over)fill(RectF(9,y+1,rowRight,y+Row-1),selected?accent:0xffffff,selected?(over?.21f:.125f):.065f,6);
             const unsigned fg=selected?light:0xeeeeef;
             if(selected){
                 fill(RectF(9,y+7,12,y+Row-7),accent,1,1.5f);
@@ -238,12 +274,12 @@ struct Scene {
             if(over)for(float x:{w-26,w-22})for(float d:{-4.f,0.f,4.f}){
                 paint(0xbdbdc4);c->FillEllipse(Ellipse(Point2F(x,mid+d),1,1),ink);
             }
-            if(drop==int(i)&&press!=drop)fill(RectF(12,y+(press<drop?Row-2:0),w-12,y+(press<drop?Row:2)),accent);
+            if(drop==int(i)&&press!=drop)fill(RectF(12,y+(press<drop?Row-2:0),rowRight-3,y+(press<drop?Row:2)),accent);
         }
-        if(files.size()*Row>capacity){
-            const float span=capacity,total=files.size()*Row;
-            const float handle=std::max(16.f,span*span/total),at=first+scroll/(total-span)*(span-handle);
-            fill(RectF(w-6,at,w-3,at+handle),0xffffff,.24f,1.5f);
+        if(bar.travel>0){
+            const float right=w-ScrollInset;
+            fill(RectF(right-ThumbWidth,bar.y,right,bar.y+bar.height),0xffffff,
+                press==ScrollThumb?.52f:hover==ScrollThumb?.39f:.24f,ThumbWidth*.5f);
         }
         c->PopAxisAlignedClip();
     }
