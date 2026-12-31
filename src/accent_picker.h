@@ -1,7 +1,7 @@
 #pragma once
 
 #include "appearance.h"
-#include "color_ids.h"
+#include "dialogs.h"
 #include <windows.h>
 #include <commdlg.h>
 #include <algorithm>
@@ -52,79 +52,26 @@ struct Swatches {
     }
 };
 
+inline std::optional<RGB24> PaletteDialog(HWND owner, RGB24 rgb) {
+    COLORREF custom[16]{};
+    for (size_t i=0;i<std::size(custom);++i)
+        custom[i]=i<std::size(Presets) ? Native(Presets[i].rgb) : RGB(255,255,255);
+    CHOOSECOLORW cc{sizeof(cc)};
+    cc.hwndOwner=owner;
+    cc.rgbResult=Native(rgb);
+    cc.lpCustColors=custom;
+    cc.Flags=CC_FULLOPEN | CC_RGBINIT;
+    if (!ChooseColorW(&cc)) return {};
+    const auto c=cc.rgbResult;
+    return (GetRValue(c)<<16)|(GetGValue(c)<<8)|GetBValue(c);
+}
+
 struct Picker {
     RGB24 rgb;
-    bool valid=true;
-
-    void Update(HWND dlg) {
-        wchar_t text[65]{};
-        GetDlgItemTextW(dlg,IDC_HEX,text,65);
-        const auto value=Parse(std::wstring_view(text));
-        valid=value.has_value();
-        if (valid) rgb=*value;
-        EnableWindow(GetDlgItem(dlg,IDOK),valid);
-        InvalidateRect(GetDlgItem(dlg,IDC_SAMPLE),nullptr,FALSE);
-    }
-
-    void PaletteDialog(HWND dlg) {
-        COLORREF custom[16]{};
-        for (size_t i=0;i<std::size(custom);++i)
-            custom[i]=i<std::size(Presets) ? Native(Presets[i].rgb) : RGB(255,255,255);
-        CHOOSECOLORW cc{sizeof(cc)};
-        cc.hwndOwner=dlg;
-        cc.rgbResult=Native(rgb);
-        cc.lpCustColors=custom;
-        cc.Flags=CC_FULLOPEN | CC_RGBINIT;
-        if (ChooseColorW(&cc)) {
-            const auto c=cc.rgbResult;
-            SetDlgItemTextW(dlg,IDC_HEX,Hex((GetRValue(c)<<16)|(GetGValue(c)<<8)|GetBValue(c)).c_str());
-        }
-    }
-
-    void Paint(HWND dlg, DRAWITEMSTRUCT& item) const {
-        auto dc=item.hDC;
-        const int saved=SaveDC(dc);
-        const auto bg=valid ? rgb : 0xe9eaed;
-        SetDCBrushColor(dc,Native(bg));
-        FillRect(dc,&item.rcItem,(HBRUSH)GetStockObject(DC_BRUSH));
-        FrameRect(dc,&item.rcItem,GetSysColorBrush(COLOR_3DSHADOW));
-        SetBkMode(dc,TRANSPARENT);
-        SetTextColor(dc,Native(Ink(bg)));
-        SelectObject(dc,(HFONT)SendMessageW(dlg,WM_GETFONT,0,0));
-        const auto label=valid ? L"Vista previa   "+Hex(rgb) : std::wstring(L"Usa un código como #FF4017");
-        DrawTextW(dc,label.c_str(),-1,&item.rcItem,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX);
-        RestoreDC(dc,saved);
-    }
-
-    static INT_PTR CALLBACK Proc(HWND dlg,UINT msg,WPARAM wp,LPARAM lp) {
-        auto self=reinterpret_cast<Picker*>(GetWindowLongPtrW(dlg,DWLP_USER));
-        if (msg==WM_INITDIALOG) {
-            self=reinterpret_cast<Picker*>(lp);
-            SetWindowLongPtrW(dlg,DWLP_USER,lp);
-            SendDlgItemMessageW(dlg,IDC_HEX,EM_SETLIMITTEXT,64,0);
-            SetDlgItemTextW(dlg,IDC_HEX,Hex(self->rgb).c_str());
-            SendDlgItemMessageW(dlg,IDC_HEX,EM_SETSEL,0,-1);
-            return TRUE;
-        }
-        if (!self) return FALSE;
-        if (msg==WM_DRAWITEM && wp==IDC_SAMPLE) {
-            self->Paint(dlg,*reinterpret_cast<DRAWITEMSTRUCT*>(lp));
-            return TRUE;
-        }
-        if (msg==WM_COMMAND) {
-            switch (LOWORD(wp)) {
-                case IDC_HEX: if (HIWORD(wp)==EN_CHANGE) self->Update(dlg); return TRUE;
-                case IDC_PICK: self->PaletteDialog(dlg); return TRUE;
-                case IDOK: if (self->valid) EndDialog(dlg,IDOK); return TRUE;
-                case IDCANCEL: EndDialog(dlg,IDCANCEL); return TRUE;
-            }
-        }
-        return FALSE;
-    }
-
     std::optional<RGB24> Show(HWND owner) {
-        if (DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_ACCENT),owner,Proc,(LPARAM)this)==IDOK)
-            return rgb;
+        Dialogs::Prompt prompt{Dialogs::Kind::Accent,L"Color de acento",L"Código hexadecimal",L"Aplicar"};
+        prompt.color=&rgb;
+        if (Dialogs::Show(owner,std::move(prompt))==Dialogs::Accept) return rgb;
         return {};
     }
 };

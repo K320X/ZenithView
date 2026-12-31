@@ -52,6 +52,14 @@ y la opción de fijar y soltar una misma ventana desde foto y vídeo.
 En audio se comprueban la flecha del vinilo, el arrastre de la lista, la rueda y el espacio
 reservado para redimensionar. Las pruebas comparan también los píxeles del volumen
 con la línea de reproducción.
+La prueba de apertura de música lanza un segundo proceso con archivos de ejemplo.
+Se verifica la sustitución en la misma ventana, incluso en pausa o en modo compacto,
+la selección más reciente, el cambio de carpeta y la independencia de la galería.
+Solo las ventanas de audio del mismo ejecutable aceptan solicitudes de apertura.
+Las confirmaciones y avisos propios usan `Dialogs::Show` y el panel de Direct2D.
+Se comprueban la cancelación segura, la navegación pendiente al terminar una canción,
+el cambio de pista durante una confirmación, las opciones de sobrescritura, el progreso
+y el color personalizado. Los selectores de archivo, carpeta y paleta son de Windows.
 También se comprueban
 el centrado común de la barra, la desaceleración de las miniaturas, la inversión de la animación,
 la ocultación con el puntero quieto y la posición de la línea en las capas de Direct2D.
@@ -126,11 +134,11 @@ con UpdateChecks como clase de entrada y las mismas referencias .NET de build.ps
 Pasa al verificador la carpeta de paquetes y un ZenithView.exe anterior. Verifica
 la firma, el rechazo de cambios y de versiones repetidas, y la recuperación ante un archivo
 bloqueado en una carpeta temporal. Publica el código correspondiente en main con una etiqueta
-propia como `zenith-v1.0.8`. Usa un número de versión nuevo en cada entrega.
+propia como `zenith-v1.0.9`. Usa un número de versión nuevo en cada entrega.
 
 Prepara un único commit en windows-updates con stable.txt, app.zip, runtime.zip
 y .gitattributes. Publica primero la etiqueta de ese commit con el nombre
-`windows-x64-1.0.8` para la versión 1.0.8, sustituyendo el número en cada entrega.
+`windows-x64-1.0.9` para la versión 1.0.9, sustituyendo el número en cada entrega.
 Comprueba que ambos ZIP de esa etiqueta se pueden descargar y coinciden con las huellas
 firmadas. Después avanza la rama windows-updates hasta el mismo commit. Conserva las etiquetas
 anteriores para las descargas pendientes. Nunca reutilices un número de versión.

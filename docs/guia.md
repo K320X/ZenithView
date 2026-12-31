@@ -177,6 +177,11 @@ Arrastra un archivo o pulsa **Ctrl+O** y elige **Audio**. Se admiten MP3, WAV, W
 AIFF, AIF, AIFC, FLAC, M4A, AAC, OGG, OGA, Opus, WMA y CAF. El visor muestra el título
 y el artista cuando están disponibles. Pulsa **I** para ver los detalles.
 
+Si ya estás escuchando música, haz doble clic en otra canción para sustituir la que suena
+en la misma ventana. La nueva empieza desde el principio, incluso si la anterior estaba
+en pausa. Se conservan el volumen y el modo compacto. Al abrir una canción de otra carpeta
+se carga su lista. Las fotos y los vídeos pueden abrirse en ventanas independientes.
+
 En una misma carpeta, **Re Pág** y **Av Pág** recorren las fotos y los vídeos juntos
 o solo la música, según el archivo que abras. **B** muestra u oculta la lista de canciones
 sin cambiar las miniaturas de la galería. Pulsa una fila para escucharla o arrástrala para
@@ -311,6 +316,11 @@ En foto y vídeo, cambia el zoom con la **rueda** o **+ −** y arrastra para de
 En vídeo, la rueda sobre la barra controla el volumen. Pulsa **0** para ajustar a la ventana, **1** para el tamaño real,
 **B** para las miniaturas y **F** para la pantalla completa. Usa **Ctrl+O** para abrir, **Ctrl+E** para mostrar en la carpeta,
 **Supr** para pedir confirmación antes de eliminar y **Esc** para salir.
+
+La confirmación muestra el nombre del archivo dentro del visor. **Cancelar** tiene el foco
+inicial. Si pulsas **Esc** o **Intro** sin cambiar la selección, conservas el archivo.
+En unidades sin Papelera, el borrado puede ser definitivo. Si abres otra canción mientras
+decides si borrar la anterior, se cancela la confirmación.
 
 ## Créditos de las capturas
 

@@ -1431,7 +1431,7 @@ private:
                 if (host_.copySaved) host_.copySaved(destination);
                 ShowToast(lossless ? L"Copia sin pérdida verificada · HEVC" : L"Copia compatible guardada · H.264");
             } else if (copy.error) {
-                MessageBoxW(parent_,copy.error,ZENITH_TITLE,MB_OK|MB_ICONWARNING);
+                Dialogs::Show(parent_,{Dialogs::Kind::Error,L"No se pudo guardar la copia",copy.error});
             } else ShowToast(L"Copia cancelada");
         }
         if (resume && IsActive() && path_==source) Api().set_property_string(mpv_,"pause","no");

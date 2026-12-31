@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.8/ZenithView-1.0.8-Windows-x64.zip">Descargar ZenithView 1.0.8 para Windows x64</a></strong><br>
+  <strong><a href="https://github.com/K320X/ZenithView/releases/download/zenith-v1.0.9/ZenithView-1.0.9-Windows-x64.zip">Descargar ZenithView 1.0.9 para Windows x64</a></strong><br>
   <a href="https://github.com/K320X/ZenithView/releases">Versiones</a> ·
   <a href="#modo-compacto">Modo compacto</a> ·
   <a href="docs/guia.md">Guía de uso</a> ·

@@ -98,6 +98,10 @@ static void checkVideo(const fs::path& file) {
 }
 
 int wmain(int argc, wchar_t** argv) try {
+    if (argc==3 && std::wstring_view(argv[1])==L"--open-track") {
+        MusicOpen::Launch launch;
+        return launch.Forward(argv[2]) ? 0 : 2;
+    }
     check(argc == 5, "usage: smoke <empty directory> <test.jpg> <test.mp4> <mobile.mp4>");
     const auto home = fs::absolute(argv[1]);
     check(fs::is_directory(home) && fs::is_empty(home), "need an empty directory");
@@ -155,6 +159,7 @@ int wmain(int argc, wchar_t** argv) try {
     }
     checkVideo(argv[3]);
     CaptionTests::Run(argv[2],argv[3],argv[4]);
+    CaptionTests::MusicWindow(argv[2],argv[3]);
     CoUninitialize();
     return 0;
 } catch (const std::exception& e) {

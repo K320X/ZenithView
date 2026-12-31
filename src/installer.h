@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "app_id.h"
+#include "dialogs.h"
 #include "settings.h"
 #include "version.h"
 
@@ -199,47 +200,9 @@ inline State Check() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Dialogs (native ones: installing from the command line and uninstalling have no ZenithView window)
-// ---------------------------------------------------------------------------------------------
-struct Button { int id; const wchar_t* text; };
-
-inline int Ask(HWND parent, const std::wstring& title, const std::wstring& text, const std::vector<Button>& buttons,
-               int defaultId) {
-    using PFN_TaskDialogIndirect = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
-    HMODULE comctl = LoadLibraryW(L"comctl32.dll");
-    auto taskDialog = comctl ? reinterpret_cast<PFN_TaskDialogIndirect>(
-                                   reinterpret_cast<void*>(GetProcAddress(comctl, "TaskDialogIndirect"))) : nullptr;
-    int pressed = IDCANCEL;
-    bool shown = false;
-    if (taskDialog) {
-        std::vector<TASKDIALOG_BUTTON> native;
-        for (const Button& b : buttons) native.push_back({ b.id, b.text });
-        TASKDIALOGCONFIG cfg{};
-        cfg.cbSize = sizeof(cfg);
-        cfg.hwndParent = parent;
-        cfg.hInstance = GetModuleHandleW(nullptr);
-        cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_USE_HICON_MAIN | TDF_SIZE_TO_CONTENT |
-                      (parent ? TDF_POSITION_RELATIVE_TO_WINDOW : 0);
-        cfg.pszWindowTitle = ZENITH_TITLE;
-        cfg.hMainIcon = LoadIconW(cfg.hInstance, MAKEINTRESOURCEW(101));
-        cfg.pszMainInstruction = title.c_str();
-        cfg.pszContent = text.c_str();
-        cfg.pButtons = native.data();
-        cfg.cButtons = (UINT)native.size();
-        cfg.nDefaultButton = defaultId;
-        shown = SUCCEEDED(taskDialog(&cfg, &pressed, nullptr, nullptr));
-    }
-    if (!shown) {
-        const bool question = buttons.size() > 1;
-        int r = MessageBoxW(parent, (title + L"\n\n" + text).c_str(), ZENITH_TITLE, question ? MB_OKCANCEL : MB_OK);
-        pressed = (r == IDOK && !buttons.empty()) ? buttons.front().id : IDCANCEL;
-    }
-    if (comctl) FreeLibrary(comctl);
-    return pressed;
-}
-
-inline void Tell(HWND parent, const std::wstring& title, const std::wstring& text) {
-    Ask(parent, title, text, { { IDOK, L"Cerrar" } }, IDOK);
+// Installer prompts also work when launched from Windows without a viewer.
+inline void Tell(HWND parent, const std::wstring& title, const std::wstring& text, bool success=false) {
+    Dialogs::Show(parent,{success ? Dialogs::Kind::Success : Dialogs::Kind::Error,title,text,L"Cerrar"});
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -271,9 +234,8 @@ inline bool CloseOpenCopies(HWND parent, bool silent, const std::wstring& reason
     std::vector<DWORD> pids = OpenCopies();
     if (pids.empty()) return true;
     if (silent) return false;
-    if (Ask(parent, ZENITH_TITLE L" está abierto", reason, { { 100, L"Cerrarlo y seguir" }, { IDCANCEL, L"Cancelar" } }, 100) != 100) {
-        return false;
-    }
+    if (Dialogs::Show(parent,{Dialogs::Kind::Confirm,ZENITH_TITLE L" está abierto",reason,
+                               L"Cerrar y seguir"})!=Dialogs::Accept) return false;
     EnumWindows([](HWND h, LPARAM lp) -> BOOL {
         const auto& list = *reinterpret_cast<const std::vector<DWORD>*>(lp);
         DWORD pid = 0;
@@ -686,19 +648,19 @@ inline bool RunCommand(int argc, wchar_t** argv, int& exitCode) {
         if (CloseOpenCopies(nullptr, silent, L"Para instalar esta versión hay que cerrar las ventanas que tenga abiertas.")) {
             exitCode = Install(error) ? 0 : 1;
             if (!silent) {
-                if (exitCode == 0) Tell(nullptr, ZENITH_TITLE L" " ZENITH_WIDE(ZENITH_VERSION) L" está instalado", L"Lo tienes en el menú Inicio.");
+                if (exitCode == 0) Tell(nullptr, ZENITH_TITLE L" está instalado", L"Versión " ZENITH_WIDE(ZENITH_VERSION) L" disponible en Inicio.",true);
                 else Tell(nullptr, L"No se ha podido instalar " ZENITH_TITLE, error);
             }
         }
     } else {
-        const bool sure = silent || Ask(nullptr, L"¿Desinstalar " ZENITH_TITLE L"?",
-            L"Se quitan el programa y sus ajustes. Tus fotos y vídeos no se tocan.",
-            { { 100, L"Desinstalar" }, { IDCANCEL, L"Cancelar" } }, 100) == 100;
+        const bool sure = silent || Dialogs::Show(nullptr,{Dialogs::Kind::Confirm,L"¿Desinstalar " ZENITH_TITLE L"?",
+            L"Se quitarán la aplicación y sus ajustes. Tus fotos, vídeos y canciones se conservarán.",
+            L"Desinstalar"})==Dialogs::Accept;
         if (sure && CloseOpenCopies(nullptr, silent, L"Para desinstalarlo hay que cerrar las ventanas que tenga abiertas.")) {
             exitCode = Uninstall(error) ? 0 : 1;
             if (!silent) {
                 if (exitCode == 0) Tell(nullptr, ZENITH_TITLE L" se ha desinstalado",
-                    L"Si lo usabas para abrir tus fotos y vídeos, Windows te preguntará con qué programa abrirlos.");
+                    L"Si lo usabas para abrir tus fotos y vídeos, Windows te preguntará con qué programa abrirlos.",true);
                 else Tell(nullptr, L"No se ha podido desinstalar " ZENITH_TITLE, error);
             }
         }

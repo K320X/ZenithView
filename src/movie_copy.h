@@ -2,6 +2,7 @@
 
 #include "movie_orientation.h"
 #include "app_id.h"
+#include "dialogs.h"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <functional>
@@ -251,20 +252,6 @@ public:
         return false;
     }
 
-    static HRESULT CALLBACK ProgressEvent(HWND dialog,UINT event,WPARAM,LPARAM,LONG_PTR data) {
-        auto& self=*reinterpret_cast<MovieCopy*>(data);
-        if (event==TDN_TIMER && !self.saved && !self.Ready() && !self.error) {
-            const bool checking=self.Verifying();
-            const bool busy=self.Poll();
-            if (!checking && self.Verifying())
-                SendMessageW(dialog,TDM_SET_ELEMENT_TEXT,TDE_MAIN_INSTRUCTION,
-                             (LPARAM)(self.replace_ ? L"Comprobando vídeo y audio…" : L"Comprobando los fotogramas…"));
-            SendMessageW(dialog,TDM_SET_PROGRESS_BAR_POS,self.Progress(),0);
-            if (!busy) PostMessageW(dialog,TDM_CLICK_BUTTON,IDCANCEL,0);
-        }
-        return S_OK;
-    }
-
 #ifdef ZENITH_SMOKE_TESTS
     inline static std::function<void(MovieCopy&)> testProgress;
 #endif
@@ -273,24 +260,18 @@ public:
 #ifdef ZENITH_SMOKE_TESTS
         if (testProgress) { testProgress(*this); return; }
 #endif
-        TASKDIALOGCONFIG cfg{};
-        cfg.cbSize=sizeof(cfg);
-        cfg.hwndParent=owner;
-        cfg.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW|TDF_SHOW_PROGRESS_BAR|TDF_CALLBACK_TIMER;
-        cfg.dwCommonButtons=TDCBF_CANCEL_BUTTON;
-        cfg.pszWindowTitle=ZENITH_TITLE;
-        cfg.pszMainInstruction=lossless_ ? L"Guardando copia sin pérdida · HEVC" : L"Guardando copia compatible · H.264";
-        std::wstring description;
-        if (replace_) {
-            cfg.pszMainInstruction=keepCurrent ? L"Fijando el espejo actual · HEVC" : L"Volteando sin pérdida · HEVC";
-            description=L"Se sustituirá el vídeo original solo después de comprobar el resultado. Puedes cancelar.\n\n";
-        }
-        description+=lossless_ ? L"El archivo puede ocupar mucho más. Al terminar se comprobarán los fotogramas." :
-                                  L"El vídeo se guarda con calidad alta. La compresión puede reducir el detalle.";
-        cfg.pszContent=description.c_str();
-        cfg.pfCallback=ProgressEvent;
-        cfg.lpCallbackData=reinterpret_cast<LONG_PTR>(this);
-        if (FAILED(TaskDialogIndirect(&cfg,nullptr,nullptr,nullptr))) Fail(L"No se pudo mostrar el progreso");
+        Dialogs::Prompt prompt{Dialogs::Kind::Progress,
+            replace_ ? (keepCurrent ? L"Fijando el espejo" : L"Volteando el vídeo") : L"Guardando una copia",
+            replace_ ? L"HEVC sin pérdida. Se comprobarán vídeo y audio antes de sustituir el original." :
+            lossless_ ? L"HEVC sin pérdida. La copia puede ocupar más espacio. Se verificarán los fotogramas." :
+                        L"H.264 de alta calidad. La compresión puede reducir el detalle.", L"Cancelar"};
+        prompt.poll=[this](Dialogs::Prompt& view) {
+            const bool busy=Poll();
+            if (Verifying()) view.title=replace_ ? L"Comprobando vídeo y audio" : L"Comprobando fotogramas";
+            view.percent=Progress();
+            return busy;
+        };
+        Dialogs::Show(owner,std::move(prompt));
         process_.Stop();
     }
 };
@@ -321,7 +302,7 @@ inline std::wstring ChooseCopyPath(HWND owner,const std::wstring& source,bool lo
         if (GetFileAttributesW(file)==INVALID_FILE_ATTRIBUTES &&
             ToLowerW(fs::path(file).extension().wstring())==ToLowerW(ext)) return file;
         auto message=L"Elige un nombre que esté libre y conserva la extensión "+ext+L".";
-        MessageBoxW(owner,message.c_str(),ZENITH_TITLE,MB_OK|MB_ICONINFORMATION);
+        if (Dialogs::Show(owner,{Dialogs::Kind::Info,L"Elige otro nombre",message})!=Dialogs::Accept) return {};
     }
     return {};
 }

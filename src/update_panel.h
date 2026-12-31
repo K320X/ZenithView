@@ -2,6 +2,8 @@
 #include "video_mode.h"
 #include "updates.h"
 #include "installer.h"
+#include "dialogs.h"
+#include "accent_picker.h"
 
 namespace Updates {
 
@@ -17,6 +19,16 @@ class Panel {
     ID2D1Factory* factory_=nullptr;
     Ptr<IDWriteTextFormat> heading_,body_,label_,pathFont_,reasonFont_;
     Appearance::Style style_;
+    Dialogs::Prompt* prompt_=nullptr;
+    Dialogs::Result result_=Dialogs::Cancel;
+    float extraHeight_=0;
+    HWND edit_=nullptr;
+    HFONT editFont_=nullptr;
+    int editPixels_=0;
+    bool validHex_=true;
+    using Kind=Dialogs::Kind;
+    bool Is(Kind kind) const { return prompt_ && prompt_->kind==kind; }
+    float HeightNow() const { return Height+extraHeight_; }
     Channel channel_,background_,pending_;
     State backgroundState_=State::Checking;
     std::wstring pendingVersion_,step_,installError_;
@@ -44,7 +56,7 @@ class Panel {
         return 4.2f*std::sin(u*18.849556f)*(1-u);
     }
     bool Error() const {
-        return state_==State::Failed || state_==State::Preference || state_==State::Recovery || state_==State::InstallError;
+        return Is(Kind::Error) || state_==State::Failed || state_==State::Preference || state_==State::Recovery || state_==State::InstallError;
     }
     void Schedule() {
         if (!Active()) return;
@@ -55,30 +67,43 @@ class Panel {
         if (!ms) KillTimer(card_.hwnd,1);
         else if (!SetTimer(card_.hwnd,1,ms,nullptr)) {
             motion_=false;
-            if (Busy()) Set(State::Failed);
+            if (Is(Kind::Progress)) Close();
+            else if (Busy()) Set(State::Failed);
         }
     }
 
     bool Busy() const {
-        return state_==State::Checking || state_==State::Downloading || state_==State::Verifying;
+        return Is(Kind::Progress) || state_==State::Checking || state_==State::Downloading || state_==State::Verifying;
     }
     bool Offer() const { return state_==State::Offer; }
     bool InstallChoice() const {
         return state_==State::Install || state_==State::Upgrade || state_==State::InstallError;
     }
-    bool Choice() const { return Offer() || state_==State::Ready || InstallChoice(); }
-    bool Success() const { return state_==State::Current || state_==State::Ready || state_==State::Installed; }
+    bool Choice() const { return prompt_ ? prompt_->HasCancel() : Offer() || state_==State::Ready || InstallChoice(); }
+    int ButtonCount() const { return Is(Kind::Overwrite) || Is(Kind::Accent) ? 3 : Choice() ? 2 : 1; }
+    bool Success() const { return Is(Kind::Success) || state_==State::Current || state_==State::Ready || state_==State::Installed; }
     const wchar_t* Secondary() const {
+        if (prompt_) return L"Cancelar";
         return state_==State::Ready ? L"Al cerrar" : InstallChoice() ? L"Seguir probando" : L"Ahora no";
     }
+    const wchar_t* Third() const { return Is(Kind::Accent) ? L"Paleta…" : L"Sobrescribir"; }
     D2D1_RECT_F Button(int id) const {
+        if (Is(Kind::Accent) && id==3) return D2D1::RectF(207,149,326,181);
+        const float y=192+extraHeight_;
+        if (Is(Kind::Overwrite)) {
+            if (id==2) return D2D1::RectF(14,y,101,y+37);
+            if (id==3) return D2D1::RectF(108,y,221,y+37);
+            return D2D1::RectF(228,y,346,y+37);
+        }
         float mid=Width/2+(Choice() ? (id==1 ? 73.f : -73.f) : 0.f);
-        return D2D1::RectF(mid-68,192,mid+68,229);
+        return D2D1::RectF(mid-68,y,mid+68,y+37);
     }
     int Hit(LPARAM lp) const {
         if (state_==State::Installing) return 0;
         const float x=GET_X_LPARAM(lp)/scale_-Pad,y=GET_Y_LPARAM(lp)/scale_-Pad;
-        return InButton(Button(1),x,y) ? 1 : (Choice() && InButton(Button(2),x,y) ? 2 : 0);
+        for (int id=1; id<=ButtonCount(); ++id)
+            if (InButton(Button(id),x,y) && (id!=1 || validHex_)) return id;
+        return 0;
     }
     void Set(State next) {
         Cancel();
@@ -87,6 +112,11 @@ class Panel {
         hover_=0; focus_=Choice() ? 2 : 1; keyboard_=Choice();
         action_=L"Aceptar";
         switch (state_) {
+        case State::Dialog:
+            title_=prompt_->title;
+            detail_=prompt_->detail;
+            action_=prompt_->action;
+            break;
         case State::Checking:
             title_=L"Buscando actualizaciones";
             detail_=L"Versión instalada " ZENITH_WIDE(ZENITH_VERSION);
@@ -150,6 +180,8 @@ class Panel {
         }
         if (!Busy() && !Offer()) channel_.Close();
         std::wstring accessible=title_+L". "+(state_==State::Installing ? step_ : detail_);
+        if (Is(Kind::Delete)) accessible+=L". Sin Papelera, se eliminará definitivamente.";
+        if (ButtonCount()==3) accessible+=std::wstring(L". ")+Third();
         if (state_==State::Install || state_==State::Upgrade) accessible+=L" "+zenith_setup::InstallDir();
         if (Choice()) accessible+=std::wstring(L". ")+Secondary();
         SetWindowTextW(card_.hwnd,(accessible+L". "+action_).c_str());
@@ -159,6 +191,20 @@ class Panel {
     }
     void Choose(int id) {
         if (state_==State::Installing) return;
+        if (prompt_) {
+            if (id==3 && Is(Kind::Accent)) {
+                if (auto c=Appearance::PaletteDialog(owner_,style_.accent))
+                    SetWindowTextW(edit_,Appearance::Hex(*c).c_str());
+                SetFocus(edit_);
+                return;
+            }
+            if (id==1 && !validHex_) return;
+            if (id==1 && prompt_->color) *prompt_->color=style_.accent;
+            result_=id==1 && !Is(Kind::Progress) ? Dialogs::Accept :
+                    id==3 ? Dialogs::Alternative : Dialogs::Cancel;
+            Close();
+            return;
+        }
         if (id==1 && Offer()) Set(channel_.Approve() ? State::Downloading : State::Failed);
         else if (id==1 && state_==State::Ready && pending_.answer) {
             restartRequested_=PostMessageW(owner_,RestartViewer,0,0)!=FALSE;
@@ -178,12 +224,15 @@ class Panel {
         Close();
     }
     void Tick() {
-        if (Busy()) {
+        if (Is(Kind::Progress)) {
+            if (!prompt_->poll || !prompt_->poll(*prompt_)) { Close(); return; }
+            title_=prompt_->title;
+        } else if (Busy()) {
             auto next=channel_.Poll(state_,version_);
             if (next!=state_) { Set(next); return; }
         }
         Schedule();
-        if ((motion_ || state_==State::Downloading) && !IsIconic(owner_)) Draw();
+        if ((motion_ || state_==State::Downloading || Is(Kind::Progress)) && !IsIconic(owner_)) Draw();
     }
     static LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l) {
         auto p=(Panel*)GetWindowLongPtrW(h,GWLP_USERDATA);
@@ -339,7 +388,21 @@ class Panel {
             UiIcons::Line(t,b,x,y,a,d,3.2f);
             for (auto p:{Point2F(x,y),Point2F(a,d)}) t->FillEllipse(Ellipse(p,1.6f,1.6f),b);
         };
-        if (Success()) {
+        if (Is(Kind::Delete)) {
+            const auto bar=[&](float x,float y,float a,float d,float start) {
+                const float f=ease((u-start)/.52f);
+                if (f>0) UiIcons::Line(t,b,x,y,x+(a-x)*f,y+(d-y)*f,2.f);
+            };
+            bar(169,54,191,54,0); bar(176,51,184,51,.04f);
+            bar(172,54,173,72,.12f); bar(188,54,187,72,.12f);
+            bar(173,72,187,72,.30f);
+            bar(178,58,178,68,.38f); bar(182,58,182,68,.45f);
+        } else if (Is(Kind::Accent)) {
+            stroke(172,68,185,55,0,.65f);
+            stroke(185,55,189,59,.25f,.76f);
+            stroke(189,59,176,72,.48f,1);
+            stroke(176,72,171,73,.68f,1); stroke(171,73,172,68,.68f,1);
+        } else if (Success()) {
             // One third of the check's length is the short downstroke.
             constexpr float turn=1.f/3;
             stroke(170,61,177,68,0,turn); stroke(177,68,191,54,turn,1);
@@ -356,15 +419,15 @@ class Panel {
     void Draw(ULONGLONG now=ViewerBar::Milliseconds()) {
         using namespace D2D1;
         if (!Active() || !card_.Begin(factory_,(int)std::lround((Width+2*Pad)*scale_),
-                (int)std::lround((Height+2*Pad)*scale_),96*scale_,1)) return;
+                (int)std::lround((HeightNow()+2*Pad)*scale_),96*scale_,1)) return;
         auto t=card_.rt.Get();
         auto b=card_.brush.Get();
         t->SetTransform(Matrix3x2F::Translation(Pad,Pad));
         for (int i=1;i<=12;++i) {
             b->SetColor(ColorF(0x000000,.042f-.0028f*i));
-            t->FillRoundedRectangle(RoundedRect(RectF(-i,3-i,Width+i,Height+3+i),16+i,16+i),b);
+            t->FillRoundedRectangle(RoundedRect(RectF(-i,3-i,Width+i,HeightNow()+3+i),16+i,16+i),b);
         }
-        auto box=RoundedRect(RectF(0,0,Width,Height),16,16);
+        auto box=RoundedRect(RectF(0,0,Width,HeightNow()),16,16);
         b->SetColor(ColorF(0x1c1c1c)); t->FillRoundedRectangle(box,b);
         Landscape(t,b,now);
         b->SetColor(ColorF(0xffffff,.16f)); t->DrawRoundedRectangle(box,b,1);
@@ -377,7 +440,31 @@ class Panel {
         const bool downloading=state_==State::Downloading || installing;
         const bool failure=state_==State::InstallError;
         const bool single=!downloading && !destination && !failure && detail_.find(L'\n')==std::wstring::npos;
-        text(title_,heading_.Get(),RectF(6,115,Width-6,single ? 156 : installing ? 154 : failure ? 139 : 146),0xf7f7f7);
+        if (prompt_) {
+            text(title_,heading_.Get(),RectF(6,111,Width-6,141),0xf7f7f7);
+            if (Is(Kind::Delete)) {
+                text(detail_,pathFont_.Get(),RectF(16,141,344,162),0xf2f2f2);
+                text(L"Sin Papelera, se eliminará definitivamente.",reasonFont_.Get(),RectF(12,162,348,183),0xc4c4c4);
+            } else if (Is(Kind::Accent)) {
+                b->SetColor(ColorF(0x282828));
+                const auto field=RoundedRect(RectF(34,149,197,181),8,8);
+                t->FillRoundedRectangle(field,b);
+                b->SetColor(validHex_ ? (style_.edge ? Palette::PrimaryHover() : ColorF(style_.accent)) : ColorF(0xff655c));
+                t->DrawRoundedRectangle(field,b,1.5f);
+                text(validHex_ ? L"Código hexadecimal" : L"Usa un código como #FF4017",reasonFont_.Get(),
+                     RectF(12,184,348,205),validHex_ ? 0xbcbcbc : 0xff958b);
+            } else if (Is(Kind::Progress)) {
+                text(detail_,reasonFont_.Get(),RectF(12,142,348,181),0xcccccc);
+                const auto part=std::clamp(prompt_->percent,0,100);
+                b->SetColor(Palette::Active());
+                t->FillRoundedRectangle(RoundedRect(RectF(46,189,268,193),2,2),b);
+                b->SetColor(style_.edge ? Palette::PrimaryFill() : ColorF(style_.accent));
+                if (part>0) t->FillRoundedRectangle(RoundedRect(RectF(46,189,46+2.22f*part,193),2,2),b);
+                text(std::to_wstring(part)+L" %",reasonFont_.Get(),RectF(272,180,322,202),0xdcdcdc);
+            } else text(detail_,reasonFont_.Get(),RectF(14,142,346,180+extraHeight_),0xd2d2d2);
+        } else {
+            text(title_,heading_.Get(),RectF(6,115,Width-6,single ? 156 : installing ? 154 : failure ? 139 : 146),0xf7f7f7);
+        }
         if (downloading) {
             const float top=installing ? 160.f : 145.f;
             text(installing ? step_ : (channel_.progress.empty() ? detail_ : channel_.progress),body_.Get(),RectF(5,top,355,top+20),0xbcbcbc);
@@ -393,11 +480,11 @@ class Panel {
         } else if (destination) {
             text(detail_,body_.Get(),RectF(5,143,355,163),0xbcbcbc);
             text(zenith_setup::InstallDir(),pathFont_.Get(),RectF(8,163,352,184),0xf0f0f0);
-        } else text(detail_,body_.Get(),RectF(5,single ? 137 : 145,Width-5,183),0xbcbcbc);
-        for (int id=1;!installing && id<=(Choice() ? 2 : 1);++id) {
+        } else if (!prompt_) text(detail_,body_.Get(),RectF(5,single ? 137 : 145,Width-5,183),0xbcbcbc);
+        for (int id=1;!installing && id<=ButtonCount();++id) {
             auto r=Button(id);
             auto btn=RoundedRect(r,8,8);
-            unsigned bg=id==1 && !Busy() && !installing ? style_.accent : 0x343434;
+            unsigned bg=id==1 && !Busy() && validHex_ ? style_.accent : 0x343434;
             if (hover_==id && press_.CanHighlight(id))
                 bg=Appearance::Mix(bg,Appearance::Ink(bg),press_.Pressed(id) ? 18 : 9);
             b->SetColor(ColorF(bg)); t->FillRoundedRectangle(btn,b);
@@ -408,12 +495,86 @@ class Panel {
                 b->SetColor(ColorF(0xffffff,id==1 && !Busy() ? .52f : .14f));
                 t->DrawRoundedRectangle(btn,b,1.f);
             }
-            text(id==1 ? action_ : Secondary(),label_.Get(),r,Appearance::Ink(bg));
+            const auto title=id==1 ? action_.c_str() : id==2 ? Secondary() : Third();
+            text(title,label_.Get(),r,id==1 && !validHex_ ? 0x909090 : Appearance::Ink(bg));
         }
         card_.EndAndPresent();
     }
 
 public:
+    bool Prompting() const { return prompt_!=nullptr; }
+    bool IsEditor(HWND h) const { return edit_ && h==edit_; }
+    void RefreshColor() {
+        if (!edit_) return;
+        wchar_t value[65]{};
+        GetWindowTextW(edit_,value,65);
+        const auto color=Appearance::Parse(std::wstring_view(value));
+        validHex_=color.has_value();
+        if (color) style_=Appearance::Style(*color);
+        Draw();
+    }
+
+    // Keep the existing synchronous caller contracts for file operations,
+    // while drawing and animating inside the same viewer as the update panel.
+    Dialogs::Result Ask(HWND owner,ID2D1Factory* factory,IDWriteFactory* write,
+                        float dpi,const Appearance::Style& style,Dialogs::Prompt& prompt,bool standalone=false) {
+        if (Active() || prompt_ || !IsWindow(owner)) return Dialogs::Cancel;
+        prompt_=&prompt;
+        result_=Dialogs::Cancel;
+        const auto focus=GetFocus();
+        if (Open(owner,factory,write,dpi,style,State::Dialog)) {
+            if (standalone) {
+                RECT box{};
+                GetWindowRect(card_.hwnd,&box);
+                MapWindowPoints(nullptr,owner,reinterpret_cast<POINT*>(&box),2);
+                const int pad=(int)std::lround(Pad*scale_);
+                HRGN shape=CreateRoundRectRgn(box.left+pad,box.top+pad,box.right-pad+1,box.bottom-pad+1,2*pad,2*pad);
+                if (shape && !SetWindowRgn(owner,shape,FALSE)) DeleteObject(shape);
+                ShowWindow(owner,SW_SHOW);
+                SetForegroundWindow(owner);
+            }
+            if (Is(Kind::Accent)) {
+                edit_=CreateWindowExW(WS_EX_LAYERED,L"EDIT",nullptr,
+                    WS_CHILD|ES_CENTER|ES_AUTOHSCROLL,0,0,1,1,owner,nullptr,GetModuleHandleW(nullptr),nullptr);
+                if (!edit_ || !SetLayeredWindowAttributes(edit_,0,255,LWA_ALPHA)) Close();
+                else {
+                    SendMessageW(edit_,EM_SETLIMITTEXT,64,0);
+                    SetWindowTextW(edit_,Appearance::Hex(style.accent).c_str());
+                    Layout(dpi);
+                    SetFocus(edit_);
+                    SendMessageW(edit_,EM_SETSEL,0,-1);
+                }
+            }
+#ifdef ZENITH_SMOKE_TESTS
+            if (testPrompt) testPrompt(*this);
+#endif
+            MSG msg{};
+            while (Active() && IsWindow(owner)) {
+                const int next=(int)GetMessageW(&msg,nullptr,0,0);
+                if (next<=0) {
+                    if (!next) PostQuitMessage((int)msg.wParam);
+                    break;
+                }
+                if (msg.hwnd==owner || IsChild(owner,msg.hwnd)) {
+                    if (msg.message==WM_KEYDOWN && (msg.hwnd!=edit_ || msg.wParam==VK_RETURN ||
+                            msg.wParam==VK_TAB || msg.wParam==VK_ESCAPE)) {
+                        Key(msg.wParam,msg.lParam);
+                        continue;
+                    }
+                    if (msg.message==WM_CLOSE) { Dismiss(); continue; }
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        Close();
+        prompt_=nullptr;
+        extraHeight_=0;
+        validHex_=true;
+        if (focus && IsWindow(focus) && GetForegroundWindow()==owner) SetFocus(focus);
+        return result_;
+    }
+
     void OnStartup(HWND owner) {
         ShowRecoveryIfNeeded(owner);
 #if !defined(ZENITH_TEST_BUILD) && !defined(ZENITH_SMOKE_TESTS)
@@ -501,6 +662,9 @@ public:
     void Cancel() { press_.Cancel(); }
     void Close() {
         channel_.Close();
+        if (edit_) DestroyWindow(std::exchange(edit_,nullptr));
+        if (editFont_) DeleteObject(std::exchange(editFont_,nullptr));
+        editPixels_=0;
         if (!Active() && !shade_) return;
         Cancel();
         HWND child=card_.hwnd;
@@ -516,9 +680,18 @@ public:
     void Key(WPARAM key,LPARAM flags) {
         if (state_==State::Installing || (flags & (1L<<30))) return;
         if (key==VK_ESCAPE) Dismiss();
+        else if (edit_ && GetFocus()==edit_ && key==VK_RETURN) Choose(1);
         else if (key==VK_RETURN || key==VK_SPACE) Choose(focus_);
         else if (key==VK_TAB || key==VK_LEFT || key==VK_RIGHT) {
-            focus_=Choice() ? 3-focus_ : 1;
+            if (ButtonCount()==3) {
+                const bool back=key==VK_LEFT || (key==VK_TAB && (GetKeyState(VK_SHIFT)&0x8000));
+                const int count=edit_ ? 4 : 3;
+                const int order[]={2,3,1,4};
+                const auto old=edit_ && GetFocus()==edit_ ? 4 : focus_;
+                const int index=int(std::find(order,order+count,old)-order);
+                focus_=order[(index+(back ? count-1 : 1))%count];
+                if (edit_) SetFocus(focus_==4 ? edit_ : owner_);
+            } else focus_=Choice() ? 3-focus_ : 1;
             keyboard_=true;
             Draw();
         }
@@ -529,14 +702,28 @@ public:
         RECT rc{};
         GetClientRect(owner_,&rc);
         if (!rc.right || !rc.bottom) return;
-        scale_=std::min({dpi/96,rc.right/(Width+2*Pad),rc.bottom/(Height+2*Pad)});
-        const int w=(int)std::lround((Width+2*Pad)*scale_),h=(int)std::lround((Height+2*Pad)*scale_);
+        scale_=std::min({dpi/96,rc.right/(Width+2*Pad),rc.bottom/(HeightNow()+2*Pad)});
+        const int w=(int)std::lround((Width+2*Pad)*scale_),h=(int)std::lround((HeightNow()+2*Pad)*scale_);
         SetWindowPos(shade_,HWND_TOP,0,0,rc.right,rc.bottom,SWP_NOACTIVATE | SWP_SHOWWINDOW);
         SetWindowPos(card_.hwnd,HWND_TOP,(rc.right-w)/2,(rc.bottom-h)/2,w,h,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (edit_) {
+            auto px=[&](float v){return (int)std::lround(v*scale_);};
+            if (editPixels_!=px(15)) {
+                editPixels_=px(15);
+                auto font=CreateFontW(-editPixels_,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,UiFontFamily());
+                SendMessageW(edit_,WM_SETFONT,(WPARAM)font,TRUE);
+                if (editFont_) DeleteObject(editFont_);
+                editFont_=font;
+            }
+            SetWindowPos(edit_,HWND_TOP,(rc.right-w)/2+px(Pad+41),(rc.bottom-h)/2+px(Pad+155),
+                         px(149),px(21),SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        }
         Draw();
     }
     bool Open(HWND owner,ID2D1Factory* factory,IDWriteFactory* write,float dpi,
               const Appearance::Style& style,State initial) {
+        if ((initial==State::Dialog)!=Prompting()) return false;
         if (Active()) return true;
         owner_=owner;
         factory_=factory;
@@ -560,6 +747,17 @@ public:
             pathFont_->SetTrimming(&trim,dots.Get());
         DWRITE_TRIMMING end{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
         reasonFont_->SetTrimming(&end,dots.Get());
+        if (prompt_) {
+            if (Is(Kind::Accent) || Is(Kind::Progress)) extraHeight_=21;
+            else if (!Is(Kind::Delete)) {
+                Ptr<IDWriteTextLayout> layout;
+                const auto& s=prompt_->detail;
+                DWRITE_TEXT_METRICS metrics{};
+                if (SUCCEEDED(write->CreateTextLayout(s.c_str(),(UINT)s.size(),reasonFont_.Get(),332,1024,&layout))
+                    && SUCCEEDED(layout->GetMetrics(&metrics)))
+                    extraHeight_=std::clamp(std::ceil(metrics.height)-34.f,0.f,170.f);
+            }
+        }
         const auto inst=GetModuleHandleW(nullptr);
         WNDCLASSW cls{};
         cls.lpfnWndProc=Proc;
@@ -607,6 +805,7 @@ public:
         return true;
     }
 #ifdef ZENITH_SMOKE_TESTS
+    inline static std::function<void(Panel&)> testPrompt;
     friend struct ::CaptionTests;
 #endif
 };

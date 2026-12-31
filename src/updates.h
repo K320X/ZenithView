@@ -48,7 +48,7 @@ inline bool ClaimCheck(long long now,bool manual,long long openedAt=0) {
 }
 
 enum class State { Checking, Current, Offer, Downloading, Verifying, Ready, Failed, Busy, Trial, Preference, Recovery,
-                   Install, Upgrade, Installing, Installed, InstallError };
+                   Install, Upgrade, Installing, Installed, InstallError, Dialog };
 constexpr UINT ShowPanel=WM_APP+108;
 constexpr UINT AutoCheck=WM_APP+109, RestartViewer=WM_APP+110, ConfirmSetup=WM_APP+111, SetupProgress=WM_APP+112;
 inline void Show(HWND owner,State state) { PostMessageW(owner,ShowPanel,(WPARAM)state,0); }

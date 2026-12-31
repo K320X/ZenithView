@@ -220,6 +220,129 @@ struct CaptionTests {
         DestroyWindow(root);
     }
 
+    static void MusicWindow(const fs::path& photo,const fs::path& movie) {
+        // Replicate Explorer opening a second copy, but only with the test
+        // binary. Other builds must never receive fixture paths.
+        MSG msg{};
+        while (PeekMessageW(&msg,nullptr,WM_QUIT,WM_QUIT,PM_REMOVE)) {}
+        const auto inst=GetModuleHandleW(nullptr);
+        WNDCLASSW cls{};
+        cls.hInstance=inst;
+        cls.lpfnWndProc=ZenithViewApp::StaticWndProc;
+        cls.lpszClassName=ZENITH_WINDOW;
+        check(RegisterClassW(&cls),"music window class");
+        ZenithViewApp app;
+        app.settings_.videoMuted=true;
+        check(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,app.d2dFactory_.GetAddressOf())),
+              "music window resources");
+        const HWND h=CreateWindowExW(0,ZENITH_WINDOW,L"Test",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
+                                      30,30,840,560,nullptr,nullptr,inst,&app);
+        check(h && !IsWindowVisible(h),"hidden music window");
+        const auto folder=movie.parent_path()/L"audio";
+        const auto first=folder/L"Sonido de prueba.MP3";
+        const auto second=folder/L"Sonido de prueba.wav";
+        const auto other=movie.parent_path()/L"otra carpeta"/L"03 canción & prueba.AIFF";
+        fs::create_directories(other.parent_path());
+        fs::copy_file(folder/L"Sonido de prueba.AIFF",other);
+        fs::copy_file(second,other.parent_path()/L"02 canción.wav");
+        auto waitMusic=[&](const fs::path& expected,bool paused=false) {
+            const auto deadline=GetTickCount64()+5000;
+            while (GetTickCount64()<deadline) {
+                while (PeekMessageW(&msg,h,MusicOpen::Play,MusicOpen::Play,PM_REMOVE)) DispatchMessageW(&msg);
+                while (PeekMessageW(&msg,h,WM_APP_FOLDER_READY,WM_APP_FOLDER_READY,PM_REMOVE)) DispatchMessageW(&msg);
+                auto& p=*app.video_;
+                p.ProcessEvents();
+                if (p.loaded_ && p.IsAudio() && p.Path()==expected.wstring() && p.Paused()==paused &&
+                    (paused || p.Position()>.04) && app.folderFiles_.size()>1) return;
+                Sleep(5);
+            }
+            check(false,"expected new song playing with the new list");
+        };
+        auto secondProcess=[&](const fs::path& path,bool forwarded) {
+            auto exe=zenith_setup::SelfExe();
+            auto command=L"\""+exe+L"\" --open-track \""+path.wstring()+L"\"";
+            STARTUPINFOW si{sizeof(si)};
+            PROCESS_INFORMATION pi{};
+            check(CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
+                                 nullptr,nullptr,&si,&pi)!=FALSE,"launch second music request");
+            CloseHandle(pi.hThread);
+            const auto end=GetTickCount64()+6000;
+            while (WaitForSingleObject(pi.hProcess,5)==WAIT_TIMEOUT && GetTickCount64()<end) {
+                // Dispatch synchronous WM_COPYDATA while the sender is waiting.
+                PeekMessageW(&msg,h,WM_NULL,WM_NULL,PM_NOREMOVE);
+            }
+            DWORD result=0;
+            GetExitCodeProcess(pi.hProcess,&result);
+            CloseHandle(pi.hProcess);
+            check(result==(forwarded ? 0u : 2u),"route only music to a live player in the same build");
+        };
+        secondProcess(first,false);
+        app.OpenFromUser(first.wstring());
+        waitMusic(first);
+        auto& p=*app.video_;
+        auto engine=p.mpv_;
+        check(GetPropW(h,MusicOpen::Property) && app.folderFiles_.size()==4,"music advertised");
+        secondProcess(photo,false);
+        secondProcess(movie,false);
+        secondProcess(folder/L"missing.mp3",false);
+        std::wstring bad=movie.wstring();
+        COPYDATASTRUCT data{MusicOpen::Request,(DWORD)((bad.size()+1)*sizeof(wchar_t)),bad.data()};
+        check(!SendMessageW(h,WM_COPYDATA,(WPARAM)h,(LPARAM)&data),"reject video in audio message");
+        data.cbData=3;
+        check(!SendMessageW(h,WM_COPYDATA,(WPARAM)h,(LPARAM)&data),"reject malformed payload");
+        p.ToggleList();
+        const bool list=p.ListVisible();
+        secondProcess(second,true);
+        waitMusic(second);
+        check(p.mpv_==engine && app.hwnd_==h && p.ListVisible()==list && p.muted_ &&
+              app.folderFiles_.at(app.currentIndex_)==second.wstring(),"reuse engine, list, mute and window");
+        app.LoadCurrentIndex(false,0,true);
+        waitMusic(second,true);
+        app.ToggleCompact();
+        const int position=app.mini_.position;
+        secondProcess(first,true);
+        secondProcess(other,true);
+        waitMusic(other);
+        check(app.hwnd_==h && app.mini_.active && app.mini_.position==position && p.mpv_==engine &&
+              app.folderFiles_.size()==2 && app.currentIndex_==1 && app.audioQueue_.current==1,
+              "last request wins, resumes paused audio in place and switches folder");
+        while (PeekMessageW(&msg,h,WM_APP_VIDEO_NAV,WM_APP_VIDEO_NAV,PM_REMOVE)) {}
+        Updates::Panel::testPrompt=[&](Updates::Panel& panel){
+            SendMessageW(h,WM_APP_VIDEO_NAV,2,123);
+            check(app.deferredAudioEnd_==123 && p.Path()==other.wstring(),"defer song end during prompt");
+            panel.Key(VK_ESCAPE,0);
+        };
+        SendMessageW(h,WM_KEYDOWN,VK_DELETE,0);
+        check(app.mini_.active && fs::exists(other) && p.Path()==other.wstring(),"compact cancel restores song");
+        check(!app.deferredAudioEnd_ && PeekMessageW(&msg,h,WM_APP_VIDEO_NAV,WM_APP_VIDEO_NAV,PM_REMOVE) &&
+              msg.wParam==2 && msg.lParam==123,"resume deferred playlist navigation after cancel");
+        Updates::Panel::testPrompt=[&](Updates::Panel& panel){
+            SendMessageW(h,WM_APP_VIDEO_NAV,2,124);
+            secondProcess(first,true);
+            check(panel.Active(),"new song waits for the dialog event loop");
+            check(PeekMessageW(&msg,h,MusicOpen::Play,MusicOpen::Play,PM_REMOVE)!=FALSE,"posted song request");
+            DispatchMessageW(&msg);
+            check(!panel.Active(),"song request dismisses the old dialog");
+        };
+        check(!app.ConfirmDelete(other.wstring()),"a new song cancels the previous question");
+        check(!app.deferredAudioEnd_ && !PeekMessageW(&msg,h,WM_APP_VIDEO_NAV,WM_APP_VIDEO_NAV,PM_REMOVE),
+              "song selection takes priority over deferred navigation");
+        waitMusic(first);
+        check(app.mini_.active && fs::exists(other) && p.Path()==first.wstring(),"new song after delete prompt");
+        Updates::Panel::testPrompt={};
+        app.ToggleCompact();
+        app.OpenPathFast(movie.wstring(),false,0,true);
+        check(!GetPropW(h,MusicOpen::Property) && !p.IsAudio(),"stop routing on video");
+        secondProcess(first,false);
+        app.OpenPathFast(photo.wstring());
+        check(!GetPropW(h,MusicOpen::Property) && !app.VideoActive(),"stop routing on photo");
+        secondProcess(first,false);
+        app.CloseVideo();
+        DestroyWindow(h);
+        UnregisterClassW(ZENITH_WINDOW,inst);
+        std::cout<<"OK: independent processes, one playing song, normal and compact, paused, last request, other folder and gallery isolation\n";
+    }
+
     static void PinWindowChecks(HWND root) {
         // Use a real hidden top-level window. A child cannot become topmost.
         ZenithViewApp sample;
@@ -489,15 +612,6 @@ struct CaptionTests {
                   "contrast on solid and selected buttons");
             check(s.selectedText==s.accent || s.selected==s.accent,"preserve the chosen RGB");
         }
-        Picker model{Sky};
-        HWND dlg=CreateDialogParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_ACCENT),
-                                    app.hwnd_,Picker::Proc,(LPARAM)&model);
-        check(dlg && !IsWindowVisible(dlg) && IsWindowEnabled(GetDlgItem(dlg,IDOK)),"native hex dialog");
-        SetDlgItemTextW(dlg,IDC_HEX,L"bad input");
-        check(!model.valid && !IsWindowEnabled(GetDlgItem(dlg,IDOK)),"disable invalid hex");
-        SetDlgItemTextW(dlg,IDC_HEX,L"#ff4017");
-        check(model.valid && model.rgb==0xff4017 && IsWindowEnabled(GetDlgItem(dlg,IDOK)),"live hex preview");
-        DestroyWindow(dlg);
         check(app.settings_.accentRgb==ZenithOrange,"editing the preview has no side effects");
         app.PhotoCommand(MediaMenu::ColorBase+1);
         check(app.settings_.accentRgb==Sky && p.AccentStyle().accent==Sky,"sky blue remains available");
@@ -514,7 +628,7 @@ struct CaptionTests {
         app.PhotoCommand(MediaMenu::ColorBase);
         stored.Load();
         check(stored.accentRgb==ZenithOrange && p.AccentStyle().accent==ZenithOrange,"restore default in both modes");
-        std::cout << "OK: native hexadecimal dialog, shared accents and contrast on 4096 colors\n";
+        std::cout << "OK: shared accents and contrast on 4096 colors\n";
     }
 
     static void MotionChecks() {
@@ -827,7 +941,86 @@ struct CaptionTests {
         MediaMenu::testSelection=nullptr;
     }
 
+    static void PromptChecks(ZenithViewApp& app) {
+        using Kind=Dialogs::Kind;
+        using Panel=Updates::Panel;
+        auto h=app.hwnd_;
+        const auto initial=app.accent_;
+        app.accent_=Appearance::Style(0x40b8ae);
+        auto inside=[&](Panel& p) {
+            check(p.Active() && IsChild(h,p.card_.hwnd) && IsChild(h,p.shade_) && !GetWindow(h,GW_OWNER) &&
+                  p.style_.accent==app.accent_.accent,"integrated dialog and current accent");
+            for (float dpi : {96.f,120.f,144.f,192.f}) {
+                p.Layout(dpi);
+                RECT pos{}, area{};
+                GetClientRect(h,&area); GetWindowRect(p.card_.hwnd,&pos);
+                MapWindowPoints(nullptr,h,(POINT*)&pos,2);
+                check(std::abs(pos.left+pos.right-area.right)<=1 && std::abs(pos.top+pos.bottom-area.bottom)<=1 &&
+                      pos.left>=0 && pos.top>=0 && p.card_.presentedAlpha==255,"centered dialog at all DPI");
+            }
+            p.Layout(app.dpi_);
+            p.Draw(p.entered_+1100);
+        };
+        auto click=[&](Panel& p,int id,bool hit) {
+            auto b=p.Button(id);
+            const auto xy=MAKELPARAM((int)((p.Pad+(b.left+b.right)/2)*p.scale_),
+                                     (int)((p.Pad+(b.top+b.bottom)/2)*p.scale_));
+            const auto card=p.card_.hwnd;
+            SendMessageW(card,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+            check(GetCapture()==card && p.Active(),"dialog actions wait for release");
+            SendMessageW(card,WM_LBUTTONUP,0,hit ? xy : MAKELPARAM(-1,-1));
+        };
+        for (auto file:{L"uno.jpg",L"720p.MOV",L"mi canción.wav"}) {
+            Panel::testPrompt=[&](Panel& p) {
+                inside(p);
+                check(p.Is(Kind::Delete) && p.title_==ZenithViewApp::DeleteQuestion(file) && p.detail_==file &&
+                      p.focus_==2 && p.action_==L"Eliminar" && p.ButtonCount()==2,"safe delete defaults and filename");
+                click(p,1,false);
+                check(p.Active(),"releasing outside never deletes");
+                p.Key(VK_RETURN,0);
+            };
+            check(!app.ConfirmDelete(file),"default Enter cancels delete");
+        }
+        Panel::testPrompt=[&](Panel& p){click(p,1,true);};
+        check(app.ConfirmDelete(L"test.mp3"),"only a confirmed action returns true without deleting any fixture");
+        Panel::testPrompt=[&](Panel& p){p.Key(VK_ESCAPE,0);};
+        check(!app.ConfirmDelete(std::wstring(220,L'a')+L".jpg"),"escape and long name");
+        Panel::testPrompt=[&](Panel& p){
+            check(p.Is(Kind::Overwrite) && p.ButtonCount()==3 && p.focus_==2 && p.extraHeight_>0,
+                  "all quality warnings and three overwrite choices");
+            click(p,3,true);
+        };
+        check(app.ConfirmOverwrite(L"Uno\nDos\nTres\nCuatro")==ZenithViewApp::OverwriteChoice::Overwrite,"overwrite explicit");
+        Panel::testPrompt=[&](Panel& p){click(p,1,true);};
+        check(app.ConfirmOverwrite(L"JPEG")==ZenithViewApp::OverwriteChoice::Copy,"save copy");
+        Panel::testPrompt=[&](Panel& p){
+            check(p.edit_ && IsChild(h,p.edit_) && p.validHex_,"editable color integrated in viewer");
+            SetWindowTextW(p.edit_,L"bad input");
+            p.Choose(1);
+            check(!p.validHex_ && p.Active(),"invalid hex disables apply");
+            SetWindowTextW(p.edit_,L"#ff4017");
+            check(p.validHex_ && p.style_.accent==Appearance::ZenithOrange,"live hex preview");
+            click(p,1,true);
+        };
+        check(Appearance::Picker{Appearance::Sky}.Show(h)==Appearance::ZenithOrange &&
+              app.accent_.accent==0x40b8ae,"only return the chosen color, no edits during preview");
+        for (auto k:{Kind::Confirm,Kind::Error,Kind::Info,Kind::Success}) {
+            Panel::testPrompt=[&](Panel& p){inside(p); p.Key(VK_ESCAPE,0);};
+            check(Dialogs::Show(h,{k,L"Prueba",L"Texto"})==Dialogs::Cancel,"discard dialog");
+        }
+        Dialogs::Prompt progress{Kind::Progress,L"Guardando una copia",L"Verificación",L"Cancelar"};
+        int ticks=0;
+        progress.poll=[&](auto& job){job.percent=50*++ticks;return ticks<2;};
+        Panel::testPrompt=[&](Panel& p){inside(p); p.Tick();check(p.Active() && p.prompt_->percent==50,"first progress");p.Tick();};
+        Dialogs::Show(h,progress);
+        check(ticks==2 && !app.updatePanel_.Active(),"completion closes progress panel");
+        Panel::testPrompt={};
+        app.accent_=initial;
+        std::cout<<"OK: integrated delete, overwrite, progress, alerts and color editor at four DPI scales\n";
+    }
+
     static void UpdatePanelChecks(ZenithViewApp& app) {
+        PromptChecks(app);
         using S=Updates::State;
         auto& panel=app.updatePanel_;
         auto h=app.hwnd_;

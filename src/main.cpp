@@ -45,6 +45,7 @@
 #include "update_panel.h"
 #include "welcome.h"
 #include "image_loader.h"
+#include "audio_open.h"
 #include "photo_folders.h"
 #include "image_props.h"
 #include "thumb_worker.h"
@@ -238,6 +239,7 @@ constexpr float THUMB_STEP    = THUMB_W + THUMB_GAP;
 constexpr size_t MAX_THUMB_CACHE = 72;
 
 class ZenithViewApp {
+    friend Dialogs::Result Dialogs::Show(HWND,Dialogs::Prompt);
 #ifdef ZENITH_SMOKE_TESTS
     friend struct ::CaptionTests;
 #endif
@@ -1054,6 +1056,35 @@ private:
         }
     }
 
+    void OpenFromUser(const std::wstring& path) {
+        MusicOpen::Launch launch;
+        if (!launch.Forward(path, hwnd_)) OpenSelection(path);
+    }
+
+    void OpenSelection(const std::wstring& path) {
+        // A track already in the list keeps its manual order, shuffle history
+        // and current layout. A different folder needs its own playlist.
+        if (VideoActive() && video_->IsAudio() && IsAudioFile(path)) {
+            for (size_t i=0; i<folderFiles_.size(); ++i) {
+                if (!SamePathI(folderFiles_[i], path)) continue;
+                currentIndex_=i;
+                LoadCurrentIndex();
+                return;
+            }
+        }
+        OpenPathFast(path);
+    }
+
+    void PlayIncomingTrack() {
+        if (incomingTrack_.empty()) return;
+        auto path=std::exchange(incomingTrack_, {});
+        if (!VideoActive() || !video_->IsAudio()) return;
+        if (!zenith_setup::FileExists(path)) { ShowToast(L"No se encontró la canción"); return; }
+        OpenSelection(path);
+        if (IsIconic(hwnd_)) ShowWindow(hwnd_,SW_RESTORE);
+        if (IsWindowVisible(hwnd_)) SetForegroundWindow(hwnd_);
+    }
+
     // Fast non-blocking open: loads target image immediately, scans sibling folder files asynchronously!
     void OpenPathFast(const std::wstring& path, bool deferGpuUpload = false, double startAt=0.0, bool paused=false) {
         navDir_ = 0; // no prefetching until the user actually browses
@@ -1328,6 +1359,8 @@ private:
     }
 
     void CloseVideo() {
+        MusicOpen::Advertise(hwnd_,false);
+        incomingTrack_.clear();
         if (video_ && video_->IsActive()) {
             StopFrameClock();
             thumbBitmaps_.clear();
@@ -1477,6 +1510,7 @@ private:
             loadFailed_ = true;
             loadErrorText_ = err.empty() ? L"No se pudo abrir el archivo" : err;
         }
+        MusicOpen::Advertise(hwnd_,VideoActive() && video_->IsAudio());
         SyncThumbWorker();
         PrefetchNextPhoto(DisplayLoadOptions());
         UpdateWindowTitle();
@@ -1850,40 +1884,11 @@ private:
 
     // Asks before an overwrite that would lose something (quality, 16 bits, pages, HDR...)
     OverwriteChoice ConfirmOverwrite(const std::wstring& lossText) {
-        using PFN_TaskDialogIndirect = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
-        HMODULE comctl = LoadLibraryW(L"comctl32.dll");
-        auto taskDialog = comctl ? reinterpret_cast<PFN_TaskDialogIndirect>(GetProcAddress(comctl, "TaskDialogIndirect")) : nullptr;
-        OverwriteChoice choice = OverwriteChoice::Cancel;
-        if (taskDialog) {
-            TASKDIALOG_BUTTON btns[] = {
-                { 100, L"Guardar como copia\nEl original se queda como está" },
-                { 101, L"Sobrescribir igualmente" },
-            };
-            TASKDIALOGCONFIG cfg{};
-            cfg.cbSize = sizeof(cfg);
-            cfg.hwndParent = hwnd_;
-            cfg.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-            cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-            cfg.pszWindowTitle = ZENITH_TITLE;
-            cfg.pszMainIcon = TD_WARNING_ICON;
-            cfg.pszMainInstruction = L"¿Sobrescribir el archivo original?";
-            cfg.pszContent = lossText.c_str();
-            cfg.pButtons = btns;
-            cfg.cButtons = 2;
-            cfg.nDefaultButton = 100;
-            int pressed = IDCANCEL;
-            if (SUCCEEDED(taskDialog(&cfg, &pressed, nullptr, nullptr))) {
-                choice = (pressed == 101) ? OverwriteChoice::Overwrite
-                       : (pressed == 100) ? OverwriteChoice::Copy : OverwriteChoice::Cancel;
-            }
-        } else {
-            std::wstring msg = L"¿Sobrescribir el archivo original?\n\n" + lossText +
-                               L"\n\nSí = sobrescribir   ·   No = guardar como copia";
-            int r = MessageBoxW(hwnd_, msg.c_str(), ZENITH_TITLE, MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
-            choice = (r == IDYES) ? OverwriteChoice::Overwrite : (r == IDNO) ? OverwriteChoice::Copy : OverwriteChoice::Cancel;
-        }
-        if (comctl) FreeLibrary(comctl);
-        return choice;
+        const auto choice=Dialogs::Show(hwnd_,{Dialogs::Kind::Overwrite,L"¿Sobrescribir el original?",
+                                               lossText,L"Guardar copia"});
+        if (choice==Dialogs::Accept) return OverwriteChoice::Copy;
+        if (choice==Dialogs::Alternative) return OverwriteChoice::Overwrite;
+        return OverwriteChoice::Cancel;
     }
 
     // Explicit copy/export and crop still use the original save choices.
@@ -2301,28 +2306,8 @@ private:
     }
 
     bool ConfirmDelete(const std::wstring& path) {
-        const auto title=DeleteQuestion(path);
-        const auto name=std::filesystem::path(path).filename().wstring();
-        const auto detail=name+L"\n\nSi la unidad admite la Papelera de reciclaje, podrás recuperarlo allí.";
-        using TaskDialogFn=HRESULT(WINAPI*)(const TASKDIALOGCONFIG*,int*,int*,BOOL*);
-        auto module=GetModuleHandleW(L"comctl32.dll");
-        auto dialog=module?reinterpret_cast<TaskDialogFn>(GetProcAddress(module,"TaskDialogIndirect")):nullptr;
-        if (dialog) {
-            TASKDIALOG_BUTTON buttons[]={{100,L"Eliminar"},{IDCANCEL,L"Cancelar"}};
-            TASKDIALOGCONFIG cfg{sizeof(cfg)};
-            cfg.hwndParent=hwnd_;
-            cfg.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW;
-            cfg.pszWindowTitle=ZENITH_TITLE;
-            cfg.pszMainInstruction=title;
-            cfg.pszContent=detail.c_str();
-            cfg.cButtons=2;
-            cfg.pButtons=buttons;
-            cfg.nDefaultButton=IDCANCEL;
-            int pressed=IDCANCEL;
-            if(SUCCEEDED(dialog(&cfg,&pressed,nullptr,nullptr)))return pressed==100;
-        }
-        auto message=std::wstring(title)+L"\n\n"+detail;
-        return MessageBoxW(hwnd_,message.c_str(),ZENITH_TITLE,MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES;
+        return Dialogs::Show(hwnd_,{Dialogs::Kind::Delete,DeleteQuestion(path),
+                                      std::filesystem::path(path).filename().wstring(),L"Eliminar"})==Dialogs::Accept;
     }
 
     void DeleteCurrentToRecycleBin() {
@@ -2406,7 +2391,7 @@ private:
         ofn.nMaxFile = (DWORD)(sizeof(buf) / sizeof(buf[0]));
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
         if (GetOpenFileNameW(&ofn)) {
-            OpenPathFast(buf);
+            OpenFromUser(buf);
         }
     }
 
@@ -3699,6 +3684,31 @@ private:
     }
 
     LRESULT WndProc(UINT msg, WPARAM wp, LPARAM lp) {
+        if (updatePanel_.Prompting()) {
+            if (msg==WM_CLOSE) { updatePanel_.Key(VK_ESCAPE,0); return 0; }
+            if (msg==WM_APP_VIDEO_NAV) {
+                // Keep the file in the question stable. Replay an end event
+                // only for that same track once the question has been answered.
+                if (wp==2) deferredAudioEnd_=lp;
+                return 0;
+            }
+            if (msg==MusicOpen::Play) {
+                if (!incomingTrack_.empty()) updatePanel_.Key(VK_ESCAPE,0);
+                return 0;
+            }
+            if (msg==Updates::ShowPanel) return 0;
+            if (msg==WM_COMMAND && HIWORD(wp)==EN_CHANGE && updatePanel_.IsEditor((HWND)lp)) {
+                updatePanel_.RefreshColor();
+                return 0;
+            }
+            if (msg==WM_CTLCOLOREDIT && updatePanel_.IsEditor((HWND)lp)) {
+                const auto dc=(HDC)wp;
+                SetTextColor(dc,RGB(246,246,246));
+                SetBkColor(dc,RGB(40,40,40));
+                SetDCBrushColor(dc,RGB(40,40,40));
+                return (LRESULT)GetStockObject(DC_BRUSH);
+            }
+        }
         if (updatePanel_.Active()) {
             if (msg==WM_KEYDOWN) { updatePanel_.Key(wp,lp); return 0; }
             if (msg==WM_CONTEXTMENU || msg==WM_CHAR || (msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST)) return 0;
@@ -3706,6 +3716,18 @@ private:
             if (msg==WM_CANCELMODE || msg==WM_KILLFOCUS) updatePanel_.Cancel();
         }
         switch (msg) {
+        case WM_COPYDATA: {
+            if (!VideoActive() || !video_->IsAudio() || !GetPropW(hwnd_,MusicOpen::Property)) return FALSE;
+            std::wstring path;
+            if (!MusicOpen::Read((HWND)wp,(const COPYDATASTRUCT*)lp,path)) return FALSE;
+            // Copy before returning. Only the newest pending selection matters.
+            if (incomingTrack_.empty() && !PostMessageW(hwnd_,MusicOpen::Play,0,0)) return FALSE;
+            incomingTrack_=std::move(path);
+            return TRUE;
+        }
+        case MusicOpen::Play:
+            PlayIncomingTrack();
+            return 0;
         case Updates::ConfirmSetup:
             if (updatePanel_.TakeSetupRequest()) StartSetup();
             return 0;
@@ -4262,7 +4284,7 @@ private:
                 std::wstring filePath(len + 1, L'\0');
                 DragQueryFileW(hDrop, 0, filePath.data(), len + 1);
                 filePath.resize(len);
-                OpenPathFast(filePath);
+                OpenFromUser(filePath);
             }
             DragFinish(hDrop);
             return 0;
@@ -4378,6 +4400,7 @@ private:
         }
 
         case WM_DESTROY:
+            MusicOpen::Advertise(hwnd_,false);
             StopPhotoSearch();
             KillTimer(hwnd_,TIMER_WELCOME);
             KillTimer(hwnd_,Updates::DailyTimer);
@@ -4425,6 +4448,8 @@ private:
     bool playerFade_=false;
     ULONGLONG fadeStart_=0;
     AudioView::Queue audioQueue_;
+    std::wstring incomingTrack_;
+    std::optional<LPARAM> deferredAudioEnd_;
     bool confirmingDelete_=false;
     ViewerBar::StripMotion photoStrip_;
     HANDLE frameClock_=nullptr;
@@ -4537,6 +4562,53 @@ private:
     std::list<size_t> thumbLru_;
 };
 
+Dialogs::Result Dialogs::Show(HWND owner,Prompt prompt) {
+    if (owner) {
+        auto app=reinterpret_cast<ZenithViewApp*>(GetWindowLongPtrW(owner,GWLP_USERDATA));
+        if (!app || app->hwnd_!=owner || app->updatePanel_.Active() || !app->EnsureTextFormats()) return Cancel;
+        const bool compact=app->mini_.active;
+        if (compact) app->ToggleCompact();
+        app->CancelButtonPress();
+        const auto result=app->updatePanel_.Ask(owner,app->d2dFactory_.Get(),app->dwriteFactory_.Get(),
+                                               app->dpi_,app->accent_,prompt);
+        if (IsWindow(owner)) {
+            if (compact && !app->mini_.active && app->VideoActive() && app->video_->IsAudio()) app->ToggleCompact();
+            auto ended=std::exchange(app->deferredAudioEnd_,std::nullopt);
+            if (!app->incomingTrack_.empty()) PostMessageW(owner,MusicOpen::Play,0,0);
+            else if (ended) PostMessageW(owner,WM_APP_VIDEO_NAV,2,*ended);
+        }
+        return result;
+    }
+
+    // Uninstall and command-line setup have no existing viewer to host a card.
+    ComPtr<ID2D1Factory> drawing;
+    ComPtr<IDWriteFactory> write;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,drawing.GetAddressOf())) ||
+        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),
+                                    reinterpret_cast<IUnknown**>(write.GetAddressOf())))) return Cancel;
+    WNDCLASSW cls{};
+    cls.hInstance=GetModuleHandleW(nullptr);
+    cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    cls.hIcon=LoadIconW(cls.hInstance,MAKEINTRESOURCEW(101));
+    cls.lpszClassName=ZENITH_APP_ID L"SetupPrompt";
+    cls.hbrBackground=(HBRUSH)GetStockObject(BLACK_BRUSH);
+    cls.lpfnWndProc=DefWindowProcW;
+    if (!RegisterClassW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return Cancel;
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
+    const float dpi=(float)GetDpiForSystem();
+    const int w=(int)std::lround(392*dpi/96),h=(int)std::lround(286*dpi/96);
+    HWND host=CreateWindowExW(WS_EX_APPWINDOW,cls.lpszClassName,ZENITH_TITLE,WS_POPUP|WS_SYSMENU,
+        (work.left+work.right-w)/2,(work.top+work.bottom-h)/2,w,h,nullptr,nullptr,cls.hInstance,nullptr);
+    if (!host) return Cancel;
+    AppSettings settings;
+    settings.Load();
+    Updates::Panel panel;
+    const auto result=panel.Ask(host,drawing.Get(),write.Get(),dpi,Appearance::Style(settings.accentRgb),prompt,true);
+    if (IsWindow(host)) DestroyWindow(host);
+    return result;
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
@@ -4564,6 +4636,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (argv) LocalFree(argv);
 
     ZenithViewApp app;
-    if (!app.Init(hInst, initialFile, justInstalled,resume.seconds,resume.paused)) return 1;
+    {
+        MusicOpen::Launch launch;
+        if (launch.Forward(initialFile)) return 0;
+        if (!app.Init(hInst, initialFile, justInstalled,resume.seconds,resume.paused)) return 1;
+    }
     return app.Run();
 }
