@@ -551,12 +551,53 @@ struct CaptionTests {
               Welcome::Twinkle(0,0,4.5f)>.31f && Welcome::Twinkle(725,0,4.5f)<.69f,
               "welcome twinkle retains the small star pulse and softens large stars");
         toolbar();
+        const auto backupItem=[](HMENU menu){
+            wchar_t name[64]{};
+            const auto n=GetMenuStringW(menu,MediaMenu::OpenIPhone,name,64,MF_BYCOMMAND);
+            DestroyMenu(menu);
+            return n>0 && !wcscmp(name,L"Abrir Backup de iPhone");
+        };
+        app.welcomeBackup_=false;
+        check(!backupItem(app.BuildPhotoMenu()) && !app.MakeVideoHost().openIPhone,"no unbundled backup");
+        app.welcomeBackup_=true;
+        check(backupItem(app.BuildPhotoMenu()),"backup from welcome menu");
+        app.image_.frames.emplace_back();
+        check(backupItem(app.BuildPhotoMenu()),"backup from photo menu");
+        app.PhotoCommand(MediaMenu::OpenIPhone);
+        app.image_.frames.clear();
+        {
+            video::VideoMode media(app.MakeVideoHost());
+            media.parent_=app.hwnd_;
+            for(int mode=0;mode<3;++mode){
+                media.audioOnly_=mode!=0;
+                app.mini_.active=mode==2;
+                check(backupItem(media.BuildContextMenu()),"backup from video, music and compact");
+                media.MediaCommand(MediaMenu::OpenIPhone);
+            }
+            app.mini_.active=false;
+        }
+        check(actions.size()==4,"one backup dispatch per menu choice");
+        for(const auto& action:actions)check(action==ButtonTarget{ToolAction::IPhoneBackup},"shared backup action");
+        actions.clear();
+        toolbar();
+        const auto& column=app.buttons_;
+        check(column.size()==3 && column[0].action==ToolAction::OpenFile && column[0].primary &&
+            column[1].action==ToolAction::IPhoneBackup && !column[1].primary &&
+            column[2].action==ToolAction::SetupInstall && !column[2].primary,
+            "portable welcome offers open, iPhone, install in order");
+        for(auto sz:{D2D1::SizeF(528,297),D2D1::SizeF(800,450),D2D1::SizeF(1280,720)}){
+            auto c=app.WelcomeActions(sz);
+            check(c.active && c.heading>=32 && c.sub+30<c.top && c.Button(0).bottom<c.Button(1).top &&
+                c.Button(1).bottom<c.Button(2).top && c.Button(2).bottom<c.note && c.note+44<=sz.height &&
+                std::abs(c.x*2+c.width-sz.width)<=1,"iPhone welcome fits visible viewport");
+        }
         app.setup_ = ZenithViewApp::Setup::Working;
         app.BuildButtons();
         const auto disabled = xy(app.buttons_.front().rect);
         SendMessageW(app.hwnd_, WM_LBUTTONDOWN, MK_LBUTTON, disabled);
         SendMessageW(app.hwnd_, WM_LBUTTONUP, 0, disabled);
         check(!GetCapture() && actions.empty(), "disabled button");
+        app.welcomeBackup_=false;
         app.setup_ = ZenithViewApp::Setup::None;
         app.image_.frames.emplace_back();
         app.testCommands_ = nullptr;
@@ -1998,6 +2039,270 @@ struct CaptionTests {
         std::cout << "OK: shared thumbnails across direct video, photo, restart and stale windows\n";
     }
 
+    static void PrintChecks(ZenithViewApp& app) {
+        using namespace PhotoPrint;
+        using Panel=Updates::Panel;
+        auto& current=app.image_;
+        std::atomic<bool> stop=false;
+        constexpr const char* expected[]={"123456","321654","654321","456123",
+                                         "142536","415263","635241","362514"};
+        for (UINT orientation=1;orientation<=8;++orientation) {
+            DecodedFrame f;
+            f.width=3; f.height=2;
+            check(f.pixels.allocate(24),"allocate print fixture");
+            for (int i=0;i<6;++i) {
+                for (int c=0;c<3;++c) f.pixels[i*4+c]=BYTE(i+1);
+                f.pixels[i*4+3]=255;
+            }
+            Sheet sheet;
+            check(sheet.Prepare(app.wicFactory_.Get(),std::move(f),orientation,stop),"compose printed photo");
+            check(sheet.image.width==(orientation<5 ? 3 : 2) && sheet.image.height==(orientation<5 ? 2 : 3),
+                  "print orientation dimensions");
+            for (int i=0;i<6;++i)
+                check(sheet.image.pixels[4*i]==expected[orientation-1][i]-'0',"print orientation and mirror pixels");
+        }
+        // A USB item is usable after the reader and its original key disappear.
+        LoadedImage phone;
+        phone.path=L"zenith-device:\\0\\prueba.png";
+        auto& f=phone.frames.emplace_back();
+        f.width=2; f.height=1;
+        BYTE pixels[]={0,0,0,0,0,0,128,128};
+        check(f.pixels.assignFrom(pixels,sizeof(pixels)),"phone print pixels");
+        Source fromPhone;
+        check(fromPhone.Capture(phone,0,0,false),"capture phone frame");
+        phone={};
+        Sheet sheet;
+        check(fromPhone.Load(sheet,stop) && sheet.image.pixels[0]==255 && sheet.image.pixels[3]==255 &&
+              sheet.image.pixels[4]==127 && sheet.image.pixels[6]==255,"white paper and premultiplied alpha");
+        const Paper unequal{2000,3000,70,260,1840,2600,254,508};
+        auto r=unequal.Place(300,200,1);
+        check(r.right-r.left==1500 && r.bottom-r.top==2000 && r.left==250 && r.top==500,
+              "real photo size with non-square printer pixels");
+        r=unequal.Place(200,300,0);
+        check(r.left>=70 && r.right<=1910 && r.top>=260 && r.bottom<=2860,"stay within printable area");
+        // Run the production drawing function on a memory DC. The smoke
+        // binary contains no StartDoc call and cannot submit a printer job.
+        BITMAPINFO bi{};
+        bi.bmiHeader={sizeof(BITMAPINFOHEADER),200,-100,1,32,BI_RGB};
+        HDC dc=CreateCompatibleDC(nullptr);
+        void* data=nullptr;
+        HBITMAP dib=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&data,nullptr,0);
+        check(dc && dib && data,"memory printer canvas");
+        auto old=SelectObject(dc,dib);
+        check(sheet.Draw(dc,Paper{200,100,0,0,200,100,96,96},0) &&
+              GetPixel(dc,5,50)==RGB(255,255,255) && GetRValue(GetPixel(dc,195,50))==255 &&
+              GetBValue(GetPixel(dc,195,50))==127,"GDI paper placement and color");
+        check(!sheet.Draw(dc,Paper{},0),"invalid sheet is never printable");
+        SelectObject(dc,old);
+        DeleteObject(dib);
+        DeleteDC(dc);
+        DEVMODEW mode{};
+        mode.dmFields=DM_DUPLEX|DM_COPIES;
+        mode.dmDuplex=DMDUP_HORIZONTAL; mode.dmCopies=9;
+        Profile::SingleSided(mode);
+        check(mode.dmCopies==1 && mode.dmDuplex==DMDUP_SIMPLEX,"separate sheets, no driver multiplication");
+        Profile measured;
+        measured.settings.resize(sizeof(DEVMODEW));
+        const Paper portrait{2100,2970,40,40,2020,2890,254,254};
+        const Paper landscape{2970,2100,40,40,2890,2020,254,254};
+        for (bool wantWide:{false,true}) for (bool inverted:{false,true}) {
+            int calls=0;
+            auto probe=[&](bool flag,DEVMODEW* out) {
+                ++calls;
+                out->dmOrientation=flag ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
+                return flag!=inverted ? landscape : portrait;
+            };
+            check(measured.Measure(wantWide,true,true,probe) && measured.page.Landscape()==wantWide &&
+                  (measured.Mode()->dmOrientation==DMORIENT_LANDSCAPE)==(wantWide!=inverted) &&
+                  calls==(inverted ? 2 : 1),"choose physical axes and matching driver settings on rotated paper");
+        }
+        int fixedCalls=0;
+        auto fixed=[&](bool,DEVMODEW*){ ++fixedCalls; return portrait; };
+        check(measured.Measure(true,false,false,fixed) && measured.page==portrait && fixedCalls==1,
+              "advanced properties and fixed paper are not overridden");
+        check(!measured.Measure(true,true,true,fixed) && fixedCalls==3 && measured.page==portrait,
+              "unsupported manual choice stops after one retry and keeps last good sheet");
+        check(measured.Measure(true,true,false,[&](bool flag,DEVMODEW*){return flag ? portrait : Paper{};}) &&
+              measured.page==portrait,"keep the usable default when alternative is invalid");
+        int squareCalls=0;
+        check(measured.Measure(true,true,false,[&](bool,DEVMODEW*) {
+                  ++squareCalls;
+                  return Paper{1200,2400,0,0,1200,2400,300,600};
+              }) && measured.page.Square() && squareCalls==1,"square stock has no preferred axis");
+        struct FakeQueue {
+            Outcome start=Outcome::Sent;
+            int draws=0,failAt=0,aborts=0,ends=0;
+            bool failEnd=false;
+            std::atomic<bool>* stopOnFinish=nullptr;
+            Outcome Begin() {return start;}
+            bool Start() {return true;}
+            bool Draw() {return ++draws!=failAt;}
+            bool Finish() {if(stopOnFinish) *stopOnFinish=true; return true;}
+            void Abort() {++aborts;}
+            bool End() {++ends;return !failEnd;}
+        };
+        FakeQueue q;
+        check(Pages(q,3,stop)==Outcome::Sent && q.draws==3 && q.ends==1 && !q.aborts,"requested copies exactly once");
+        for (auto state:{Outcome::Cancelled,Outcome::NotSent}) {
+            q={};q.start=state;
+            check(Pages(q,2,stop)==state && !q.draws && !q.ends && !q.aborts,"cancel or failure before first page");
+        }
+        q={}; q.failAt=2;
+        check(Pages(q,3,stop)==Outcome::Partial && q.draws==2 && !q.ends && q.aborts==1,"abort failed second page");
+        q={}; q.failEnd=true;
+        check(Pages(q,1,stop)==Outcome::Partial && q.ends==1,"failed EndDoc is not a success");
+        q={}; q.stopOnFinish=&stop;
+        check(Pages(q,3,stop)==Outcome::Cancelled && q.draws==1 && q.aborts==1 && !q.ends,"cancel at page boundary");
+        stop=false;
+        auto slow=std::make_shared<Job>();
+        auto gate=std::make_shared<std::atomic<int>>(0);
+        slow->testRead=[gate] {
+            *gate=1;
+            const auto deadline=GetTickCount64()+6000;
+            while (*gate==1 && GetTickCount64()<deadline) Sleep(2);
+            *gate=3;
+        };
+        check(slow->Start(current,0,0,false),"simulate delayed printer enumeration");
+        const auto until=GetTickCount64()+4000;
+        while (!*gate && GetTickCount64()<until) Sleep(3);
+        check(*gate==1,"driver waiting for release");
+        slow->Cancel();
+        check(!slow->Poll() && !slow->sent,"cancel returns before driver response");
+        slow.reset();
+        check(*gate==1,"closing the panel never joins a blocked driver read");
+        *gate=2;
+        while (*gate!=3 && GetTickCount64()<until) Sleep(3);
+        check(*gate==3,"cancelled driver read exited");
+        const Paper borderless{100,100,-3,-5,106,110,300,300};
+        r=borderless.Place(2000,2000,0);
+        check(r.left==0 && r.top==0 && r.right==100 && r.bottom==100,"borderless overscan clipped to the sheet");
+        const Paper banner{3600,2400,20,80,3500,2100,300,600};
+        r=banner.Place(50000,20,0);
+        check(r.left>=20 && r.right<=3520 && r.bottom>r.top,"very wide panorama is visible");
+        DecodedFrame tiny;
+        Sheet reduced;
+        Source source;
+        check(source.Capture(current,0,0,false) && source.Load(reduced,stop) &&
+              reduced.Raster(Paper{80,60,0,0,80,60,96,96},0,tiny) && tiny.width==80 && tiny.height==45,
+              "scale to the available printer pixels once, never change the preview");
+
+        auto wait=[](Panel& p) {
+            const auto deadline=GetTickCount64()+6000;
+            while (p.Active() && p.prompt_->print->Busy() && GetTickCount64()<deadline) { Sleep(4); p.Tick(); }
+            check(!p.Active() || !p.prompt_->print->Busy(),"print worker deadline");
+            if (p.Active()) p.Draw(p.entered_+1100);
+        };
+        auto click=[](Panel& p,int id,bool inside=true) {
+            auto r=p.Button(id);
+            const auto xy=MAKELPARAM((int)((p.Pad+(r.left+r.right)/2)*p.scale_),
+                                     (int)((p.Pad+(r.top+r.bottom)/2)*p.scale_));
+            const auto h=p.card_.hwnd;
+            check(p.Hit(xy)==id,"print hit target");
+            SendMessageW(h,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+            check(GetCapture()==h && p.Active() && !p.prompt_->print->Sending(),"print waits for release");
+            SendMessageW(h,WM_LBUTTONUP,0,inside ? xy : MAKELPARAM(-1,-1));
+        };
+        int opened=0;
+        std::atomic<int> sent=0;
+        Job::testSend=[&](const Job& j){
+            ++sent;
+            return !j.printer.page.Landscape() && j.copies==2 && j.limit==1 &&
+                   j.sheet.image.width==320 && j.sheet.image.height==180;
+        };
+        Panel::testPrompt=[&](Panel& p) {
+            ++opened;
+            check(p.Is(Dialogs::Kind::Print) && p.focus_==2 && IsChild(app.hwnd_,p.card_.hwnd),"integrated print panel");
+            wait(p);
+            auto& j=*p.prompt_->print;
+            check(j.Ready() && j.printer.page.Landscape() && j.sheet.image.width==320,"auto landscape print");
+            j.testRead=[] { throw std::runtime_error("printer rejected the requested orientation"); };
+            click(p,9); wait(p);
+            check(j.error && j.Ready() && j.printer.page.Landscape(),"rejected direction preserves actual paper");
+            j.testRead=nullptr;
+            click(p,3); p.Key(VK_END,0); p.Key(VK_RETURN,0); wait(p);
+            check(j.selected==1 && !j.printer.page.Landscape(),"rejected direction retained on compatible printer");
+            click(p,10); wait(p);
+            click(p,3); p.Key(VK_HOME,0); p.Key(VK_RETURN,0); wait(p);
+            check(j.selected==0 && j.printer.page.Landscape(),"restore landscape on original printer");
+            for (float dpi:{96.f,120.f,144.f,192.f}) {
+                p.Layout(dpi);
+                RECT pos{}, area{};
+                GetClientRect(app.hwnd_,&area); GetWindowRect(p.card_.hwnd,&pos);
+                MapWindowPoints(nullptr,app.hwnd_,(POINT*)&pos,2);
+                check(pos.left>=0 && pos.top>=0 && pos.right<=area.right && pos.bottom<=area.bottom,
+                      "integrated print panel fits at all DPI");
+                click(p,1,false);
+                check(p.Active() && !sent && !j.Busy(),"release outside cancels print");
+            }
+            RECT area{};
+            GetClientRect(app.hwnd_,&area);
+            const auto resize=[&](int w,int h) {
+                SetWindowPos(app.hwnd_,nullptr,0,0,w,h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+                p.Layout(96);
+            };
+            resize(528,297);
+            check(p.printInset_>0 && p.card_.h<=297 && p.card_.w<=528 && p.scale_>=.75f,"compact print panel");
+            click(p,9); wait(p);
+            resize(area.right,area.bottom);
+            p.Layout(app.dpi_);
+            check(!j.printer.page.Landscape() && j.sheet.image.width==320,"manual portrait keeps photograph upright");
+            click(p,3); p.Key(VK_END,0); p.Key(VK_RETURN,0); wait(p);
+            check(j.selected==1 && !j.printer.page.Landscape(),"manual orientation survives printer choice");
+            click(p,4); p.Wheel(MAKEWPARAM(0,-WHEEL_DELTA)); p.Key(VK_END,0); p.Key(VK_RETURN,0); wait(p);
+            check(j.printer.selected==83,"84 paper choices scroll to last choice");
+            click(p,4); p.Key(VK_HOME,0); p.Key(VK_DOWN,0); p.Key(VK_RETURN,0); wait(p);
+            check(j.printer.selected==1 && !j.printer.page.Landscape(),"paper choice preserves orientation");
+            click(p,10); wait(p); check(j.printer.page.Landscape(),"manual landscape");
+            click(p,9); wait(p);
+            click(p,5); p.Key(VK_DOWN,0); p.Key(VK_RETURN,0);
+            click(p,7); click(p,7); click(p,6);
+            check(j.limit==1 && j.copies==2,"photo size and copies");
+            click(p,8);
+            check(!sent && j.Ready(),"advanced properties cancel never queues a photo");
+            click(p,1); wait(p);
+            check(!p.Active() && j.sent && sent==1,"one explicit simulated print submission");
+        };
+        MediaMenu::testSelection=[](HMENU menu,POINT,bool) -> UINT {
+            wchar_t name[80]{};
+            check(GetMenuStringW(menu,MediaMenu::PrintPhoto,name,80,MF_BYCOMMAND)>0 && !wcscmp(name,L"Imprimir…\tCtrl+P"),
+                  "photo print menu label and shortcut");
+            return MediaMenu::PrintPhoto;
+        };
+        SendMessageW(app.hwnd_,WM_CONTEXTMENU,(WPARAM)app.hwnd_,-1);
+        MediaMenu::testSelection=nullptr;
+        check(opened==1 && sent==1,"context command invokes integrated printing");
+        Panel::testPrompt=[&](Panel& p) {
+            ++opened;
+            wait(p);
+            auto& j=*p.prompt_->print;
+            check(j.Ready() && !j.printer.page.Landscape() && j.sheet.image.height==320 && j.copies==1,
+                  "next photo starts with its own automatic orientation");
+            p.Key(VK_RETURN,0);
+            check(!p.Active() && !j.sent,"default Enter cancels");
+        };
+        app.rotationSteps_=1;
+        // Local to the test's own input queue, with no keyboard injection.
+        BYTE keys[256]{},prior[256]{};
+        check(GetKeyboardState(prior),"read private key state");
+        keys[VK_CONTROL]=0x80;
+        check(SetKeyboardState(keys),"set private Ctrl state");
+        SendMessageW(app.hwnd_,WM_KEYDOWN,'P',1L<<30);
+        check(opened==1,"held Ctrl+P does not start another print");
+        SendMessageW(app.hwnd_,WM_KEYDOWN,'P',0);
+        check(SetKeyboardState(prior) && opened==2,"Ctrl+P opens printing once");
+        app.rotationSteps_=0;
+        Panel::testPrompt=[&](Panel& p) {
+            ++opened;
+            p.Key(VK_ESCAPE,0); wait(p);
+            check(!p.Active(),"cancel during print preparation");
+        };
+        app.PhotoCommand(MediaMenu::PrintPhoto);
+        Panel::testPrompt=nullptr;
+        Job::testSend=nullptr;
+        check(opened==3 && sent==1 && !current.frames.empty(),"no extra print jobs");
+        std::cout << "OK: integrated printing, automatic and manual orientation, margins and simulated queue\n";
+    }
+
     static void PhotoMenu(ZenithViewApp& app, const fs::path& path) {
         app.EnsureWicFactory();
         const auto copy=path.parent_path()/L"edición automática.jpg";
@@ -2014,6 +2319,11 @@ struct CaptionTests {
         };
         open(copy);
         const auto jpegBefore=bytes(copy);
+        check(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,app.d2dFactory_.GetAddressOf())),
+              "print panel drawing factory");
+        PrintChecks(app);
+        app.d2dFactory_.Reset();
+        check(bytes(copy)==jpegBefore,"printing leaves source bytes untouched");
         // Check the actual decoded pixels. A valid EXIF tag alone cannot catch
         // a WIC transform that reflects a portrait along the wrong axis.
         const auto rotated=path.parent_path()/L"oriented.jpg";
@@ -2031,6 +2341,13 @@ struct CaptionTests {
             LoadedImage original;
             check(LoadImageFile(app.wicFactory_.Get(),rotated.wstring(),original),"load original orientation");
             const auto& before=original.frames.front();
+            PhotoPrint::Source source;
+            PhotoPrint::Sheet sheet;
+            std::atomic<bool> stop=false;
+            check(source.Capture(original,0,0,false) && source.Load(sheet,stop) &&
+                  sheet.image.width==before.width && sheet.image.height==before.height &&
+                  !memcmp(sheet.image.pixels.data(),before.pixels.data(),before.pixels.size()),
+                  "print applies source EXIF exactly once");
             ThumbnailBitmapData small,mirrored;
             check(DecodeThumbnail(app.wicFactory_.Get(),rotated.wstring(),120,120,small),"original thumbnail");
             app.PhotoCommand(MediaMenu::Mirror);
@@ -2123,7 +2440,9 @@ struct CaptionTests {
             check(false,"mpv display dimensions after rotation");
         };
         if (portrait) waitSize(180,320); else waitSize(320,180);
-        CommonMenu(p.BuildContextMenu(),false,false);
+        auto movieMenu=p.BuildContextMenu();
+        check(GetMenuState(movieMenu,MediaMenu::PrintPhoto,MF_BYCOMMAND)==UINT(-1),"no print command on video");
+        CommonMenu(movieMenu,false,false);
         p.MediaCommand(MediaMenu::Right);
         if (portrait) waitSize(320,180); else waitSize(180,320);
         check(p.Integer("video-rotate")==90, "right rotation on top of camera metadata");

@@ -331,6 +331,7 @@ public:
         const Appearance::Style* accent=nullptr;
         std::function<void(UINT)> chooseAccent;
         std::function<void(UINT)> photoFolders;
+        std::function<void()> openIPhone;
         std::function<bool()> findingPhotos;
         std::function<void(int)> navigate;              // previous (-1) / next (+1) file of the folder
         std::function<int()> fileCount;
@@ -1445,6 +1446,10 @@ private:
 
     void MediaCommand(UINT cmd) {
         Activity();
+        if (cmd==MediaMenu::OpenIPhone) {
+            if (host_.openIPhone) host_.openIPhone();
+            return;
+        }
         if (cmd==MediaMenu::PhotoFolders || cmd==MediaMenu::StopSearch) {
             if (host_.photoFolders) host_.photoFolders(cmd);
             return;
@@ -2833,7 +2838,7 @@ private:
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 6, L"Mostrar en el Explorador\tCtrl+E");
         if (!audioOnly_) MediaMenu::AddPhotoFolders(m,host_.findingPhotos && host_.findingPhotos(),false);
-        MediaMenu::AddWindowOptions(m,parent_);
+        MediaMenu::AddWindowOptions(m,parent_,!!host_.openIPhone);
         if(Compact()){
             AppendMenuW(m,MF_SEPARATOR,0,nullptr);
             AppendMenuW(m,MF_STRING,12,L"Cerrar reproductor\tAlt+F4");

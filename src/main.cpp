@@ -38,6 +38,7 @@
 
 #include "settings.h"
 #include "installer.h"
+#include "iphone_launcher.h"
 #include "ui_draw.h"
 #include "viewer_bar.h"
 #include "button_press.h"
@@ -45,6 +46,7 @@
 #include "update_panel.h"
 #include "welcome.h"
 #include "image_loader.h"
+#include "photo_print.h"
 #include "media_open.h"
 #include "photo_folders.h"
 #include "image_props.h"
@@ -62,6 +64,7 @@
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "winspool.lib")
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -181,6 +184,7 @@ enum class ToolAction {
     Fullscreen,
     MoreOptions,
     OpenFile,
+    IPhoneBackup,
     // Welcome screen of a copy that is not installed, or has just been
     SetupInstall,
     SetupDefaults,
@@ -1385,6 +1389,7 @@ private:
         h.chooseAccent=[this](UINT cmd) { ChangeAccent(cmd); };
         h.findingPhotos=[this] { return !!photoSearch_; };
         h.photoFolders=[this](UINT cmd) { FolderCommand(cmd); };
+        if (welcomeBackup_) h.openIPhone=[this] { ExecuteAction(ToolAction::IPhoneBackup); };
         // Navigation and closing are posted: they may destroy the very control that was clicked
         h.navigate = [this](int d) { PostMessageW(hwnd_, WM_APP_VIDEO_NAV, (WPARAM)(d > 0 ? 1 : 0), 0); };
         h.audioFiles=&folderFiles_;
@@ -2153,14 +2158,15 @@ private:
         if (image_.frames.empty()) {
             MediaMenu::AddPhotoFolders(menu,!!photoSearch_,!photoRoot_.empty());
             MediaMenu::AddColors(menu,accent_.accent,dpi_,swatches);
-            MediaMenu::AddWindowOptions(menu,hwnd_);
+            MediaMenu::AddWindowOptions(menu,hwnd_,welcomeBackup_);
             return menu;
         }
         MediaMenu::Append(menu,settings_.showInfo,flipH_,accent_.accent,dpi_,swatches,!DevicePhotos::IsDevice(image_.path));
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(menu,MF_STRING,MediaMenu::PrintPhoto,L"Imprimir…\tCtrl+P");
         AppendMenuW(menu,MF_STRING,1,L"Mostrar en el Explorador\tCtrl+E");
         MediaMenu::AddPhotoFolders(menu,!!photoSearch_,!photoRoot_.empty());
-        MediaMenu::AddWindowOptions(menu,hwnd_);
+        MediaMenu::AddWindowOptions(menu,hwnd_,welcomeBackup_);
         return menu;
     }
 
@@ -2172,6 +2178,12 @@ private:
             case MediaMenu::StopSearch:
             case MediaMenu::ExitFolders: FolderCommand(id); break;
             case MediaMenu::Copy: ExecuteAction(ToolAction::CopyImage); break;
+            case MediaMenu::OpenIPhone: if (welcomeBackup_) ExecuteAction(ToolAction::IPhoneBackup); break;
+            case MediaMenu::PrintPhoto:
+                if (!VideoActive() && !cropMode_ && !image_.frames.empty() && !updatePanel_.Active())
+                    if (const auto* status=PhotoPrint::Show(hwnd_,image_,currentFrame_,rotationSteps_,flipH_))
+                        ShowToast(status);
+                break;
             case MediaMenu::Info: ExecuteAction(ToolAction::InfoToggle); break;
             case MediaMenu::Left: ExecuteAction(ToolAction::RotateLeft); break;
             case MediaMenu::Right: ExecuteAction(ToolAction::RotateRight); break;
@@ -2627,9 +2639,15 @@ private:
                 case Setup::Done:    if (offerDefaults_) defs.push_back({ ToolAction::SetupDefaults, L"Usarlo por defecto", 164.0f, true }); break;
                 case Setup::None: case Setup::Incomplete: break;
             }
-            defs.push_back({ ToolAction::OpenFile, L"Abrir archivo", defs.empty() ? 152.0f : 132.0f, true });
+            const auto stack=WelcomeActions(sz);
+            if(stack.active){
+                defs.insert(defs.begin(),{ToolAction::IPhoneBackup,L"Abrir Backup de iPhone",stack.width,true});
+                defs.insert(defs.begin(),{ToolAction::OpenFile,L"Abrir archivo",stack.width,true});
+            }else{
+                defs.push_back({ToolAction::OpenFile,L"Abrir archivo",defs.empty()?152.0f:132.0f,true});
+            }
             // Opening a file is the primary action even in a portable build.
-            if (setup_ == Setup::Offer) std::swap(defs.front(), defs.back());
+            if (!stack.active && setup_ == Setup::Offer) std::swap(defs.front(), defs.back());
 
             const float bh = 38.0f, gap = 10.0f;
             float total = gap * (float)(defs.size() - 1);
@@ -2639,7 +2657,7 @@ private:
             for (size_t i = 0; i < defs.size(); ++i) {
                 UiButton b;
                 b.action = defs[i].act;
-                b.rect = D2D1::RectF(x, y, x + defs[i].w, y + bh);
+                b.rect = stack.active ? stack.Button(i) : D2D1::RectF(x, y, x + defs[i].w, y + bh);
                 b.label = defs[i].label;
                 b.primary = (i == 0); // the first one is what most people come for
                 b.enabled = defs[i].enabled;
@@ -2981,6 +2999,38 @@ private:
         }
     }
 
+    // The portable iPhone bundle uses a shared column for hit testing
+    // and painting. Leave the top-right window controls unobstructed.
+    struct WelcomeColumn {
+        bool active=false;
+        float x=0,width=0,top=0,buttonHeight=0,step=0;
+        float heading=0,sub=0,note=0;
+        D2D1_RECT_F Button(size_t i) const {
+            const float y=top+static_cast<float>(i)*step;
+            return D2D1::RectF(x,y,x+width,y+buttonHeight);
+        }
+    };
+    WelcomeColumn WelcomeActions(D2D1_SIZE_F sz) const {
+        WelcomeColumn c;
+        if(!welcomeBackup_ || setup_==Setup::Working || setup_==Setup::Done)return c;
+        c.active=true;
+        const bool compact=sz.height<354;
+        const bool extra=setup_==Setup::Offer || setup_==Setup::Update || setup_==Setup::Failed;
+        const bool note=setup_==Setup::Offer || setup_==Setup::Incomplete || !setupNote_.empty();
+        c.width=std::min(236.f,sz.width-32.f);
+        c.x=std::round((sz.width-c.width)*.5f);
+        c.buttonHeight=compact?32.f:39.f;
+        c.step=c.buttonHeight+(compact?6.f:9.f);
+        const float header=compact?74.f:99.f;
+        const float actions=c.buttonHeight+(extra?2:1)*c.step;
+        const float height=header+actions+(note?(compact?44.f:56.f):0.f);
+        c.heading=std::round(std::max(32.f,(sz.height-height)*.5f));
+        c.sub=c.heading+(compact?39.f:54.f);
+        c.top=c.heading+header;
+        c.note=c.top+actions+(compact?2.f:10.f);
+        return c;
+    }
+
     // Keep the actual visible block centred. Use this same origin for
     // drawing and hit testing, including the shorter installed welcome.
     float WelcomeCenter(D2D1_SIZE_F sz) const {
@@ -2999,6 +3049,7 @@ private:
         if (!EnsureTextFormats()) return;
         Welcome::Panorama(canvas,d2dFactory_.Get(),brush_.Get(),sz,accent_,welcomeMotion_ ? now : 0);
         const float y=WelcomeCenter(sz);
+        const auto stack=WelcomeActions(sz);
         const bool done = setup_ == Setup::Done;
         const std::wstring title = done ? ZENITH_TITLE L" " ZENITH_WIDE(ZENITH_VERSION) L" está instalado" : ZENITH_TITLE;
         const std::wstring sub = done ? L"Ya puedes abrirlo desde el menú Inicio."
@@ -3009,17 +3060,20 @@ private:
         if (done && offerDefaults_) note = L"Se abrirá Configuración de Windows para que lo confirmes.";
 
         brush_->SetColor(Palette::TextPrimary());
-        D2D1_RECT_F titleRc = D2D1::RectF(0, y - 64.0f, sz.width, y - 14.0f);
+        const float titleTop=stack.active?stack.heading:y-64.f;
+        D2D1_RECT_F titleRc = D2D1::RectF(0,titleTop,sz.width,titleTop+(stack.active && sz.height<354?40.f:50.f));
         canvas->DrawTextW(title.c_str(), (UINT32)title.size(), tfTitle_.Get(), titleRc, brush_.Get());
 
         brush_->SetColor(D2D1::ColorF(0xe0d9d7));
-        D2D1_RECT_F subRc = D2D1::RectF(0, y - 8.0f, sz.width, y + 22.0f);
+        const float subTop=stack.active?stack.sub:y-8.f;
+        D2D1_RECT_F subRc = D2D1::RectF(0,subTop,sz.width,subTop+30.f);
         canvas->DrawTextW(sub.c_str(), (UINT32)sub.size(), tfUi_.Get(), subRc, brush_.Get());
 
         if (!note.empty()) {
             brush_->SetColor(D2D1::ColorF(0xccc4c2));
             const float w = (std::min)(sz.width - 40.0f, 420.0f);
-            D2D1_RECT_F noteRc = D2D1::RectF((sz.width - w) * 0.5f, y + 80.0f, (sz.width + w) * 0.5f, y + 124.0f);
+            const float noteTop=stack.active?stack.note:y+80.f;
+            D2D1_RECT_F noteRc = D2D1::RectF((sz.width-w)*.5f,noteTop,(sz.width+w)*.5f,noteTop+44.f);
             canvas->DrawTextW(note.c_str(), (UINT32)note.size(), tfUi_.Get(), noteRc, brush_.Get());
         }
 
@@ -3643,6 +3697,12 @@ private:
                 POINT pt{}; GetCursorPos(&pt); ShowPhotoMenu(pt); break;
             }
             case ToolAction::OpenFile: OpenFileDialog(); break;
+            case ToolAction::IPhoneBackup:
+#ifdef ZENITH_IPHONE_PACKAGE
+                if(welcomeBackup_ && !IPhoneBackup::Open())
+                    ShowToast(L"No se pudo abrir Backup de iPhone. Comprueba los permisos y la versión de la aplicación.");
+#endif
+                break;
             case ToolAction::SetupInstall:
                 Updates::Show(hwnd_,setup_==Setup::Update ? Updates::State::Upgrade : Updates::State::Install);
                 break;
@@ -4345,6 +4405,10 @@ private:
                 return 0;
             }
 
+            if (ctrl && !shift && wp=='P') {
+                if (!(lp & (1L<<30))) PhotoCommand(MediaMenu::PrintPhoto);
+                return 0;
+            }
             if (const UINT cmd=MediaMenu::Shortcut(wp,ctrl)) {
                 if (!image_.frames.empty()) PhotoCommand(cmd);
                 return 0;
@@ -4483,6 +4547,12 @@ private:
     bool loadFailed_ = false;
     std::wstring loadErrorText_;
     Setup setup_ = Setup::None;     // welcome screen
+    // Direct file opens skip PrepareWelcome. Keep the menu and home action in sync.
+#ifdef ZENITH_IPHONE_PACKAGE
+    bool welcomeBackup_ = true;
+#else
+    bool welcomeBackup_ = false;
+#endif
     std::wstring setupNote_;
     std::wstring setupError_;       // written by setupThread_ before it posts WM_APP_SETUP_DONE
     bool offerDefaults_ = false;
@@ -4663,5 +4733,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         if (launch.Forward(initialFile,nullptr,separateVideo)) return 0;
         if (!app.Init(hInst, initialFile, justInstalled,resume.seconds,resume.paused)) return 1;
     }
+#if defined(ZENITH_IPHONE_PACKAGE) && !defined(ZENITH_TEST_BUILD)
+    IPhoneBackup::AfterUpdate();
+#endif
     return app.Run();
 }

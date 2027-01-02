@@ -1,9 +1,17 @@
-ZenithView 1.0.10 para Windows x64
+ZenithView 1.1.0 para Windows x64
 https://github.com/K320X/ZenithView
-Edición de Windows modificada por K320X el 31 de diciembre de 2026.
+Edición de Windows modificada por K320X el 2 de enero de 2027.
 https://github.com/K320X/ZenithView#origen-y-licencia
 
 PROBAR
+  Abre ZenithViewBackup.exe para usar Backup de iPhone independientemente del visor.
+  También está en la bienvenida y en «Más» del visor. Ambas ventanas pueden estar abiertas a la vez.
+  En Ajustes de Backup puedes iniciar solo Backup con Windows. La copia automática es opcional por iPhone.
+  Al iniciar sesión o conectar un iPhone con copia automática se comprueban los archivos nuevos.
+  La fototeca USB puede diferir de Fotos de iOS. Comprueba tus copias antes de eliminar archivos del iPhone.
+  El borrado puede ser irreversible. La recuperación en «Eliminado» depende del iPhone.
+  Música solo descarga al PC. Requiere el servicio USB de Apple y Node.js x64 instalado en Archivos de programa.
+  Para imprimir una foto, pulsa Ctrl+P o elige «Imprimir» en su menú contextual.
   Conserva la carpeta completa. Abre ZenithView.exe y pulsa «Abrir archivo» o arrastra una foto, un vídeo o un audio.
   Pulsa B para abrir o cerrar las miniaturas. La elección se recuerda entre fotos y vídeos y al volver a abrir.
   Los márgenes y el fondo de carga de fotos y vídeos usan el mismo gris #141414.

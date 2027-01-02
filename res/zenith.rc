@@ -4,6 +4,10 @@
 
 101 ICON "zenith.ico"
 200 RCDATA ZENITH_UPDATER_FILE
+#ifdef ZENITH_IPHONE_PACKAGE
+#include "backup-resource.h"
+201 RCDATA ZENITH_BACKUP_FILE
+#endif
 
 // Manifest: Per-Monitor V2 DPI, modern dialogs (Common Controls 6), long paths
 1 24 "zenith.manifest"

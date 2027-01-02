@@ -10,7 +10,7 @@
 namespace MediaMenu {
 // Leave the low IDs to each viewer's own playback and navigation commands.
 enum Command : UINT { Copy = 101, Info, Left, Right, Mirror, CopyH264, CopyLossless, CheckUpdates, AutoUpdates,
-                      FixMirror, PhotoFolders, StopSearch, ExitFolders, PinWindow, ColorBase=120, CustomColor=140 };
+                      FixMirror, PhotoFolders, StopSearch, ExitFolders, PinWindow, PrintPhoto, OpenIPhone, ColorBase=120, CustomColor=140 };
 
 inline void AddPhotoFolders(HMENU menu,bool scanning,bool active) {
     AppendMenuW(menu,MF_STRING,PhotoFolders,L"Ver fotos de subcarpetas…");
@@ -24,8 +24,9 @@ inline bool Pinned(HWND owner) {
     return (GetWindowLongPtrW(owner,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
 }
 
-inline void AddWindowOptions(HMENU menu,HWND owner) {
+inline void AddWindowOptions(HMENU menu,HWND owner,bool backup) {
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    if (backup) AppendMenuW(menu,MF_STRING,OpenIPhone,L"Abrir Backup de iPhone");
     AppendMenuW(menu,MF_STRING|(Pinned(owner) ? MF_CHECKED : 0),PinWindow,L"Fijar siempre encima");
     HMENU sub=CreatePopupMenu();
     if (!sub) return;

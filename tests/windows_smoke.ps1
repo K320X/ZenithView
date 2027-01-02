@@ -37,7 +37,10 @@ try {
                  (Join-Path $PSScriptRoot 'windows_smoke.cpp'), (Join-Path $build 'ZenithView.res'),
                  '-lwindowscodecs', '-lole32',
                  '-lshell32', '-lshlwapi', '-luuid', '-ladvapi32', '-ld2d1', '-ldwrite', '-ldwmapi',
-                 '-lcomdlg32', '-loleaut32', '-luser32', '-lgdi32', '-lpropsys', '-lcomctl32', '-o', $exe)
+                 '-lcomdlg32', '-loleaut32', '-luser32', '-lgdi32', '-lwinspool', '-lpropsys', '-lcomctl32', '-o', $exe)
+    if (Test-Path -LiteralPath (Join-Path $build 'backup-resource.h')) {
+        $argsCpp += @('-DZENITH_IPHONE_PACKAGE', '-I', $build, '-lbcrypt')
+    }
     & $cxx @argsCpp
     if ($LASTEXITCODE) { throw 'Failed to build tests' }
     $source = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12')

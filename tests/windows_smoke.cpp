@@ -56,6 +56,30 @@ static void checkRegistration(const fs::path& dir) {
     for (auto ext : setup::kImageTypes) verify(ext, L"ZenithView.Image");
     for (auto ext : setup::kVideoTypes) verify(ext, L"ZenithView.Video");
     check(readText(caps + L"\\FileAssociations", L".mp3").empty(), "audio unchanged");
+#ifdef ZENITH_IPHONE_PACKAGE
+    {
+        const auto exe=setup::InstallDir()+L"\\"+IPhoneBackup::name;
+        const auto link=IPhoneBackup::Shortcut(FOLDERID_Programs);
+        const auto startup=IPhoneBackup::Shortcut(FOLDERID_Startup);
+        check(!fs::exists(exe) && !fs::exists(link) && !fs::exists(startup), "isolated backup files");
+        IPhoneBackup::AfterUpdate();
+        check(!fs::exists(exe), "portable viewer does not install backup");
+        check(fs::is_directory(setup::InstallDir()), "viewer data directory exists");
+        check(IPhoneBackup::Materialize(setup::InstallDir(),{}), "extract embedded Backup");
+        check(IPhoneBackup::Install(), "register Backup");
+        check(fs::exists(link) && !fs::exists(startup), "install shortcut without startup");
+        check(IPhoneBackup::CheckedFile{}.Read(exe)==ZENITH_BACKUP_DIGEST &&
+              IPhoneBackup::InstalledDigest()==ZENITH_BACKUP_DIGEST &&
+              setup::FileVersion(exe)==setup::FileVersion(setup::SelfExe()), "matching embedded backup");
+        check(fs::remove(link) && IPhoneBackup::Install() && !fs::exists(link), "respect removed shortcut");
+        check(IPhoneBackup::Link(link,exe,false) && IPhoneBackup::Uninstall() &&
+              !fs::exists(exe) && !fs::exists(link), "remove companion and own shortcut");
+        check(CopyFileW(setup::SelfExe().c_str(),exe.c_str(),TRUE) && !IPhoneBackup::Install() &&
+              IPhoneBackup::Uninstall() && fs::exists(exe), "keep unrelated executable");
+        check(fs::remove(exe), "clean synthetic backup fixture");
+        std::cout << "OK: independent Backup resource, version, digest, isolated shortcuts and uninstall\n";
+    }
+#endif
     setup::Unregister();
     check(readText(apps, L"ZenithView").empty() && readText(caps, L"ApplicationName").empty(), "unregister");
     check(readText(apps, L"OtherViewer") == original && readText(jpg, L"OtherViewer.Image") == L"existing",
@@ -145,8 +169,8 @@ int wmain(int argc, wchar_t** argv) try {
           !Updates::ClaimCheck(300000,false,299995) && Updates::ClaimCheck(300000,true) &&
           Updates::Write(L"Automatic",L"1"),"manual check and opt out");
     std::cout << "OK: updater resource, 5 s launch, sharing, daily interval and opt out\n";
-    checkRegistration(home);
     check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize COM");
+    checkRegistration(home);
     {
         Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
         check(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,

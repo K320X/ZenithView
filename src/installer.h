@@ -215,7 +215,7 @@ inline std::vector<DWORD> OpenCopies(const std::wstring& exe=InstalledExe()) {
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof(pe);
     for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
-        if (pe.th32ProcessID == GetCurrentProcessId() || _wcsicmp(pe.szExeFile, ZENITH_APP_ID L".exe") != 0) continue;
+        if (pe.th32ProcessID == GetCurrentProcessId() || _wcsicmp(pe.szExeFile, PathFindFileNameW(exe.c_str())) != 0) continue;
         HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
         if (!p) continue;
         std::vector<wchar_t> path(32768);
@@ -530,6 +530,9 @@ inline void DeleteOldLeftovers() {
     FindClose(h);
 }
 
+} // namespace zenith_setup
+#include "iphone_launcher.h"
+namespace zenith_setup {
 enum class InstallStep { Files, Registry, Shortcut };
 inline bool Install(std::wstring& error, void (*report)(HWND,InstallStep)=nullptr, HWND owner=nullptr) {
     if (InstallDir() == L".") { error = L"Windows no dice dónde está la carpeta de tu usuario (LOCALAPPDATA)."; return false; }
@@ -539,6 +542,12 @@ inline bool Install(std::wstring& error, void (*report)(HWND,InstallStep)=nullpt
     Trace("archivos listos");
     if (report) report(owner,InstallStep::Registry);
     if (!Register(error)) return false;
+#if defined(ZENITH_IPHONE_PACKAGE) && !defined(ZENITH_TEST_BUILD)
+    if (!IPhoneBackup::Install()) {
+        error=L"No se ha podido instalar Backup de iPhone. Si está abierto, ciérralo cuando termine y vuelve a intentarlo.";
+        return false;
+    }
+#endif
     Trace("registro listo");
     if (report) report(owner,InstallStep::Shortcut);
     HRESULT hr = CreateStartMenuLink();
@@ -554,6 +563,12 @@ inline bool Uninstall(std::wstring& error) {
     const std::wstring dir = InstallDir(), exe = InstalledExe();
     if (dir == L".") { error = L"Windows no dice dónde está la carpeta de tu usuario (LOCALAPPDATA)."; return false; }
 
+#if defined(ZENITH_IPHONE_PACKAGE) && !defined(ZENITH_TEST_BUILD)
+    if (!IPhoneBackup::Uninstall()) {
+        error=L"Cierra Backup de iPhone cuando termine la operación y vuelve a intentarlo.";
+        return false;
+    }
+#endif
     // The program goes first: if something keeps it from going, its entry in Configuracion stays to try again.
     if (FileExists(exe)) {
         RenameLegacyLink(StartMenuLink(),exe);
@@ -654,7 +669,7 @@ inline bool RunCommand(int argc, wchar_t** argv, int& exitCode) {
         }
     } else {
         const bool sure = silent || Dialogs::Show(nullptr,{Dialogs::Kind::Confirm,L"¿Desinstalar " ZENITH_TITLE L"?",
-            L"Se quitarán la aplicación y sus ajustes. Tus fotos, vídeos y canciones se conservarán.",
+            L"Se quitarán el visor y Backup de iPhone. Tus fotos, vídeos, canciones, copias y perfiles del iPhone se conservarán.",
             L"Desinstalar"})==Dialogs::Accept;
         if (sure && CloseOpenCopies(nullptr, silent, L"Para desinstalarlo hay que cerrar las ventanas que tenga abiertas.")) {
             exitCode = Uninstall(error) ? 0 : 1;

@@ -22,10 +22,35 @@ se usa el compilador de .NET Framework 4.8 de Windows. Se incorpora al ejecutabl
 ```powershell
 $work = Join-Path $env:LOCALAPPDATA 'ZenithView-Dev'
 $llvm = Join-Path $work 'llvm-mingw-20261215-ucrt-x86_64'
-.\build.ps1 -LlvmMingw $llvm -WorkDir $work
+.\tools\build-iphone-trial.ps1 -LlvmMingw $llvm -OutDirectory "$work\backup" -Evidence "$work\evidence"
+.\build.ps1 -LlvmMingw $llvm -WorkDir $work -IPhoneDir "$work\backup"
 .\tests\windows_smoke.ps1 -LlvmMingw $llvm -WorkDir $work
 .\build.ps1 -LlvmMingw $llvm -WorkDir $work -Prueba
 ```
+
+La compilación de Backup requiere PowerShell 7.4, el SDK de Windows con WinSQLite y .NET Framework 4.8.
+Usa carpetas nuevas para los binarios y las capturas del simulador. El script compila y prueba primero
+un teléfono simulado. El ejecutable de distribución integra su propio lector USB. La ventana comprueba
+el lector antes de iniciarlo y mantiene un único proceso por sesión de lectura.
+
+Pruebas adicionales sin teléfono físico
+
+```powershell
+.\tests\iphone_lab.ps1 -LlvmMingw $llvm
+.\tests\iphone_probe.ps1 -LlvmMingw $llvm -Mode Simulate
+node --no-addons tests/iphone_music.cjs
+```
+
+La distribución portátil contiene **ZenithView.exe** y **ZenithViewBackup.exe** en la misma carpeta.
+El recurso 201 del visor contiene una copia idéntica de Backup. Así, los actualizadores anteriores
+siguen recibiendo cuatro archivos de aplicación y tres de motor. Tras una actualización, el visor instalado
+prepara Backup en el siguiente arranque. La copia portátil puede extraerlo al solicitarlo.
+El acceso del menú Inicio se crea al instalar. El inicio automático se configura por separado en Backup.
+La desinstalación conserva perfiles, historial y archivos copiados.
+
+Sin `-IPhoneDir` solo se compila el visor. Usa una carpeta de trabajo separada para esa modalidad.
+`-Prueba` separa los ajustes del visor. Si incluyes el ejecutable real de Backup, comparte los perfiles
+de Backup de esa cuenta. Usa la compilación del simulador para pruebas aisladas.
 
 La prueba requiere FFmpeg con libx264 y libx265 en una de las rutas anteriores, también
 en PATH. Genera fotos JPEG, PNG, BMP y TIFF y dos MP4, uno con orientación de móvil.
@@ -45,6 +70,14 @@ diálogos visibles ni modificar las fotos o vídeos. Prueba la cancelación al s
 captura, pulsar Esc o desactivar la ventana. Con el MP4 comprueba también reproducción, silencio,
 volumen, las cinco velocidades y desplazamiento por la línea de tiempo. Verifica la pausa al pulsar,
 la vista previa, la posición al soltar y la cancelación con Esc o al perder la captura del ratón.
+
+La impresión de fotos usa el panel del visor. Las pruebas abren el menú y Ctrl+P,
+comprueban los ocho valores EXIF, el cambio manual de orientación, los márgenes,
+el tamaño de papel, las copias y la cancelación durante una lectura bloqueada.
+En la compilación de pruebas, GDI dibuja en memoria y la cola se simula, sin llamar
+a `StartDoc`. Para comprobar un controlador concreto hay que contrastar por separado
+la vista previa con la salida de ese controlador.
+
 Comprueba el orden de las ventanas de vídeo, miniatura y tiempo en Windows, la visibilidad
 de los segundos durante la carga y el fundido, los cambios rápidos de dirección sobre la línea
 y el aviso al abrir una copia truncada. Verifica las cuatro esquinas, el tamaño mínimo
@@ -138,11 +171,11 @@ con UpdateChecks como clase de entrada y las mismas referencias .NET de build.ps
 Pasa al verificador la carpeta de paquetes y un ZenithView.exe anterior. Verifica
 la firma, el rechazo de cambios y de versiones repetidas, y la recuperación ante un archivo
 bloqueado en una carpeta temporal. Publica el código correspondiente en main con una etiqueta
-propia como `zenith-v1.0.10`. Usa un número de versión nuevo en cada entrega.
+propia como `zenith-v1.1.0`. Usa un número de versión nuevo en cada entrega.
 
 Prepara un único commit en windows-updates con stable.txt, app.zip, runtime.zip
 y .gitattributes. Publica primero la etiqueta de ese commit con el nombre
-`windows-x64-1.0.10` para la versión 1.0.10, sustituyendo el número en cada entrega.
+`windows-x64-1.1.0` para la versión 1.1.0, sustituyendo el número en cada entrega.
 Comprueba que ambos ZIP de esa etiqueta se pueden descargar y coinciden con las huellas
 firmadas. Después avanza la rama windows-updates hasta el mismo commit. Conserva las etiquetas
 anteriores para las descargas pendientes. Nunca reutilices un número de versión.

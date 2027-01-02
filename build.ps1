@@ -2,7 +2,8 @@
 param(
     [switch]$Prueba,
     [string]$LlvmMingw,
-    [string]$WorkDir
+    [string]$WorkDir,
+    [string]$IPhoneDir
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -21,6 +22,22 @@ if ($Prueba) {
     $define = @("-DZENITH_TEST_BUILD")
 }
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
+if ($IPhoneDir) {
+    $from=Join-Path $IPhoneDir 'ZenithViewBackup.exe'
+    $to=Join-Path $buildDir 'ZenithViewBackup.exe'
+    $version=(Get-Item -LiteralPath $from).VersionInfo
+    if ((Get-Content "$root\src\version.h" -Raw) -notmatch '(?m)^#define ZENITH_VERSION\s+"(\d+\.\d+\.\d+)"' -or
+        $version.ProductName -cne 'ZenithView Backup' -or $version.ProductVersion -ne $Matches[1]) {
+        throw 'Compila primero Backup para la misma versión de ZenithView.'
+    }
+    $hash=(Get-FileHash -LiteralPath $from).Hash
+    Copy-Item -LiteralPath $from -Destination $to -Force
+    if ((Get-FileHash -LiteralPath $to).Hash -ne $hash) { throw 'Copia incompleta de Backup' }
+    $hdr='#define ZENITH_BACKUP_FILE "'+$to.Replace('\','\\')+'"'
+    $hdr+=[Environment]::NewLine+'#define ZENITH_BACKUP_DIGEST L"'+$hash+'"'
+    [IO.File]::WriteAllText((Join-Path $buildDir 'backup-resource.h'),$hdr+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+    $define += '-DZENITH_IPHONE_PACKAGE'
+}
 $binary = Join-Path $buildDir "$name.exe"
 $res = Join-Path $buildDir "$name.res"
 
@@ -86,12 +103,13 @@ try {
         & $rc /nologo /c65001 /i src /i res /i $buildDir @define /fo $res 'res\zenith.rc'
         if ($LASTEXITCODE) { throw "Error de recursos ($LASTEXITCODE)" }
         $libs = @('-ld2d1', '-ldwrite', '-lwindowscodecs', '-ldwmapi', '-lshlwapi', '-lshell32',
-                  '-lcomdlg32', '-lole32', '-loleaut32', '-luser32', '-lgdi32', '-ladvapi32',
+                  '-lcomdlg32', '-lole32', '-loleaut32', '-luser32', '-lgdi32', '-lwinspool', '-ladvapi32',
                   '-lpropsys', '-luuid', '-lcomctl32')
-        & $cxx -std=c++20 -O2 -DNDEBUG -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -fms-extensions -municode -mwindows -static -s @define -I $include 'src\main.cpp' $res @libs -o $binary
+        if ($IPhoneDir) { $libs += '-lbcrypt' }
+        & $cxx -std=c++20 -O2 -DNDEBUG -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -fms-extensions -municode -mwindows -static -s @define -I $include -I $buildDir 'src\main.cpp' $res @libs -o $binary
     } else {
         $obj = Join-Path $buildDir "$name.obj"
-        $cmd = "`"$vcvars`" && rc.exe /nologo /c65001 /i src /i res /i `"$buildDir`" $define /fo `"$res`" res\zenith.rc && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"$include`" /Fo`"$obj`" /Fe`"$binary`" src\main.cpp `"$res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
+        $cmd = "`"$vcvars`" && rc.exe /nologo /c65001 /i src /i res /i `"$buildDir`" $define /fo `"$res`" res\zenith.rc && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"$include`" /I`"$buildDir`" /Fo`"$obj`" /Fe`"$binary`" src\main.cpp `"$res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
         & cmd.exe /d /c $cmd
     }
     if ($LASTEXITCODE) { throw "Error de compilacion ($LASTEXITCODE)" }

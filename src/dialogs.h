@@ -3,8 +3,9 @@
 #include <functional>
 #include <string>
 
+namespace PhotoPrint { class Job; }
 namespace Dialogs {
-enum class Kind { Info, Success, Error, Confirm, Delete, Overwrite, Progress, Accent };
+enum class Kind { Info, Success, Error, Confirm, Delete, Overwrite, Progress, Accent, Print };
 
 // All user decisions are local to the panel. Nothing in a posted window
 // message or the update channel can supply a filename or confirm a deletion.
@@ -15,8 +16,9 @@ struct Prompt {
     std::function<bool(Prompt&)> poll;
     int percent=0;
     unsigned *color=nullptr;
+    PhotoPrint::Job *print=nullptr;
     bool HasCancel() const {
-        return kind==Kind::Confirm || kind==Kind::Delete || kind==Kind::Overwrite || kind==Kind::Accent;
+        return kind==Kind::Confirm || kind==Kind::Delete || kind==Kind::Overwrite || kind==Kind::Accent || kind==Kind::Print;
     }
 };
 enum Result { Cancel, Accept, Alternative };

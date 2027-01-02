@@ -4,6 +4,7 @@
 #include "installer.h"
 #include "dialogs.h"
 #include "accent_picker.h"
+#include "photo_print_panel.h"
 
 namespace Updates {
 
@@ -28,7 +29,10 @@ class Panel {
     bool validHex_=true;
     using Kind=Dialogs::Kind;
     bool Is(Kind kind) const { return prompt_ && prompt_->kind==kind; }
-    float HeightNow() const { return Height+extraHeight_; }
+    PhotoPrint::Controls printing_;
+    float printInset_=0;
+    float WidthNow() const { return Is(Kind::Print) ? PhotoPrint::Controls::Width : Width; }
+    float HeightNow() const { return Is(Kind::Print) ? PhotoPrint::Controls::Height-printInset_ : Height+extraHeight_; }
     Channel channel_,background_,pending_;
     State backgroundState_=State::Checking;
     std::wstring pendingVersion_,step_,installError_;
@@ -67,12 +71,13 @@ class Panel {
         if (!ms) KillTimer(card_.hwnd,1);
         else if (!SetTimer(card_.hwnd,1,ms,nullptr)) {
             motion_=false;
-            if (Is(Kind::Progress)) Close();
+            if (Is(Kind::Progress) || Is(Kind::Print)) Close();
             else if (Busy()) Set(State::Failed);
         }
     }
 
     bool Busy() const {
+        if (Is(Kind::Print)) return prompt_->print->Busy();
         return Is(Kind::Progress) || state_==State::Checking || state_==State::Downloading || state_==State::Verifying;
     }
     bool Offer() const { return state_==State::Offer; }
@@ -88,6 +93,12 @@ class Panel {
     }
     const wchar_t* Third() const { return Is(Kind::Accent) ? L"Paleta…" : L"Sobrescribir"; }
     D2D1_RECT_F Button(int id) const {
+        if (Is(Kind::Print)) {
+            auto r=PhotoPrint::Controls::Button(id);
+            r.top-=printInset_;
+            r.bottom-=printInset_;
+            return r;
+        }
         if (Is(Kind::Accent) && id==3) return D2D1::RectF(207,149,326,181);
         const float y=192+extraHeight_;
         if (Is(Kind::Overwrite)) {
@@ -101,6 +112,7 @@ class Panel {
     int Hit(LPARAM lp) const {
         if (state_==State::Installing) return 0;
         const float x=GET_X_LPARAM(lp)/scale_-Pad,y=GET_Y_LPARAM(lp)/scale_-Pad;
+        if (Is(Kind::Print)) return printing_.Hit(x,y+printInset_);
         for (int id=1; id<=ButtonCount(); ++id)
             if (InButton(Button(id),x,y) && (id!=1 || validHex_)) return id;
         return 0;
@@ -191,6 +203,13 @@ class Panel {
     }
     void Choose(int id) {
         if (state_==State::Installing) return;
+        if (Is(Kind::Print)) {
+            printing_.Choose(owner_,id,focus_);
+            hover_=0;
+            Tick();
+            if (Active() && !motion_) Draw();
+            return;
+        }
         if (prompt_) {
             if (id==3 && Is(Kind::Accent)) {
                 if (auto c=Appearance::PaletteDialog(owner_,style_.accent))
@@ -214,6 +233,11 @@ class Panel {
         } else if (id) Dismiss();
     }
     void Dismiss() {
+        if (Is(Kind::Print)) {
+            prompt_->print->Cancel();
+            Tick();
+            return;
+        }
         if (state_==State::Downloading || state_==State::Verifying) {
             background_.Take(channel_);
             backgroundState_=state_;
@@ -224,7 +248,11 @@ class Panel {
         Close();
     }
     void Tick() {
-        if (Is(Kind::Progress)) {
+        if (Is(Kind::Print)) {
+            const bool busy=Busy();
+            if (!prompt_->print->Poll()) { Close(); return; }
+            if (busy && !Busy() && !motion_) Draw();
+        } else if (Is(Kind::Progress)) {
             if (!prompt_->poll || !prompt_->poll(*prompt_)) { Close(); return; }
             title_=prompt_->title;
         } else if (Busy()) {
@@ -242,8 +270,13 @@ class Panel {
         }
         if (m==WM_SETCURSOR) {
             POINT pt{}; GetCursorPos(&pt); ScreenToClient(h,&pt);
-            SetCursor(LoadCursorW(nullptr,p && p->Hit(MAKELPARAM(pt.x,pt.y)) ? IDC_HAND : IDC_ARROW));
+            const auto target=p ? p->Hit(MAKELPARAM(pt.x,pt.y)) : 0;
+            SetCursor(LoadCursorW(nullptr,target && (!p->Is(Kind::Print) || p->printing_.Clickable(target)) ? IDC_HAND : IDC_ARROW));
             return TRUE;
+        }
+        if (p && p->Is(Kind::Print) && m==WM_MOUSEWHEEL) {
+            p->Wheel(w);
+            return 0;
         }
         if (m==WM_CONTEXTMENU || m==WM_MOUSEWHEEL || m==WM_MOUSEHWHEEL) return 0;
         if (!p) return DefWindowProcW(h,m,w,l); // dimmer
@@ -283,6 +316,10 @@ class Panel {
     // drawn in DIPs, with the selected accent as the light source.
     void Landscape(ID2D1RenderTarget* t,ID2D1SolidColorBrush* b,ULONGLONG now) {
         using namespace D2D1;
+        D2D1_MATRIX_3X2_F origin;
+        t->GetTransform(&origin);
+        const float sx=WidthNow()/Width,sy=Is(Kind::Print) ? .66f : 1.f;
+        if (Is(Kind::Print)) t->SetTransform(Matrix3x2F::Scale(sx,sy)*origin);
         // The sky keeps its own clock through a status change. Only the
         // symbol restarts. Draw the final pose if system animations are off.
         const auto elapsed=motion_ ? now-born_ : 2400ULL;
@@ -301,12 +338,14 @@ class Panel {
             if (elapsed<delay) break;
             const float q=((elapsed-delay)%3420)/3420.f,r=24+36*q;
             b->SetColor(ColorF(color,.36f*Unit(q*10)*std::pow(1-q,1.45f)));
-            t->DrawEllipse(Ellipse(c,r,r),b,.92f);
+            t->DrawEllipse(Ellipse(c,r*sy/sx,r),b,.92f);
         }
         constexpr D2D1_POINT_2F stars[]={{33,50},{91,40},{116,64},{140,27},{232,38},{259,22},
                                          {275,56},{324,33},{65,32},{236,58},{301,42}};
         for (unsigned i=0;i<std::size(stars);++i) {
             const auto p=stars[i];
+            if (Is(Kind::Print))
+                t->SetTransform(Matrix3x2F::Translation(p.x*(sx-1),p.y*(sy-1))*origin);
             const float f=Appearance::StarPulse(elapsed,i);
             b->SetColor(ColorF(Appearance::Mix(color,0xffffff,(unsigned)std::lround(34*f*f)),.2f+.8f*f));
             const float r=.95f*(.75f+.62f*f);
@@ -317,6 +356,7 @@ class Panel {
                 UiIcons::Line(t,b,p.x,p.y-3.2f*s,p.x,p.y+3.2f*s,.9f*s);
             }
         }
+        if (Is(Kind::Print)) t->SetTransform(Matrix3x2F::Scale(sx,sy)*origin);
         auto ridge=[&](std::initializer_list<D2D1_POINT_2F> points,unsigned tint,float edge) {
             Ptr<ID2D1PathGeometry> path;
             Ptr<ID2D1GeometrySink> sink;
@@ -353,6 +393,8 @@ class Panel {
         face({{312,54},{299,64},{290,67},{272,80},{283,78},{271,86},{304,72},{299,71}});
         ridge({{0,85},{16,83},{39,87},{46,86},{65,93},{80,93},{103,99},{121,100},{140,107},
                {185,113},{221,108},{239,101},{256,100},{284,88},{300,91},{321,82},{342,83},{360,77}},0,.16f);
+        if (Is(Kind::Print))
+            t->SetTransform(Matrix3x2F::Scale(sy,sy)*Matrix3x2F::Translation((sx-sy)*180,0)*origin);
         const auto scale=Reveal(age);
         if (scale<=0) return;
         D2D1_MATRIX_3X2_F saved;
@@ -388,7 +430,16 @@ class Panel {
             UiIcons::Line(t,b,x,y,a,d,3.2f);
             for (auto p:{Point2F(x,y),Point2F(a,d)}) t->FillEllipse(Ellipse(p,1.6f,1.6f),b);
         };
-        if (Is(Kind::Delete)) {
+        if (Is(Kind::Print)) {
+            const auto part=[&](float x,float y,float a,float d,float start) {
+                const float f=ease((u-start)/.45f);
+                if (f>0) UiIcons::Line(t,b,x,y,x+(a-x)*f,y+(d-y)*f,2.2f);
+            };
+            part(173,57,173,50,0); part(173,50,187,50,.05f); part(187,50,187,57,.1f);
+            part(168,57,192,57,.1f); part(168,57,168,67,.2f); part(192,57,192,67,.2f);
+            part(168,67,173,67,.3f); part(192,67,187,67,.3f); part(188,61,189,61,.38f);
+            part(173,64,187,64,.4f); part(173,64,173,73,.46f); part(187,64,187,73,.46f); part(173,73,187,73,.55f);
+        } else if (Is(Kind::Delete)) {
             const auto bar=[&](float x,float y,float a,float d,float start) {
                 const float f=ease((u-start)/.52f);
                 if (f>0) UiIcons::Line(t,b,x,y,x+(a-x)*f,y+(d-y)*f,2.f);
@@ -418,18 +469,19 @@ class Panel {
 
     void Draw(ULONGLONG now=ViewerBar::Milliseconds()) {
         using namespace D2D1;
-        if (!Active() || !card_.Begin(factory_,(int)std::lround((Width+2*Pad)*scale_),
+        if (!Active() || !card_.Begin(factory_,(int)std::lround((WidthNow()+2*Pad)*scale_),
                 (int)std::lround((HeightNow()+2*Pad)*scale_),96*scale_,1)) return;
         auto t=card_.rt.Get();
         auto b=card_.brush.Get();
         t->SetTransform(Matrix3x2F::Translation(Pad,Pad));
         for (int i=1;i<=12;++i) {
             b->SetColor(ColorF(0x000000,.042f-.0028f*i));
-            t->FillRoundedRectangle(RoundedRect(RectF(-i,3-i,Width+i,HeightNow()+3+i),16+i,16+i),b);
+            t->FillRoundedRectangle(RoundedRect(RectF(-i,3-i,WidthNow()+i,HeightNow()+3+i),16+i,16+i),b);
         }
-        auto box=RoundedRect(RectF(0,0,Width,HeightNow()),16,16);
+        auto box=RoundedRect(RectF(0,0,WidthNow(),HeightNow()),16,16);
         b->SetColor(ColorF(0x1c1c1c)); t->FillRoundedRectangle(box,b);
-        Landscape(t,b,now);
+        if (!printInset_) Landscape(t,b,now);
+        t->SetTransform(Matrix3x2F::Translation(Pad,Pad));
         b->SetColor(ColorF(0xffffff,.16f)); t->DrawRoundedRectangle(box,b,1);
         auto text=[&](const std::wstring& s,auto font,D2D1_RECT_F bounds,unsigned rgb) {
             b->SetColor(ColorF(rgb));
@@ -440,7 +492,13 @@ class Panel {
         const bool downloading=state_==State::Downloading || installing;
         const bool failure=state_==State::InstallError;
         const bool single=!downloading && !destination && !failure && detail_.find(L'\n')==std::wstring::npos;
-        if (prompt_) {
+        if (Is(Kind::Print)) {
+            if (!printInset_) text(title_,heading_.Get(),RectF(6,73,WidthNow()-6,102),0xf7f7f7);
+            else text(title_,label_.Get(),RectF(22,12,304,42),0xf7f7f7);
+            t->SetTransform(Matrix3x2F::Translation(Pad,Pad-printInset_));
+            printing_.Draw(t,b,pathFont_.Get(),reasonFont_.Get(),style_.accent,hover_,keyboard_ ? focus_ : 0,press_,printInset_>0);
+            t->SetTransform(Matrix3x2F::Translation(Pad,Pad));
+        } else if (prompt_) {
             text(title_,heading_.Get(),RectF(6,111,Width-6,141),0xf7f7f7);
             if (Is(Kind::Delete)) {
                 text(detail_,pathFont_.Get(),RectF(16,141,344,162),0xf2f2f2);
@@ -484,7 +542,8 @@ class Panel {
         for (int id=1;!installing && id<=ButtonCount();++id) {
             auto r=Button(id);
             auto btn=RoundedRect(r,8,8);
-            unsigned bg=id==1 && !Busy() && validHex_ ? style_.accent : 0x343434;
+            const bool valid=Is(Kind::Print) ? printing_.CanPrint() : validHex_;
+            unsigned bg=id==1 && !Busy() && valid ? style_.accent : 0x343434;
             if (hover_==id && press_.CanHighlight(id))
                 bg=Appearance::Mix(bg,Appearance::Ink(bg),press_.Pressed(id) ? 18 : 9);
             b->SetColor(ColorF(bg)); t->FillRoundedRectangle(btn,b);
@@ -496,7 +555,7 @@ class Panel {
                 t->DrawRoundedRectangle(btn,b,1.f);
             }
             const auto title=id==1 ? action_.c_str() : id==2 ? Secondary() : Third();
-            text(title,label_.Get(),r,id==1 && !validHex_ ? 0x909090 : Appearance::Ink(bg));
+            text(title,label_.Get(),r,id==1 && !valid ? 0x909090 : Appearance::Ink(bg));
         }
         card_.EndAndPresent();
     }
@@ -520,6 +579,7 @@ public:
                         float dpi,const Appearance::Style& style,Dialogs::Prompt& prompt,bool standalone=false) {
         if (Active() || prompt_ || !IsWindow(owner)) return Dialogs::Cancel;
         prompt_=&prompt;
+        if (Is(Kind::Print)) printing_.Attach(prompt.print);
         result_=Dialogs::Cancel;
         const auto focus=GetFocus();
         if (Open(owner,factory,write,dpi,style,State::Dialog)) {
@@ -556,6 +616,7 @@ public:
                     break;
                 }
                 if (msg.hwnd==owner || IsChild(owner,msg.hwnd)) {
+                    if (Is(Kind::Print) && msg.message==WM_MOUSEWHEEL) { Wheel(msg.wParam); continue; }
                     if (msg.message==WM_KEYDOWN && (msg.hwnd!=edit_ || msg.wParam==VK_RETURN ||
                             msg.wParam==VK_TAB || msg.wParam==VK_ESCAPE)) {
                         Key(msg.wParam,msg.lParam);
@@ -568,6 +629,8 @@ public:
             }
         }
         Close();
+        if (Is(Kind::Print)) printing_.Attach(nullptr);
+        printInset_=0;
         prompt_=nullptr;
         extraHeight_=0;
         validHex_=true;
@@ -677,8 +740,23 @@ public:
         card_.Release();
         if (IsWindow(owner_)) InvalidateRect(owner_,nullptr,FALSE);
     }
+    void Wheel(WPARAM wp) {
+        if (press_.Active()) return;
+        printing_.Scroll(GET_WHEEL_DELTA_WPARAM(wp));
+        hover_=0;
+        Draw();
+    }
     void Key(WPARAM key,LPARAM flags) {
-        if (state_==State::Installing || (flags & (1L<<30))) return;
+        const bool moveInList=Is(Kind::Print) && (key==VK_UP || key==VK_DOWN || key==VK_PRIOR || key==VK_NEXT);
+        if (state_==State::Installing || (!moveInList && (flags & (1L<<30)))) return;
+        if (Is(Kind::Print)) {
+            if (press_.Active()) { Cancel(); return; }
+            keyboard_=true;
+            hover_=0;
+            const int id=printing_.Key(key,focus_);
+            if (id) Choose(id); else Draw();
+            return;
+        }
         if (key==VK_ESCAPE) Dismiss();
         else if (edit_ && GetFocus()==edit_ && key==VK_RETURN) Choose(1);
         else if (key==VK_RETURN || key==VK_SPACE) Choose(focus_);
@@ -702,8 +780,11 @@ public:
         RECT rc{};
         GetClientRect(owner_,&rc);
         if (!rc.right || !rc.bottom) return;
-        scale_=std::min({dpi/96,rc.right/(Width+2*Pad),rc.bottom/(HeightNow()+2*Pad)});
-        const int w=(int)std::lround((Width+2*Pad)*scale_),h=(int)std::lround((HeightNow()+2*Pad)*scale_);
+        // Keep the controls legible at the viewer's minimum 528 × 297.
+        // Move the title above the sheet, without moving the viewer.
+        printInset_=Is(Kind::Print) && rc.bottom<380*dpi/96 ? 92.f : 0.f;
+        scale_=std::min({dpi/96,rc.right/(WidthNow()+2*Pad),rc.bottom/(HeightNow()+2*Pad)});
+        const int w=(int)std::lround((WidthNow()+2*Pad)*scale_),h=(int)std::lround((HeightNow()+2*Pad)*scale_);
         SetWindowPos(shade_,HWND_TOP,0,0,rc.right,rc.bottom,SWP_NOACTIVATE | SWP_SHOWWINDOW);
         SetWindowPos(card_.hwnd,HWND_TOP,(rc.right-w)/2,(rc.bottom-h)/2,w,h,SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if (edit_) {

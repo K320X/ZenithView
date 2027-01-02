@@ -1,6 +1,6 @@
 # Guía de ZenithView para Windows
 
-[Portada](../README.md) · [Descargas](https://github.com/K320X/ZenithView/releases) · [Subcarpetas](#ver-fotos-de-subcarpetas) · [Edición](#girar-y-voltear) · [Música](#escuchar-audio) · [Actualizaciones](#actualizaciones-de-windows) · [Atajos](#atajos)
+[Portada](../README.md) · [Descargas](https://github.com/K320X/ZenithView/releases) · [Backup de iPhone](#backup-de-iphone) · [Subcarpetas](#ver-fotos-de-subcarpetas) · [Edición](#girar-y-voltear) · [Música](#escuchar-audio) · [Actualizaciones](#actualizaciones-de-windows) · [Atajos](#atajos)
 
 ## Instalación y uso portátil
 
@@ -18,7 +18,7 @@ certificado Authenticode. El canal de actualizaciones tiene su propia firma.
 
 ## Primeros pasos
 
-![Inicio de ZenithView con el paisaje de montaña y las opciones Abrir archivo e Instalar](inicio.png)
+![Inicio de ZenithView con el paisaje de montaña y Abrir archivo, Abrir Backup de iPhone e Instalar ZenithView](inicio.png)
 
 Las estrellas de la bienvenida tintinean al ritmo de las pantallas de actualización.
 El brillo cambia menos en las grandes. La animación se detiene al minimizar, abrir un
@@ -73,6 +73,72 @@ la imagen a resolución completa con el giro y el espejo aplicados. En vídeo co
 original para pegarlo en una carpeta o adjuntarlo. **Información** (I) muestra el panel lateral.
 Su botón **Copiar** copia los datos como texto. Las fotos muestran los datos EXIF disponibles.
 En vídeo se muestran dimensiones, duración, códecs, frecuencia y datos de grabación cuando existen.
+
+## Backup de iPhone
+
+Abre **ZenithViewBackup.exe** o elige **Abrir Backup de iPhone** en la bienvenida o en **Más**.
+Puedes cerrar el visor y seguir usando Backup. Si actualizas desde la 1.0.10, abre el visor actualizado
+una vez para que prepare el nuevo ejecutable. En modo portátil, conserva juntos los archivos del ZIP.
+
+1. Conecta el iPhone por USB, desbloquéalo y permite el acceso. Al reconocerlo por primera vez,
+   Backup te pedirá un perfil y una carpeta local NTFS. Cada teléfono puede tener su propio destino.
+2. En **Fototeca** puedes abrir y marcar elementos mientras se lee la lista. Con **Ctrl** y arrastre
+   seleccionas un bloque. Si empiezas sobre un elemento marcado, quitas marcas. También puedes visitar
+   **Resumen**, **Historial** y **Ajustes**. Espera al final de la lectura para copiar o eliminar.
+3. En **Resumen**, **Solo nuevos** omite lo ya importado. **Recuperar faltantes** busca también
+   copias que ya no están en el PC. **Completa** vuelve a comprobar toda la selección disponible.
+   Consulta **Historial** para revisar el resultado.
+
+Windows muestra los archivos que el iPhone expone por USB. El total puede diferir del de Fotos.
+Los filtros de posibles capturas o grabaciones son estimaciones. Revisa las fotos una por una
+antes de borrar. La copia de fotos y vídeos no sustituye a una copia completa del teléfono.
+
+### Copia automática
+
+En **Ajustes**, activa **Iniciar Backup con Windows** para arrancar solo Backup minimizado.
+Activa también **Copia automática por USB** en el perfil del iPhone que quieras copiar. Si ese teléfono
+ya está conectado al iniciar sesión, Backup comprobará los archivos nuevos. Si Windows pide acceso,
+desbloquéalo. Ambas opciones son voluntarias. Ninguna elimina archivos automáticamente.
+
+### Eliminar del iPhone
+
+Al terminar el listado, selecciona los archivos y pulsa **Eliminar**. Comprueba los nombres, cuántos
+no constan como copiados al PC y si hay archivos asociados. El historial y el tamaño de una copia
+no garantizan que puedas abrirla. Revisa el archivo del PC antes de continuar.
+
+**El borrado por USB puede ser irreversible.** No cuentes con recuperar el archivo desde «Eliminado».
+Si usas Fotos en iCloud, el borrado puede afectar a otros dispositivos. Cancelar es la opción inicial.
+Para continuar debes marcar la casilla de confirmación y pulsar la acción de eliminar.
+Si la conexión se interrumpe, revisa qué queda en el teléfono antes de repetir. La versión 1.1.0
+se ha probado con borrados simulados. Para la primera prueba usa una foto prescindible sin editar.
+
+### Descargar música al ordenador
+
+En **Música**, elige los MP3 o WAV que quieras copiar al PC. Esta sección solo descarga archivos
+locales accesibles en el iPhone. No sincroniza, añade ni elimina canciones. Requiere el servicio USB
+de Apple y Node.js x64 instalado en Archivos de programa. Cierra iTunes antes de usarla.
+
+## Herramientas del visor
+
+### Imprimir una foto
+
+Haz clic derecho en la foto y elige **Imprimir…**. También puedes pulsar **Ctrl+P**
+o entrar por **Más (···)**. La vista previa muestra la hoja y el tamaño que tendrá
+la foto, en milímetros. ZenithView elige **Vertical** u **Horizontal** según cómo
+se ve la imagen, incluso si la has girado. Puedes cambiar la orientación de la
+hoja sin girar la foto. Si la impresora rechaza el cambio, la vista previa conserva
+la orientación disponible y se mantiene tu elección al pasar a otra impresora.
+En papel cuadrado ambas orientaciones son equivalentes. Cada foto empieza con su
+propia orientación automática.
+
+Elige la impresora, el papel y las copias. **Ajustar al papel** centra la foto
+completa en el área imprimible. Si eliges **Hasta 10 × 15 cm**, por ejemplo,
+ningún lado supera esas medidas. Se conserva la proporción y pueden quedar márgenes.
+**Opciones avanzadas…** abre los ajustes del controlador de Windows para esta impresión.
+
+Pulsa **Imprimir** cuando la vista previa esté a tu gusto. Una impresora virtual
+puede pedirte dónde guardar el archivo. **Esc** permite salir sin imprimir antes
+de confirmar. Si el trabajo ya se ha enviado, revisa la cola de Windows.
 
 ### Ver fotos de subcarpetas
 
@@ -317,7 +383,7 @@ puedes quitarlo en **Aplicaciones instaladas**. La desinstalación también reti
 | C | Recortar | S / A | Cambiar subtítulos / audio |
 | Ctrl+C | Copiar imagen | Ctrl+C | Copiar archivo de vídeo |
 | T | Fondo de transparencia | M | Silenciar |
-| | | , . | Fotograma anterior / siguiente |
+| Ctrl+P | Vista previa e impresión | , . | Fotograma anterior / siguiente |
 | Ctrl+Z | Deshacer giro o espejo | Ctrl+Z | Deshacer giro o invertir de nuevo |
 | Ctrl+Mayús+S | Exportar cambios de vista | Mayús + , . | Más lenta / más rápida |
 | | | Re Pág / Av Pág | Archivo anterior / siguiente |
@@ -335,6 +401,8 @@ En unidades sin Papelera, el borrado puede ser definitivo. Si abres otra canció
 decides si borrar la anterior, se cancela la confirmación.
 
 ## Créditos de las capturas
+
+La bienvenida y el resumen de Backup corresponden a ZenithView 1.1.0. El iPhone, el perfil y los archivos del resumen son simulados.
 
 Las cinco capturas de la galería y el reproductor de la [portada](../README.md) muestran la interfaz de
 ZenithView 1.0.7 para Windows, renderizada con archivos de ejemplo. Los títulos, álbumes y artistas son ficticios.
