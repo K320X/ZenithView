@@ -1,10 +1,9 @@
 # Créditos y licencias de terceros
 
 ZenithView se distribuye bajo GPL-3.0-or-later.
+Su base inicial fue [Pachiri 1.0.1](https://github.com/dusthandler/Pachiri/tree/v1.0.1), de DustHandler.
 
 ## Windows
-
-La edición inicial de ZenithView para Windows se basó en [Pachiri 1.0.1](https://github.com/K320X/ZenithView/tree/5671bf15f90895de58129b5b2b30c749142dc2b5), de DustHandler.
 
 Junto a `ZenithView.exe` se distribuyen, sin modificar,
 **`libmpv-2.dll`** (el motor de reproducción que ZenithView carga al abrir un vídeo) y
