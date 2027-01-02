@@ -172,7 +172,7 @@ de `res/icons/hicolor/` deben coincidir. Esta edición queda fuera del canal de 
 
 ### Revisión de cambios externos
 
-Consulta el [origen del proyecto](../README.md#origen-y-licencia) para comparar el código con
+Consulta los [créditos de Windows](../THIRD_PARTY_NOTICES.md#windows) para comparar el código con
 la revisión inicial `5671bf1`. Si ya tienes configurado el remoto de lectura `upstream`,
 `git fetch upstream --tags` permite revisar otras versiones. Evalúa cada cambio en una rama de
 prueba y comprueba el instalador, las dependencias, la navegación y las actualizaciones antes

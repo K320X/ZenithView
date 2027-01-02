@@ -16,7 +16,7 @@
   <a href="docs/guia.md">Guía de uso</a> ·
   <a href="docs/guia.md#atajos">Atajos</a> ·
   <a href="docs/desarrollo.md">Desarrollo</a> ·
-  <a href="#origen-y-licencia">GPL-3.0-or-later</a>
+  <a href="#licencia">GPL-3.0-or-later</a>
 </p>
 
 ![ZenithView con una foto de los Alpes al atardecer, la barra de herramientas y siete miniaturas](docs/fotos.png)
@@ -85,10 +85,11 @@ En **Más → Actualizaciones** puedes consultar la versión y elegir si quieres
 El ejecutable carece de certificado Authenticode. El actualizador comprueba la firma del manifiesto
 y las huellas SHA-256 de los archivos. [Cómo funcionan las actualizaciones](docs/guia.md#actualizaciones-de-windows).
 
-## Origen y licencia
+<a name="origen-y-licencia"></a>
 
-La edición de Windows de ZenithView parte de [Pachiri 1.0.1 de DustHandler](https://github.com/K320X/ZenithView/tree/5671bf15f90895de58129b5b2b30c749142dc2b5).
+## Licencia
+
+ZenithView se distribuye bajo la **[GNU GPL versión 3 o posterior](LICENSE)**.
 K320X mantiene y modifica la edición de Windows desde el 29 de diciembre de 2026.
-Se distribuye bajo la **[GNU GPL versión 3 o posterior](LICENSE)**.
 
-[Avisos de terceros](THIRD_PARTY_NOTICES.md) · [Créditos de las capturas](docs/guia.md#créditos-de-las-capturas)
+[Créditos y licencias de terceros](THIRD_PARTY_NOTICES.md) · [Créditos de las capturas](docs/guia.md#créditos-de-las-capturas)
