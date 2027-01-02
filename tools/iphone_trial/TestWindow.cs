@@ -169,6 +169,7 @@ internal sealed partial class Trial {
     }
     void CheckStartup(string dir){
         var link=WindowsStartup.Shortcut;
+        Check(window.Title=="Zenith Backup" && Path.GetFileName(link)=="Zenith Backup.lnk","Backup identity");
         Check(Path.GetDirectoryName(link)==Path.GetFullPath("StartupSandbox") && !File.Exists(link),"sandbox startup only");
         Press("GoSettings");
         var box=Part<CheckBox>("StartWithWindows");

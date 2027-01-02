@@ -1,6 +1,6 @@
 # Guía de ZenithView para Windows
 
-[Portada](../README.md) · [Descargas](https://github.com/K320X/ZenithView/releases) · [Backup de iPhone](#backup-de-iphone) · [Subcarpetas](#ver-fotos-de-subcarpetas) · [Edición](#girar-y-voltear) · [Música](#escuchar-audio) · [Actualizaciones](#actualizaciones-de-windows) · [Atajos](#atajos)
+[Portada](../README.md) · [Descargas](https://github.com/K320X/ZenithView/releases) · [Zenith Backup](#zenith-backup-para-iphone) · [Subcarpetas](#ver-fotos-de-subcarpetas) · [Edición](#girar-y-voltear) · [Música](#escuchar-audio) · [Actualizaciones](#actualizaciones-de-windows) · [Atajos](#atajos)
 
 ## Instalación y uso portátil
 
@@ -18,7 +18,7 @@ certificado Authenticode. El canal de actualizaciones tiene su propia firma.
 
 ## Primeros pasos
 
-![Inicio de ZenithView con el paisaje de montaña y Abrir archivo, Abrir Backup de iPhone e Instalar ZenithView](inicio.png)
+![Inicio de ZenithView con el paisaje de montaña y Abrir archivo, Abrir Zenith Backup e Instalar ZenithView](inicio.png)
 
 Las estrellas de la bienvenida tintinean al ritmo de las pantallas de actualización.
 El brillo cambia menos en las grandes. La animación se detiene al minimizar, abrir un
@@ -74,9 +74,9 @@ original para pegarlo en una carpeta o adjuntarlo. **Información** (I) muestra 
 Su botón **Copiar** copia los datos como texto. Las fotos muestran los datos EXIF disponibles.
 En vídeo se muestran dimensiones, duración, códecs, frecuencia y datos de grabación cuando existen.
 
-## Backup de iPhone
+## Zenith Backup para iPhone
 
-Abre **ZenithViewBackup.exe** o elige **Abrir Backup de iPhone** en la bienvenida o en **Más**.
+Abre **Zenith Backup.exe** o elige **Abrir Zenith Backup** en la bienvenida o en **Más**.
 Puedes cerrar el visor y seguir usando Backup. Si actualizas desde la 1.0.10, abre el visor actualizado
 una vez para que prepare el nuevo ejecutable. En modo portátil, conserva juntos los archivos del ZIP.
 
@@ -95,7 +95,7 @@ antes de borrar. La copia de fotos y vídeos no sustituye a una copia completa d
 
 ### Copia automática
 
-En **Ajustes**, activa **Iniciar Backup con Windows** para arrancar solo Backup minimizado.
+En **Ajustes**, activa **Iniciar Zenith Backup con Windows** para arrancar solo Backup minimizado.
 Activa también **Copia automática por USB** en el perfil del iPhone que quieras copiar. Si ese teléfono
 ya está conectado al iniciar sesión, Backup comprobará los archivos nuevos. Si Windows pide acceso,
 desbloquéalo. Ambas opciones son voluntarias. Ninguna elimina archivos automáticamente.
@@ -109,7 +109,7 @@ no garantizan que puedas abrirla. Revisa el archivo del PC antes de continuar.
 **El borrado por USB puede ser irreversible.** No cuentes con recuperar el archivo desde «Eliminado».
 Si usas Fotos en iCloud, el borrado puede afectar a otros dispositivos. Cancelar es la opción inicial.
 Para continuar debes marcar la casilla de confirmación y pulsar la acción de eliminar.
-Si la conexión se interrumpe, revisa qué queda en el teléfono antes de repetir. La versión 1.1.0
+Si la conexión se interrumpe, revisa qué queda en el teléfono antes de repetir. La versión 1.1.1
 se ha probado con borrados simulados. Para la primera prueba usa una foto prescindible sin editar.
 
 ### Descargar música al ordenador
@@ -402,7 +402,7 @@ decides si borrar la anterior, se cancela la confirmación.
 
 ## Créditos de las capturas
 
-La bienvenida y el resumen de Backup corresponden a ZenithView 1.1.0. El iPhone, el perfil y los archivos del resumen son simulados.
+La bienvenida y el resumen de Backup corresponden a ZenithView 1.1.1. El iPhone, el perfil y los archivos del resumen son simulados.
 
 Las cinco capturas de la galería y el reproductor de la [portada](../README.md) muestran la interfaz de
 ZenithView 1.0.7 para Windows, renderizada con archivos de ejemplo. Los títulos, álbumes y artistas son ficticios.

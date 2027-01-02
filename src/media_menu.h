@@ -26,7 +26,7 @@ inline bool Pinned(HWND owner) {
 
 inline void AddWindowOptions(HMENU menu,HWND owner,bool backup) {
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-    if (backup) AppendMenuW(menu,MF_STRING,OpenIPhone,L"Abrir Backup de iPhone");
+    if (backup) AppendMenuW(menu,MF_STRING,OpenIPhone,L"Abrir Zenith Backup");
     AppendMenuW(menu,MF_STRING|(Pinned(owner) ? MF_CHECKED : 0),PinWindow,L"Fijar siempre encima");
     HMENU sub=CreatePopupMenu();
     if (!sub) return;

@@ -38,13 +38,13 @@ public static class ZenithReleaseResource {
 }
 '@
 }
-$backup=Get-Item -LiteralPath (Join-Path $root 'ZenithViewBackup.exe')
+$backup=Get-Item -LiteralPath (Join-Path $root 'Zenith Backup.exe')
 $sha=[Security.Cryptography.SHA256]::Create()
 try {
     $payload=[ZenithReleaseResource]::Read($app.FullName,201)
     $digest=[BitConverter]::ToString($sha.ComputeHash($payload)).Replace('-','')
     if ($backup.VersionInfo.ProductVersion -cne $version -or
-        $backup.VersionInfo.ProductName -cne 'ZenithView Backup' -or
+        $backup.VersionInfo.ProductName -cne 'Zenith Backup' -or
         $digest -cne (Get-FileHash -LiteralPath $backup.FullName -Algorithm SHA256).Hash) {
         throw 'Embedded Backup does not match the tested standalone build'
     }

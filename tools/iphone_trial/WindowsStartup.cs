@@ -8,7 +8,7 @@ using System.Windows.Controls;
 // commands are embedded in it. Never take over an unrelated shortcut.
 internal static class WindowsStartup {
     public const string Argument="--startup";
-    const string Marker="ZenithView · Backup de iPhone";
+    const string Marker="Zenith Backup";
     static readonly string Exe=Assembly.GetExecutingAssembly().Location;
     static string DirectoryPath {
         get {
@@ -23,7 +23,7 @@ internal static class WindowsStartup {
         get {
             string dir=DirectoryPath;
             if(String.IsNullOrEmpty(dir) || !Path.IsPathRooted(dir))throw new IOException();
-            return Path.Combine(dir,"ZenithView - Backup de iPhone.lnk");
+            return Path.Combine(dir,"Zenith Backup.lnk");
         }
     }
     static bool Inspect(string path,string createTarget=null){

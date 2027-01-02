@@ -544,7 +544,7 @@ inline bool Install(std::wstring& error, void (*report)(HWND,InstallStep)=nullpt
     if (!Register(error)) return false;
 #if defined(ZENITH_IPHONE_PACKAGE) && !defined(ZENITH_TEST_BUILD)
     if (!IPhoneBackup::Install()) {
-        error=L"No se ha podido instalar Backup de iPhone. Si está abierto, ciérralo cuando termine y vuelve a intentarlo.";
+        error=L"No se ha podido instalar Zenith Backup. Si está abierto, ciérralo cuando termine y vuelve a intentarlo.";
         return false;
     }
 #endif
@@ -565,7 +565,7 @@ inline bool Uninstall(std::wstring& error) {
 
 #if defined(ZENITH_IPHONE_PACKAGE) && !defined(ZENITH_TEST_BUILD)
     if (!IPhoneBackup::Uninstall()) {
-        error=L"Cierra Backup de iPhone cuando termine la operación y vuelve a intentarlo.";
+        error=L"Cierra Zenith Backup cuando termine la operación y vuelve a intentarlo.";
         return false;
     }
 #endif
@@ -669,7 +669,7 @@ inline bool RunCommand(int argc, wchar_t** argv, int& exitCode) {
         }
     } else {
         const bool sure = silent || Dialogs::Show(nullptr,{Dialogs::Kind::Confirm,L"¿Desinstalar " ZENITH_TITLE L"?",
-            L"Se quitarán el visor y Backup de iPhone. Tus fotos, vídeos, canciones, copias y perfiles del iPhone se conservarán.",
+            L"Se quitarán el visor y Zenith Backup. Tus fotos, vídeos, canciones, copias y perfiles del iPhone se conservarán.",
             L"Desinstalar"})==Dialogs::Accept;
         if (sure && CloseOpenCopies(nullptr, silent, L"Para desinstalarlo hay que cerrar las ventanas que tenga abiertas.")) {
             exitCode = Uninstall(error) ? 0 : 1;

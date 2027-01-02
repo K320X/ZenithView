@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/K320X/ZenithView/releases/download/zenith-v1.1.0/ZenithView-1.1.0-Windows-x64.zip">Descargar ZenithView 1.1.0 para Windows x64</a></strong><br>
+  <strong><a href="https://github.com/K320X/ZenithView/releases/download/zenith-v1.1.1/ZenithView-1.1.1-Windows-x64.zip">Descargar ZenithView 1.1.1 para Windows x64</a></strong><br>
   <a href="https://github.com/K320X/ZenithView/releases">Versiones</a> ·
-  <a href="#backup-de-iphone">Backup de iPhone</a> ·
+  <a href="#zenith-backup-para-iphone">Zenith Backup</a> ·
   <a href="#modo-compacto">Modo compacto</a> ·
   <a href="docs/guia.md">Guía de uso</a> ·
   <a href="docs/guia.md#atajos">Atajos</a> ·
@@ -35,16 +35,16 @@ elige la carpeta que las contiene. ZenithView las reúne en una sola galería y 
 Para imprimir, pulsa **Ctrl+P** o haz clic derecho en la foto y elige **Imprimir**.
 Comprueba el encuadre en la vista previa y elige impresora, papel, orientación y copias.
 
-## Backup de iPhone
+## Zenith Backup para iPhone
 
-Abre **ZenithViewBackup.exe** por separado o elige **Más → Abrir Backup de iPhone**.
+Abre **Zenith Backup.exe** por separado o elige **Más → Abrir Zenith Backup**.
 Puedes seguir usando el visor mientras copias fotos y vídeos por USB. Cada iPhone tiene
 su propio perfil, destino e historial. Si quieres que la copia empiece al conectar el teléfono,
 activa la copia automática de ese perfil y el inicio de Backup con Windows.
 
 ![Resumen de un iPhone de ejemplo, con el destino de las copias y los archivos nuevos](docs/iphone.png)
 
-Consulta [cómo guardar fotos, descargar música y eliminar archivos del iPhone](docs/guia.md#backup-de-iphone)
+Consulta [cómo guardar fotos, descargar música y eliminar archivos del iPhone](docs/guia.md#zenith-backup-para-iphone)
 antes de borrar originales. El borrado por USB puede ser irreversible.
 
 ## Encuentra un momento del vídeo
@@ -94,7 +94,7 @@ o elige entre el modo aleatorio, repetir la lista y repetir una sola pista.
 3. Si quieres tenerlo en Inicio y en «Abrir con», pulsa **Instalar ZenithView** en la [pantalla de bienvenida](docs/guia.md#primeros-pasos). Tú eliges las aplicaciones predeterminadas en Windows.
 
 <p align="center">
-  <img src="docs/inicio.png" width="640" alt="Bienvenida de ZenithView con Abrir archivo, Abrir Backup de iPhone e Instalar ZenithView">
+  <img src="docs/inicio.png" width="640" alt="Bienvenida de ZenithView con Abrir archivo, Abrir Zenith Backup e Instalar ZenithView">
 </p>
 
 En **Más → Actualizaciones** puedes consultar la versión y elegir si quieres que se actualice al cerrar.

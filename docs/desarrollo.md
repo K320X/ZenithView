@@ -41,7 +41,7 @@ Pruebas adicionales sin teléfono físico
 node --no-addons tests/iphone_music.cjs
 ```
 
-La distribución portátil contiene **ZenithView.exe** y **ZenithViewBackup.exe** en la misma carpeta.
+La distribución portátil contiene **ZenithView.exe** y **Zenith Backup.exe** en la misma carpeta.
 El recurso 201 del visor contiene una copia idéntica de Backup. Así, los actualizadores anteriores
 siguen recibiendo cuatro archivos de aplicación y tres de motor. Tras una actualización, el visor instalado
 prepara Backup en el siguiente arranque. La copia portátil puede extraerlo al solicitarlo.
@@ -171,11 +171,11 @@ con UpdateChecks como clase de entrada y las mismas referencias .NET de build.ps
 Pasa al verificador la carpeta de paquetes y un ZenithView.exe anterior. Verifica
 la firma, el rechazo de cambios y de versiones repetidas, y la recuperación ante un archivo
 bloqueado en una carpeta temporal. Publica el código correspondiente en main con una etiqueta
-propia como `zenith-v1.1.0`. Usa un número de versión nuevo en cada entrega.
+propia como `zenith-v1.1.1`. Usa un número de versión nuevo en cada entrega.
 
 Prepara un único commit en windows-updates con stable.txt, app.zip, runtime.zip
 y .gitattributes. Publica primero la etiqueta de ese commit con el nombre
-`windows-x64-1.1.0` para la versión 1.1.0, sustituyendo el número en cada entrega.
+`windows-x64-1.1.1` para la versión 1.1.1, sustituyendo el número en cada entrega.
 Comprueba que ambos ZIP de esa etiqueta se pueden descargar y coinciden con las huellas
 firmadas. Después avanza la rama windows-updates hasta el mismo commit. Conserva las etiquetas
 anteriores para las descargas pendientes. Nunca reutilices un número de versión.

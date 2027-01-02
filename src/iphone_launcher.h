@@ -8,8 +8,8 @@
 // signed viewer and materialize it locally, without running it at install.
 namespace IPhoneBackup {
 using namespace zenith_setup;
-inline constexpr wchar_t name[]=L"ZenithViewBackup.exe";
-inline constexpr wchar_t linkName[]=L"ZenithView - Backup de iPhone.lnk";
+inline constexpr wchar_t name[]=L"Zenith Backup.exe";
+inline constexpr wchar_t linkName[]=L"Zenith Backup.lnk";
 inline constexpr wchar_t stamp[]=L"BackupSHA256";
 
 struct CheckedFile {
@@ -114,14 +114,14 @@ inline bool Link(const std::wstring& path,const std::wstring& exe,bool remove,bo
            FAILED(sl->GetPath(target,(int)std::size(target),nullptr,SLGP_RAWPATH)) ||
            FAILED(sl->GetArguments(args,512)) || FAILED(sl->GetDescription(description,512)) ||
            _wcsicmp(target,exe.c_str()) || wcscmp(args,startup?L"--startup":L"") ||
-           wcscmp(description,L"ZenithView · Backup de iPhone"))return true;
+           wcscmp(description,L"Zenith Backup"))return true;
         file.Reset();sl.Reset();
         return DeleteFileW(path.c_str())!=FALSE;
     }
     if(flags!=INVALID_FILE_ATTRIBUTES)return true;
     return SUCCEEDED(sl->SetPath(exe.c_str())) &&
            SUCCEEDED(sl->SetWorkingDirectory(FolderOf(exe).c_str())) &&
-           SUCCEEDED(sl->SetDescription(L"ZenithView · Backup de iPhone")) &&
+           SUCCEEDED(sl->SetDescription(L"Zenith Backup")) &&
            SUCCEEDED(file->Save(path.c_str(),TRUE));
 }
 
@@ -166,7 +166,8 @@ inline bool Open(){
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION process{};
     // No automatic action is passed when the user opens the application.
-    if(!CreateProcessW(exe.c_str(),nullptr,nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&si,&process))return false;
+    std::wstring command=L"\""+exe+L"\"";
+    if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&si,&process))return false;
     CloseHandle(process.hThread);CloseHandle(process.hProcess);
     return true;
 }

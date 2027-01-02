@@ -56,16 +56,16 @@ try {
     @"
 using System.Reflection;
 [assembly: AssemblyCompany("K320X")]
-[assembly: AssemblyProduct("ZenithView Backup")]
+[assembly: AssemblyProduct("Zenith Backup")]
 [assembly: AssemblyVersion("$v.0")]
 [assembly: AssemblyFileVersion("$v.0")]
 [assembly: AssemblyInformationalVersion("$v")]
 "@ | Set-Content -LiteralPath "$temp\Version.cs" -Encoding utf8
-    & $csc @cs @workers /target:winexe "/resource:$temp\ZenithView.Lector.exe,ZenithView.Lector.exe" "/out:$temp\ZenithViewBackup.exe" @sources "$temp\Version.cs"
+    & $csc @cs @workers /target:winexe "/resource:$temp\ZenithView.Lector.exe,ZenithView.Lector.exe" "/out:$temp\Zenith Backup.exe" @sources "$temp\Version.cs"
     if($LASTEXITCODE){throw 'Trial window build failed'}
     $null=New-Item -Path $output -ItemType Directory
-    [IO.File]::Copy("$temp\ZenithViewBackup.exe",(Join-Path $output 'ZenithViewBackup.exe'),$false)
-    Write-Output (Join-Path $output 'ZenithViewBackup.exe')
+    [IO.File]::Copy("$temp\Zenith Backup.exe",(Join-Path $output 'Zenith Backup.exe'),$false)
+    Write-Output (Join-Path $output 'Zenith Backup.exe')
 } finally {
     Pop-Location
     $d=Get-Item -LiteralPath $temp -ErrorAction SilentlyContinue

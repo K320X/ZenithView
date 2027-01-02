@@ -23,11 +23,11 @@ if ($Prueba) {
 }
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
 if ($IPhoneDir) {
-    $from=Join-Path $IPhoneDir 'ZenithViewBackup.exe'
-    $to=Join-Path $buildDir 'ZenithViewBackup.exe'
+    $from=Join-Path $IPhoneDir 'Zenith Backup.exe'
+    $to=Join-Path $buildDir 'Zenith Backup.exe'
     $version=(Get-Item -LiteralPath $from).VersionInfo
     if ((Get-Content "$root\src\version.h" -Raw) -notmatch '(?m)^#define ZENITH_VERSION\s+"(\d+\.\d+\.\d+)"' -or
-        $version.ProductName -cne 'ZenithView Backup' -or $version.ProductVersion -ne $Matches[1]) {
+        $version.ProductName -cne 'Zenith Backup' -or $version.ProductVersion -ne $Matches[1]) {
         throw 'Compila primero Backup para la misma versión de ZenithView.'
     }
     $hash=(Get-FileHash -LiteralPath $from).Hash

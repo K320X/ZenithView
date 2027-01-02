@@ -24,7 +24,7 @@ using Brush = System.Windows.Media.Brush;
 using DrawingPath = System.Windows.Shapes.Path;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
-[assembly: AssemblyTitle("ZenithView · Backup de iPhone")]
+[assembly: AssemblyTitle("Zenith Backup")]
 internal sealed partial class Trial {
     enum Hint { None, Present, Legacy, Compare, Missing }
     sealed class Media {
@@ -126,7 +126,7 @@ internal sealed partial class Trial {
             var frames=new IconBitmapDecoder(icon,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
             Part<Image>("Logo").Source=frames.Frames.OrderBy(f=>Math.Abs(f.PixelWidth-64)).First();
         }
-        window=new Window{Title="ZenithView · Backup de iPhone",Width=1040,Height=725,MinWidth=868,
+        window=new Window{Title="Zenith Backup",Width=1040,Height=725,MinWidth=868,
             MinHeight=593,WindowStartupLocation=WindowStartupLocation.CenterScreen,Background=ColorBrush("#141414"),
             Content=view,Icon=Part<Image>("Logo").Source};
         window.SourceInitialized+=delegate{

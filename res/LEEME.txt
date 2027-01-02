@@ -1,10 +1,10 @@
-ZenithView 1.1.0 para Windows x64
+ZenithView 1.1.1 para Windows x64
 https://github.com/K320X/ZenithView
 Edición de Windows modificada por K320X el 2 de enero de 2027.
 https://github.com/K320X/ZenithView#origen-y-licencia
 
 PROBAR
-  Abre ZenithViewBackup.exe para usar Backup de iPhone independientemente del visor.
+  Abre «Zenith Backup.exe» para hacer copias del iPhone independientemente del visor.
   También está en la bienvenida y en «Más» del visor. Ambas ventanas pueden estar abiertas a la vez.
   En Ajustes de Backup puedes iniciar solo Backup con Windows. La copia automática es opcional por iPhone.
   Al iniciar sesión o conectar un iPhone con copia automática se comprueban los archivos nuevos.

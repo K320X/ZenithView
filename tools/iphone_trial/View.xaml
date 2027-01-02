@@ -134,7 +134,7 @@
         <StackPanel DockPanel.Dock="Top">
           <StackPanel Orientation="Horizontal" Margin="4,0,0,17">
             <Image Name="Logo" Height="29" Width="29" RenderOptions.BitmapScalingMode="HighQuality"/>
-            <TextBlock Text="ZenithView" FontWeight="SemiBold" FontSize="18" Margin="9,0,0,1" VerticalAlignment="Center"/>
+            <TextBlock Text="Zenith Backup" FontWeight="SemiBold" FontSize="17" Margin="9,0,0,1" VerticalAlignment="Center"/>
           </StackPanel>
           <TextBlock Foreground="#C3C3C6" FontWeight="SemiBold" Margin="4,0,0,11">Dispositivo</TextBlock>
           <Border CornerRadius="10" Padding="11,11" Background="#30221F">
@@ -237,7 +237,7 @@
           <StackPanel Margin="0,0,12,0">
             <Border Style="{StaticResource card}" Padding="18,12" Margin="0,0,0,10">
               <StackPanel>
-                <CheckBox Name="StartWithWindows" Tag="Iniciar Backup con Windows" AutomationProperties.Name="Iniciar Backup con Windows"/>
+                <CheckBox Name="StartWithWindows" Tag="Iniciar Zenith Backup con Windows" AutomationProperties.Name="Iniciar Zenith Backup con Windows"/>
                 <TextBlock Name="StartupNote" Style="{StaticResource sm}" Margin="0,3,44,0"/>
               </StackPanel>
             </Border>
@@ -624,7 +624,7 @@
             <Button Name="CloseStructure" DockPanel.Dock="Right" FontSize="18" Padding="10,2" AutomationProperties.Name="Cerrar" Content="×"/>
             <TextBlock Text="Cómo guardar las próximas copias" FontSize="19" FontWeight="SemiBold"/>
           </DockPanel>
-          <TextBlock TextWrapping="Wrap" Foreground="#D1D1D5" LineHeight="19" Margin="0,6,0,13">Elige qué subcarpetas creará ZenithView dentro del destino. Los archivos que ya copiaste se quedan donde están.</TextBlock>
+          <TextBlock TextWrapping="Wrap" Foreground="#D1D1D5" LineHeight="19" Margin="0,6,0,13">Elige qué subcarpetas creará Zenith Backup dentro del destino. Los archivos que ya copiaste se quedan donde están.</TextBlock>
         </StackPanel>
         <Border DockPanel.Dock="Bottom" Margin="0,9,0,0" Padding="2,2">
           <TextBlock Style="{StaticResource sm}" LineHeight="17">La fecha es la de modificación que indica el iPhone. Si falta, el archivo irá a «Sin fecha». La elección se aplica al guardar los ajustes.</TextBlock>

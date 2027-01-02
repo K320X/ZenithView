@@ -555,7 +555,7 @@ struct CaptionTests {
             wchar_t name[64]{};
             const auto n=GetMenuStringW(menu,MediaMenu::OpenIPhone,name,64,MF_BYCOMMAND);
             DestroyMenu(menu);
-            return n>0 && !wcscmp(name,L"Abrir Backup de iPhone");
+            return n>0 && !wcscmp(name,L"Abrir Zenith Backup");
         };
         app.welcomeBackup_=false;
         check(!backupItem(app.BuildPhotoMenu()) && !app.MakeVideoHost().openIPhone,"no unbundled backup");

@@ -2641,7 +2641,7 @@ private:
             }
             const auto stack=WelcomeActions(sz);
             if(stack.active){
-                defs.insert(defs.begin(),{ToolAction::IPhoneBackup,L"Abrir Backup de iPhone",stack.width,true});
+                defs.insert(defs.begin(),{ToolAction::IPhoneBackup,L"Abrir Zenith Backup",stack.width,true});
                 defs.insert(defs.begin(),{ToolAction::OpenFile,L"Abrir archivo",stack.width,true});
             }else{
                 defs.push_back({ToolAction::OpenFile,L"Abrir archivo",defs.empty()?152.0f:132.0f,true});
@@ -3700,7 +3700,7 @@ private:
             case ToolAction::IPhoneBackup:
 #ifdef ZENITH_IPHONE_PACKAGE
                 if(welcomeBackup_ && !IPhoneBackup::Open())
-                    ShowToast(L"No se pudo abrir Backup de iPhone. Comprueba los permisos y la versión de la aplicación.");
+                    ShowToast(L"No se pudo abrir Zenith Backup. Comprueba los permisos y la versión de la aplicación.");
 #endif
                 break;
             case ToolAction::SetupInstall:
